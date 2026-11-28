@@ -17,9 +17,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use term_core::script_caps::CapRequest;
 use term_core::session::SessionConfig;
 use term_core::session_runtime::SessionId;
-use term_script::{CancelToken, ScriptBudget, ScriptEngine, ScriptSessions, ScriptWorkspace};
+use term_script::{
+    Answer, Ask, CancelToken, HumanChannel, ScriptBudget, ScriptEngine, ScriptSessions,
+    ScriptWorkspace,
+};
 use term_session::SessionPool;
 
 use crate::script_clip::{DeskClipboard, DeskUi, SelectionSlot};
@@ -282,6 +286,12 @@ pub struct RunOptions {
     /// `true` = 前台运行（面板 / 编辑器 / 运行窗口），同一会话只许一条；
     /// `false` = 触发器后台运行，不占会话的前台名额，但受 `MAX_BACKGROUND_RUNS` 限制。
     pub foreground: bool,
+    /// `true`（缺省）= 脚本头请求了手勾之外的能力时，运行前请用户确认本次运行。
+    /// `false` = 自动运行（规则）：没有界面可问，头部请求一律不授予，也不弹窗。
+    pub confirm_header: bool,
+    /// 本次运行**已确认**的头部请求（测试 / 无界面调用方显式给出）。
+    /// `None` = 走正常确认路径（有界面时弹确认框，无界面时按未确认拒绝）。
+    pub approved_header: Option<Vec<CapRequest>>,
 }
 
 impl RunOptions {
@@ -313,6 +323,8 @@ impl Default for RunOptions {
             sessions: ScriptSessions::shared().handle(),
             who: String::new(),
             foreground: true,
+            confirm_header: true,
+            approved_header: None,
         }
     }
 }
@@ -346,6 +358,18 @@ impl RunOptions {
     /// 触发器后台运行：不占用会话的前台脚本名额。
     pub fn with_background(mut self) -> Self {
         self.foreground = false;
+        self
+    }
+
+    /// 自动运行（规则）：脚本头的请求不弹窗、不授予，只用手勾能力。
+    pub fn with_no_confirm(mut self) -> Self {
+        self.confirm_header = false;
+        self
+    }
+
+    /// 直接给出本次已确认的头部请求（测试 / 无界面调用方）。
+    pub fn with_approved_header(mut self, requests: Vec<CapRequest>) -> Self {
+        self.approved_header = Some(requests);
         self
     }
 
@@ -418,6 +442,36 @@ impl From<&term_script::PrimitiveError> for FailureKind {
     }
 }
 
+/// 把一份头部请求摊开成确认框正文：每一项一行，用户看清再点头。
+fn header_confirm_ask(pending: &[CapRequest]) -> Ask {
+    let items: Vec<String> = pending.iter().map(|request| format!("• {}", request.label())).collect();
+    Ask::Confirm {
+        title: "本次脚本运行授权".to_string(),
+        text: format!(
+            "脚本头请求了以下能力，只在这次运行生效：\n{}\n\n允许这次运行使用它们？",
+            items.join("\n")
+        ),
+    }
+}
+
+/// 问一次「本次运行是否放行这些头部请求」。**取消 / 没有界面 = 不授予**，
+/// 绝不把 `NoInput` 当成默认同意。
+fn approved_by_user(human: &dyn HumanChannel, pending: &[CapRequest]) -> bool {
+    matches!(
+        human.ask(&header_confirm_ask(pending)),
+        Ok(Answer::Bool(true))
+    )
+}
+
+/// 自动运行（规则）遇到头部请求时的留痕文案：说清缺什么、该怎么补。
+fn auto_run_header_denial(pending: &[CapRequest]) -> String {
+    let items: Vec<String> = pending.iter().map(|request| request.label()).collect();
+    format!(
+        "规则触发的脚本不能弹确认框，脚本头的额外能力不会自动授予（{}）；请在脚本面板的 Permissions 里事先勾选本次运行所需能力。",
+        items.join("、")
+    )
+}
+
 /// 一次正在跑的脚本。丢弃即放弃结果（线程自己会跑完，不泄漏）。
 pub struct ScriptRun {
     rx: Receiver<Outcome>,
@@ -484,7 +538,16 @@ impl ScriptRun {
             .with_args(options.args.clone())
             .with_path(options.script_path.clone())
             .with_budget(options.budget);
-        let caps = script_env::envelope(&spec)?;
+        // 脚本头是「请求」不是「授权」：先算出哪些请求还没被手勾覆盖。
+        let pending = spec.pending_requests()?;
+        let approved_pre = options.approved_header.clone();
+        if !pending.is_empty() && approved_pre.is_none() && !options.confirm_header {
+            // 自动运行（规则）没有界面可问：不授予、不弹窗，留痕后拒绝。
+            return Err(auto_run_header_denial(&pending));
+        }
+        // 信封先只装手勾能力；确认通过后由脚本线程往**同一个**共享信封里追加，
+        // 端口每次现读快照，所以追加对这次运行立刻生效、对下一次运行无效。
+        let caps = script_env::envelope_with(&spec, approved_pre.as_deref().unwrap_or(&[]))?;
         let mut ports = WindowPorts::default();
         let human: Arc<dyn term_script::HumanChannel> = match (
             options.ctx.clone(),
@@ -517,11 +580,28 @@ impl ScriptRun {
             // 用户看不见），`ask` 显式「没有可交互输入」而不是编一个答案。
             _ => Arc::new(crate::script_human::NotesHuman::new(Arc::clone(&notes))),
         };
+        let confirm_human = Arc::clone(&human);
+        let confirm_caps = Arc::clone(&caps);
         let env = script_env::build(&spec, host, human, ports, cancel.clone(), caps).env;
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("desk-script".to_string())
             .spawn(move || {
+                // 头部请求在脚本开跑前逐项确认；确认只往本次的信封里加能力。
+                if approved_pre.is_none() && !pending.is_empty() {
+                    if approved_by_user(confirm_human.as_ref(), &pending) {
+                        for request in &pending {
+                            script_env::grant(&confirm_caps, request);
+                        }
+                    } else {
+                        let _ = tx.send(Outcome::Failed {
+                            message: "用户没有确认脚本头请求的额外能力，本次运行未授予".to_string(),
+                            at: None,
+                            kind: FailureKind::Denied,
+                        });
+                        return;
+                    }
+                }
                 let sandbox = options.budget.sandbox();
                 // 与 API 前端（外部 Python 的 DeskSurface）共用同一份读游标：
                 // 脚本 read_until 消费过的文本，API read_until 从同一读点续。
@@ -564,8 +644,8 @@ impl ScriptRun {
     /// 的「停止」「结果」逻辑一行都不用改；区别只在线程里跑的不是 Rhai 引擎，
     /// 而是 `python_run` 起的 Python 子进程 + stdio JSON-RPC 桥。
     ///
-    /// 授权沿两条路收：`// @cap`（Python 文件头用 `# @cap`）与界面手勾 /
-    /// `--allow` 对应的 `options.allow`。起外部进程必须拿到 `process`。
+    /// 授权沿两条路收：`# @cap`（Python 文件头，**请求**，须本次确认）与界面手勾 /
+    /// `--allow` 对应的 `options.allow`（直接生效）。起外部进程必须拿到 `process`。
     pub fn start_python(
         pool: Arc<SessionPool>,
         id: SessionId,
@@ -603,15 +683,29 @@ impl ScriptRun {
             .with_args(options.args.clone())
             .with_path(Some(path.to_string()))
             .with_budget(options.budget);
-        let caps = script_env::envelope(&spec).map_err(crate::python_run::PythonRunError::from)?;
-        // 子进程没法接运行时的 pick_file 增权，取本次信封的快照即可。
-        let caps = caps
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        // Python 与 Rhai 同一套「头部是请求」语义：没被手勾覆盖的请求要确认。
+        let pending = spec.pending_requests().map_err(crate::python_run::PythonRunError::from)?;
+        let approved_pre = options.approved_header.clone();
+        if !pending.is_empty() && approved_pre.is_none() && !options.confirm_header {
+            return Err(crate::python_run::PythonRunError::from(auto_run_header_denial(&pending)));
+        }
+        let caps = script_env::envelope_with(&spec, approved_pre.as_deref().unwrap_or(&[]))
+            .map_err(crate::python_run::PythonRunError::from)?;
 
         let notes = Arc::new(Mutex::new(Vec::new()));
         let cancel = CancelToken::new();
+        // 确认框走与 Rhai 完全相同的 AskQueue：子进程没有 HumanChannel，
+        // 这里借界面的队列问一次，答案只往本次信封里加能力。
+        let confirm_human: Arc<dyn HumanChannel> = match (options.asks.clone(), options.picks.clone()) {
+            (Some(asks), picks) => Arc::new(UiHuman::new(
+                asks,
+                picks.unwrap_or_default(),
+                None,
+                Some(Arc::clone(&notes)),
+                cancel.clone(),
+            )),
+            _ => Arc::new(crate::script_human::NotesHuman::new(Arc::clone(&notes))),
+        };
         let script_path = path.to_string();
         let args = options.args.clone();
         let wall = options.budget.wall;
@@ -621,6 +715,25 @@ impl ScriptRun {
         let spawned = std::thread::Builder::new()
             .name("desk-python".to_string())
             .spawn(move || {
+                if approved_pre.is_none() && !pending.is_empty() {
+                    if approved_by_user(confirm_human.as_ref(), &pending) {
+                        for request in &pending {
+                            script_env::grant(&caps, request);
+                        }
+                    } else {
+                        let _ = tx.send(Outcome::Failed {
+                            message: "用户没有确认脚本头请求的额外能力，本次 Python 运行未授予".to_string(),
+                            at: None,
+                            kind: FailureKind::Denied,
+                        });
+                        return;
+                    }
+                }
+                // 子进程没法接运行时的 pick_file 增权，取确认后的本次快照。
+                let caps = caps
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
                 let outcome = match crate::python_run::run_blocking(
                     pool,
                     name,
@@ -816,6 +929,71 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "脚本 10 秒还没结果");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// 头部请求是「请求」：未经本次确认，脚本里的 `proc_run` 必须拿到 Denied。
+    #[test]
+    fn a_header_request_is_not_granted_without_this_runs_confirmation() {
+        let (pool, id) = pool_with_session();
+        let mut run = ScriptRun::start(
+            pool.clone(),
+            id,
+            "// @cap process\nproc_run(\"/bin/echo\", [\"x\"]); 1".to_string(),
+            RunOptions::default().with_approved_header(Vec::new()),
+        )
+        .expect("起脚本");
+        match wait(&mut run) {
+            Outcome::Failed { message, .. } => assert!(
+                message.contains("process") && message.contains("授权"),
+                "要说清缺的是 process 授权：{message}"
+            ),
+            other => panic!("未确认的头部请求不该放行：{other:?}"),
+        }
+        pool.close(id);
+    }
+
+    /// 确认只绑定这一次：点头后的能力下一次运行不再有。
+    #[test]
+    fn header_confirmation_is_scoped_to_a_single_run() {
+        let (pool, id) = pool_with_session();
+        let source = "// @cap process\nproc_run(\"/bin/echo\", [\"x\"]); 1".to_string();
+        let mut approved_run = ScriptRun::start(
+            pool.clone(),
+            id,
+            source.clone(),
+            RunOptions::default().with_approved_header(vec![CapRequest::Process]),
+        )
+        .expect("确认后的脚本应当起得来");
+        assert_eq!(wait(&mut approved_run), Outcome::Done("1".to_string()));
+        let mut next = ScriptRun::start(
+            pool.clone(),
+            id,
+            source,
+            RunOptions::default().with_approved_header(Vec::new()),
+        )
+        .expect("下一次运行也起得来，但能力不继承");
+        match wait(&mut next) {
+            Outcome::Failed { message, .. } => assert!(message.contains("process"), "{message}"),
+            other => panic!("下一次运行不该继承确认：{other:?}"),
+        }
+        pool.close(id);
+    }
+
+    /// 规则等自动运行不能弹窗：头部请求当场拒绝并说清怎么补，不静默忽略。
+    #[test]
+    fn an_automatic_run_refuses_header_requests_without_prompting() {
+        let (pool, id) = pool_with_session();
+        let err = match ScriptRun::start(
+            pool.clone(),
+            id,
+            "// @cap process\n1".to_string(),
+            RunOptions::default().with_no_confirm(),
+        ) {
+            Ok(_) => panic!("自动运行不该继承头部请求"),
+            Err(err) => err,
+        };
+        assert!(err.contains("规则") && err.contains("process"), "{err}");
+        assert!(pool.close(id));
     }
 
     #[test]

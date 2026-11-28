@@ -212,7 +212,11 @@ pub fn run_blocking(
 
     // 一条 stdio 管道是一条串行事实流，桥接不并发。关键是把宿主那份游标
     // 登记处交进来：同一会话若也跑过 Rhai 脚本，两侧从同一个读点续读。
+    // 外部脚本拿到的是**受限门面**：本次没授权的能力对应的动词（command 开进程 /
+    // log_start 落盘 / fs_* / app_*）在桥接层就被拒，不再有「启动前查一次 process、
+    // 之后全量 Surface」的绕过（见 bridge::CapsGate）。
     let surface = DeskSurface::with_sessions(Arc::clone(&pool), sessions);
+    let surface = crate::bridge::CapsGate::new(surface, caps.clone());
     let bridge = term_bridge::transport::serve_stdio(&surface, BufReader::new(stdout), &mut stdin);
     done.store(true, Ordering::SeqCst);
     let _ = watchdog.join();
