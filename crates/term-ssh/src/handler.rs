@@ -187,8 +187,11 @@ impl russh::client::Handler for HostKeyHandler {
     ///
     /// 这里**不**做连接目标的选择：往哪里转发由 `term-tunnel` 按下发的规则决定
     /// （同一个 SSH 连接上可能有好几条 `-R`，靠 `connected_address/port` 区分）。
-    /// 队列满了 / 没人等了就拒收——比悄悄接受再丢掉好，服务端会立刻告诉客户端
+    /// 队列是**有界的**（`FORWARD_QUEUE_CAP`）：满了 / 没人等了就回
+    /// `ConnectFailed`——比悄悄接受再丢掉好，服务端会立刻告诉客户端
     /// 「连接被拒」，用户看到的是「端口在但没有响应」而不是「连上就断」。
+    /// 这里只能用 `try_send`：回调跑在会话事件循环里，`send().await` 会把
+    /// 同一连接上的其它通道一起堵住。满了就把背压原样交回服务端。
     async fn server_channel_open_forwarded_tcpip(
         &mut self,
         channel: russh::Channel<russh::client::Msg>,
@@ -211,7 +214,7 @@ impl russh::client::Handler for HostKeyHandler {
             originator_address: originator_address.to_string(),
             originator_port,
         };
-        if sink.send(forwarded).is_err() {
+        if crate::authenticated::try_offer(sink, forwarded).is_err() {
             reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
             return Ok(());
         }

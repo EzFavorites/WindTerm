@@ -161,7 +161,7 @@ pub(crate) async fn serve_socks5(
 
 /// `-R`：服务器推来的每条连接，回到本机连 `target`。
 pub(crate) async fn serve_remote(
-    mut forwarded: tokio::sync::mpsc::UnboundedReceiver<Forwarded>,
+    mut forwarded: tokio::sync::mpsc::Receiver<Forwarded>,
     rules: Vec<(String, u16, Target)>,
     opener: ChannelOpener,
     alive: Arc<AtomicBool>,
