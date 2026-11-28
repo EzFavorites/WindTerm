@@ -222,8 +222,10 @@ mod tests {
         let id = pool.open_exec("cat", 80, 24).expect("起会话");
         let registry = std::sync::Arc::new(crate::script_run::ScriptRunRegistry::new());
         let source = "// @cap process\nproc_run(\"/bin/sh\", [\"-c\", \"sleep 30\"]);\n";
+        // 头部只是请求：这条接线测试显式给出「本次已确认」，不依赖旧版的自动授予。
         let options = crate::script_run::RunOptions::default()
-            .with_registry(registry.clone(), "stop-test");
+            .with_registry(registry.clone(), "stop-test")
+            .with_approved_header(vec![term_core::script_caps::CapRequest::Process]);
         let mut run = crate::script_run::ScriptRun::start(
             pool.clone(),
             id,

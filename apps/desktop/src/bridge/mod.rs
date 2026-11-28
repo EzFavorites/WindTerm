@@ -31,9 +31,10 @@
 //!
 //! 端点不自建 `SessionPool`。GUI 启动时把 `window.pool.clone()` 交给
 //! [`serve_on_with_pool`]，远程客户端看到的 `session_list` 就是窗口里的那张表。
-//! 每个 accept 的连接各自持有一个 `DeskSurface`（per-connection + 全 caps：
-//! 这条路径不做脚本授权信封检查；port-based HostEnv 留给后续的 invoke / 端口
-//! 任务，不在本步实现）。仲裁器仍是 [`surface::shared_arbiter`]。
+//! 每个 accept 的连接各自持有一个 `DeskSurface`（per-connection，全 caps：
+//! 这条路径的边界是 key/HMAC 准入，不做脚本授权信封检查）。**外部 Python 脚本
+//! 的 stdio 桥不同**：它经 [`CapsGate`] 按本次运行的 caps 过滤动词。仲裁器仍是
+//! [`surface::shared_arbiter`]。
 
 pub mod client;
 pub mod control;
@@ -45,7 +46,8 @@ pub use control::{bind, default_socket_path, endpoint_description, serve_bound, 
 use std::io;
 use std::sync::Arc;
 
-use term_core::contract::Surface;
+use term_core::contract::{required_string, Surface};
+use term_core::script_caps::{Capabilities, Denied};
 use term_core::surface_error::SurfaceError;
 use term_script::ScriptSessions;
 use term_session::SessionPool;
@@ -95,6 +97,72 @@ pub fn serve_on_with_pool(
     serve_bound(bound, probe, pool, sessions)
 }
 
+/// `denied` → 线上可见的策略拒绝（-32003）。消息把「缺哪项、请求什么、
+/// 已授予什么」原样带过去，脚本侧不用猜为什么被拦。
+fn cap_denied(error: Denied) -> SurfaceError {
+    SurfaceError::locked(format!("本次脚本运行没有这个能力：{error}"))
+}
+
+/// stdio 脚本专用的**受限门面**：外部脚本拿到的不是全量 `DeskSurface`，
+/// 而是这个按本次授权信封过滤过的一层。
+///
+/// 终端交互动词（读写 / 等待 / 清单）沿用脚本侧的一贯边界，不额外要 caps；
+/// 会动用户机器的那几项单独收口：
+/// - `session_open(command=…)` 起外部进程 → 必须 `process`；
+/// - `log_start(dir=…)` 把日志写到磁盘 → `dir` 必须落在已授权的 fs **写根**内；
+/// - `fs_*` / `app_*` 这类本地副作用动词按对应档位放行（当前后端未暴露它们，
+///   留在这里防止将来接线时漏过门）。
+pub struct CapsGate<S: Surface> {
+    inner: S,
+    caps: Capabilities,
+}
+
+impl<S: Surface> CapsGate<S> {
+    pub fn new(inner: S, caps: Capabilities) -> Self {
+        Self { inner, caps }
+    }
+}
+
+impl<S: Surface> Surface for CapsGate<S> {
+    fn call(&self, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, SurfaceError> {
+        match method {
+            "session_open" => {
+                if params.get("command").is_some() {
+                    self.caps.check_process().map_err(cap_denied)?;
+                }
+                self.inner.call(method, params)
+            }
+            "log_start" => {
+                let dir = required_string(params, "dir")?;
+                let raw = std::path::PathBuf::from(dir);
+                let path = term_script::normalize_for(&raw.to_string_lossy(), true).unwrap_or(raw);
+                self.caps.check_write(&path).map_err(cap_denied)?;
+                self.inner.call(method, params)
+            }
+            m if m.starts_with("fs_") => {
+                let raw = std::path::PathBuf::from(required_string(params, "path")?);
+                let path = term_script::normalize_for(&raw.to_string_lossy(), m == "fs_write")
+                    .unwrap_or(raw);
+                match m {
+                    "fs_read" => self.caps.check_read(&path).map_err(cap_denied)?,
+                    "fs_write" => self.caps.check_write(&path).map_err(cap_denied)?,
+                    other => return Err(SurfaceError::method_not_found(format!("未知方法 {other}"))),
+                }
+                self.inner.call(method, params)
+            }
+            m if m.starts_with("app_") => {
+                if m.contains("configure") || m == "app_command" {
+                    self.caps.check_app_configure().map_err(cap_denied)?;
+                } else {
+                    self.caps.check_app_view().map_err(cap_denied)?;
+                }
+                self.inner.call(method, params)
+            }
+            _ => self.inner.call(method, params),
+        }
+    }
+}
+
 /// 锁屏门：包一层后端，每次调用前问一次锁屏。
 ///
 /// 不主动断连接：客户端可能只是暂时拿不到结果，等用户回来解锁再继续。
@@ -117,3 +185,7 @@ impl Surface for LockedGate {
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "caps_gate_tests.rs"]
+mod caps_gate_tests;

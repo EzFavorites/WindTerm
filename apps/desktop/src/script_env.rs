@@ -6,13 +6,15 @@
 //! 授权规则，差别只在「谁来实现人机 / 剪贴板 / 窗口」。装配写两遍的结果
 //! 一定是「一侧能 `fs_read`、另一侧报 Denied」这种只在某一侧出现的怪事。
 //!
-//! # 授权的两个来源
+//! # 授权的两个来源，地位不同
 //!
-//! 1. 脚本头：`// @cap fs=read:/tmp`、`// @cap process` 之类（第一段连续注释）。
-//! 2. 命令行：`--allow fs=read:/tmp,process`。
+//! 1. 脚本头：`// @cap fs=read:/tmp`、`// @cap process`（第一段连续注释）是
+//!    **请求**：解析出来只用于向用户展示，**不直接进信封**。
+//! 2. 命令行 / 界面手勾：`--allow fs=read:/tmp,process` 是**已授权**，直接进信封。
 //!
-//! 两者取并集。**没有第三个来源是「配置文件」**——一次授权只对一次运行有效，
-//! 写进全局配置等于永久放行（ADR-0027 的理由）。
+//! 头部请求只有在用户为本次运行确认过之后才由 [`envelope_with`] 合并进来；
+//! 规则 / 登录脚本没有界面可问，头部请求一律不授予。**没有第三个来源是
+//! 「配置文件」**——一次授权只对一次运行有效，写进全局配置等于永久放行。
 //!
 //! 用户在文件框里手选的那一条走的是运行中的追加（`pick_file` 之后由界面把
 //! 路径塞回信封），不在这里。
@@ -89,20 +91,36 @@ impl RunSpec {
         self
     }
 
-    /// 这次运行的授权集合：脚本头 ∪ `--allow`。
+    /// 手勾 / `--allow` 给出的**已授权**能力（不含脚本头）。
     ///
-    /// 解析失败是**硬错误**（不是「忽略那一条」）：一条写错的 `@cap` 被静默
-    /// 忽略，脚本后面那次 `fs_write` 会以 Denied 的形式报出来，而作者会以为是
-    /// 授权范围写错了——真正的原因（语法）就此埋掉。
-    pub fn capabilities(&self) -> Result<Capabilities, String> {
+    /// 解析失败是**硬错误**：一条写错的 `--allow` 被静默忽略，作者会以为是
+    /// 脚本不听话，真正的原因（语法）就此埋掉。
+    pub fn granted(&self) -> Result<Capabilities, String> {
         let mut caps = Capabilities::NONE;
-        for request in parse_header(&self.source).map_err(|e| e.0)? {
-            caps.grant(&canonicalized(request));
-        }
         for request in parse_allow(&self.allow).map_err(|e| e.0)? {
             caps.grant(&canonicalized(request));
         }
         Ok(caps)
+    }
+
+    /// 脚本头解析出的**请求**（尚未授予）。头部语法错误同样是硬错误。
+    pub fn header_requests(&self) -> Result<Vec<CapRequest>, String> {
+        parse_header(&self.source)
+            .map(|requests| requests.into_iter().map(canonicalized).collect())
+            .map_err(|e| e.0)
+    }
+
+    /// 头部的请求里，手勾 / `--allow` 还没覆盖、需要用户点头的那部分。
+    ///
+    /// 空表 = 这是一份「脚本没要额外能力」的运行，不该弹确认框（保留既有交互：
+    /// 只有头部请求了手勾之外的能力才多一步）。
+    pub fn pending_requests(&self) -> Result<Vec<CapRequest>, String> {
+        let granted = self.granted()?;
+        Ok(self
+            .header_requests()?
+            .into_iter()
+            .filter(|request| !granted.covers(request))
+            .collect())
     }
 }
 
@@ -142,9 +160,24 @@ pub struct WindowPorts {
 /// 值拷贝会让「刚授的权」在下一句里还看不见。
 pub type Envelope = Arc<Mutex<Capabilities>>;
 
-/// 解析授权头 + `--allow`，装进共享信封。
+/// 装一份**只含手勾 / `--allow`** 的信封：脚本头的请求还没被确认，不进信封。
 pub fn envelope(spec: &RunSpec) -> Result<Envelope, String> {
-    Ok(Arc::new(Mutex::new(spec.capabilities()?)))
+    envelope_with(spec, &[])
+}
+
+/// 装本次运行的信封：手勾授权 ∪ 用户已确认的头部请求。
+///
+/// `approved` 只会命中**确实写在头部**的请求（伪造的项被过滤掉），所以调用方
+/// 即使传了一整份请求表，也无法越过「脚本自己声明了什么」这条线。每次调用
+/// 都从零构造，确认不会泄漏到下一次运行。
+pub fn envelope_with(spec: &RunSpec, approved: &[CapRequest]) -> Result<Envelope, String> {
+    let requests = spec.header_requests()?;
+    let mut caps = Capabilities::NONE;
+    for request in requests.iter().filter(|request| approved.contains(request)) {
+        caps.grant(request);
+    }
+    caps.merge(&spec.granted()?);
+    Ok(Arc::new(Mutex::new(caps)))
 }
 
 /// 装配好的一次运行。
@@ -219,49 +252,74 @@ pub fn build(
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_header_declares_capabilities() {
-        let spec = RunSpec::new(
-            "// @cap fs=read:/tmp\n// @cap process\nprint(1);\n",
-        );
-        let caps = spec.capabilities().expect("合法");
-        let expected = std::fs::canonicalize("/tmp").unwrap_or_else(|_| std::path::PathBuf::from("/tmp"));
-        assert_eq!(caps.fs.roots(), vec![expected]);
-        assert!(!caps.fs.writable(), "只声明了 read");
-        assert!(caps.process);
-        assert!(!caps.clipboard);
+    fn tmp() -> std::path::PathBuf {
+        std::fs::canonicalize("/tmp").unwrap_or_else(|_| std::path::PathBuf::from("/tmp"))
     }
 
     #[test]
-    fn the_command_line_widens_the_header_but_never_narrows_it() {
-        let spec = RunSpec::new("// @cap fs=read:/tmp\n1;\n")
-            .with_allow("fs=write:/var/tmp,clipboard");
-        let caps = spec.capabilities().expect("合法");
-        assert_eq!(caps.fs.roots().len(), 2, "读根 ∪ 写根");
-        assert!(caps.fs.writable(), "写授权生效");
-        assert!(caps.clipboard);
-        // 根的集合按「声明顺序」：头里的 /tmp 先、命令行里的 /var/tmp 后。
+    fn the_header_only_asks_it_does_not_grant() {
+        let spec = RunSpec::new("// @cap fs=read:/tmp\n// @cap process\nprint(1);\n");
+        let requests = spec.header_requests().expect("头部合法");
+        assert_eq!(requests.len(), 2);
+        // 未确认：信封里什么都没有。
+        let caps = snapshot(&envelope(&spec).expect("合法"));
+        assert_eq!(caps, Capabilities::NONE);
+        assert_eq!(spec.pending_requests().expect("合法"), requests);
+    }
+
+    #[test]
+    fn confirmation_grants_only_the_approved_requests_for_this_run() {
+        let spec = RunSpec::new("// @cap fs=read:/tmp\n// @cap process\n// @cap ui\n");
+        let requests = spec.header_requests().expect("头部合法");
+        let approved = vec![requests[1].clone()];
+        let caps = snapshot(&envelope_with(&spec, &approved).expect("合法"));
+        assert!(caps.process);
+        assert!(!caps.ui, "没点头的那一项不放行");
+        assert_eq!(caps.fs.roots(), Vec::<std::path::PathBuf>::new());
+        // 下一次运行不继承上一次的确认。
+        let next = snapshot(&envelope(&spec).expect("合法"));
+        assert_eq!(next, Capabilities::NONE, "确认只绑定本次运行");
+    }
+
+    #[test]
+    fn a_request_already_covered_by_a_hand_check_does_not_need_confirmation() {
+        let spec = RunSpec::new("// @cap process\n// @cap fs=read:/tmp\n")
+            .with_allow("process");
         assert_eq!(
-            caps.fs.roots(),
-            vec![
-                std::fs::canonicalize("/tmp").unwrap_or_else(|_| std::path::PathBuf::from("/tmp")),
-                std::fs::canonicalize("/var/tmp").unwrap_or_else(|_| std::path::PathBuf::from("/var/tmp"))
-            ]
+            spec.pending_requests().expect("合法"),
+            vec![CapRequest::FsRead(tmp())],
+            "手勾覆盖的 process 不再弹确认"
         );
+        let caps = snapshot(&envelope(&spec).expect("合法"));
+        assert!(caps.process, "手勾能力仍然生效");
+        assert!(!caps.fs.writable());
+    }
+
+    #[test]
+    fn a_forged_approval_cannot_grant_an_undeclared_capability() {
+        let spec = RunSpec::new("// @cap process\n1;\n");
+        let caps = snapshot(
+            &envelope_with(&spec, &[CapRequest::FsWrite(std::path::PathBuf::from("/"))])
+                .expect("合法"),
+        );
+        assert!(caps.fs.roots().is_empty(), "头部没声明 fs，不能靠 approved 注入");
+        assert!(!caps.process, "也没点头 process");
     }
 
     /// 一条写错的 `@cap` 是硬错误——静默忽略会让后面的 Denied 变成假线索。
     #[test]
     fn a_malformed_header_is_an_error_not_a_silent_skip() {
         let spec = RunSpec::new("// @cap fs=bogus:/tmp\n1;\n");
-        let error = spec.capabilities().expect_err("该报错");
+        let error = spec.header_requests().expect_err("该报错");
         assert!(error.contains("bogus") && error.contains("第 1 行"), "{error}");
     }
 
     #[test]
     fn without_any_declaration_everything_is_denied() {
-        let caps = RunSpec::new("1;\n").capabilities().expect("合法");
-        assert_eq!(caps, Capabilities::NONE);
+        let spec = RunSpec::new("1;\n");
+        assert!(spec.header_requests().expect("合法").is_empty());
+        assert!(spec.pending_requests().expect("合法").is_empty());
+        assert_eq!(snapshot(&envelope(&spec).expect("合法")), Capabilities::NONE);
     }
 
     /// 装配出来的环境：没给的端口是显式的「不支持」，不是静默成功。

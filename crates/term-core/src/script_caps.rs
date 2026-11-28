@@ -6,7 +6,12 @@
 //! 文件、外部进程、剪贴板读、窗口控制、**应用级状态**（面板 / 布局 / 偏好，
 //! 见 [`AppScope`]，ADR-0027）这五件事都不是「让终端干活」，而是
 //! **以用户身份动用户的机器**——所以缺省值只能是拒绝，放行必须来自一次
-//! 显式动作（脚本头声明 + 界面确认 / CLI `--allow` / 用户在文件框里手选）。
+//! 显式动作（脚本头声明**经界面确认** / CLI `--allow` / 用户在文件框里手选）。
+//!
+//! 脚本头 `// @cap` 是**请求**而不是授权：它只能把「我想要什么」摆到用户眼前，
+//! 在用户为**这一次运行**点头之前不进信封。这样恶意脚本文件一次点击就拿到
+//! `process` / `fs=write:/` 的路被堵住；规则 / 登录脚本没有界面可问，头部请求
+//! 一律不授予（只用手勾能力），缺能力时按 `Denied` 拒绝并留痕。
 //!
 //! 反过来说：授权**绑定单次运行**，不写进任何全局配置。一次「允许」等于
 //! 永久放行的模型，在这类工具里是最容易被忘掉的一条后门。
@@ -358,6 +363,37 @@ impl Capabilities {
         }
     }
 
+    /// 一项请求是否**已经被这份授权覆盖**。
+    ///
+    /// 用途：脚本头解析出来的请求先与手勾 / `--allow` 比对，已经覆盖的不再烦
+    /// 用户（「只对头部请求了手勾之外能力的脚本弹确认」）。注意这是**集合覆盖**
+    /// 而不是「整份信封等价」：`fs=read:/tmp` 覆盖了同根的读请求，但不覆盖写请求。
+    pub fn covers(&self, request: &CapRequest) -> bool {
+        match request {
+            CapRequest::FsRead(path) => {
+                path.is_absolute()
+                    && self
+                        .fs
+                        .read_roots()
+                        .iter()
+                        .chain(self.fs.write_roots().iter())
+                        .any(|root| path.starts_with(root))
+            }
+            CapRequest::FsWrite(path) => {
+                path.is_absolute()
+                    && self
+                        .fs
+                        .write_roots()
+                        .iter()
+                        .any(|root| path.starts_with(root))
+            }
+            CapRequest::Process => self.process,
+            CapRequest::Clipboard => self.clipboard,
+            CapRequest::Ui => self.ui,
+            CapRequest::App(scope) => self.app >= *scope,
+        }
+    }
+
     fn flag(&self, granted: bool, capability: &'static str, what: &str) -> Result<(), Denied> {
         if granted {
             Ok(())
@@ -401,6 +437,21 @@ pub enum CapRequest {
     Ui,
     /// 应用级状态（`app` / `app=configure`）。
     App(AppScope),
+}
+
+impl CapRequest {
+    /// 确认框里的一行：用户要能看清「放的是哪个根 / 哪一档」，而不是一句笼统的
+    /// 「脚本要文件权限」。fs 根保留原样（上层传进来的已是规范形态）。
+    pub fn label(&self) -> String {
+        match self {
+            CapRequest::FsRead(path) => format!("fs 只读 {}", path.display()),
+            CapRequest::FsWrite(path) => format!("fs 可写 {}", path.display()),
+            CapRequest::Process => "运行外部进程（process）".to_string(),
+            CapRequest::Clipboard => "读取剪贴板（clipboard）".to_string(),
+            CapRequest::Ui => "控制窗口（ui）".to_string(),
+            CapRequest::App(scope) => format!("应用状态（app={}）", scope.name()),
+        }
+    }
 }
 
 /// 拒绝。`Display` 给脚本作者看，所以三件事按顺序说：缺什么、请求什么、有什么。

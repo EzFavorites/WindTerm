@@ -213,3 +213,31 @@ fn merging_keeps_the_stronger_of_each_tier() {
     assert!(caps.check_read(Path::new("/a/x")).is_ok());
     assert!(caps.check_write(Path::new("/b/x")).is_ok());
 }
+
+/// 头部请求与手勾能力的「已覆盖」判定：只覆盖同根同档，不把只读抬成可写。
+#[test]
+fn coverage_is_per_request_not_per_envelope() {
+    let caps = capabilities_from(&[
+        CapRequest::FsRead(PathBuf::from("/tmp")),
+        CapRequest::Process,
+        CapRequest::App(AppScope::Tune),
+    ]);
+    assert!(caps.covers(&CapRequest::FsRead(PathBuf::from("/tmp/a"))));
+    assert!(
+        !caps.covers(&CapRequest::FsWrite(PathBuf::from("/tmp/a"))),
+        "只读根不覆盖写请求"
+    );
+    assert!(caps.covers(&CapRequest::Process));
+    assert!(!caps.covers(&CapRequest::Clipboard));
+    assert!(caps.covers(&CapRequest::App(AppScope::Tune)));
+    assert!(
+        !caps.covers(&CapRequest::App(AppScope::Configure)),
+        "Tune 不覆盖 Configure"
+    );
+    // 相对路径永远不算已覆盖：确认前就要把这种请求摆到用户眼前。
+    assert!(!caps.covers(&CapRequest::FsRead(PathBuf::from("logs/a"))));
+    assert!(
+        CapRequest::FsWrite(PathBuf::from("/var/tmp")).label().contains("/var/tmp"),
+        "确认框要说出具体根"
+    );
+}

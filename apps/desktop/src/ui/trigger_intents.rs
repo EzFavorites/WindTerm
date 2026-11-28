@@ -427,7 +427,9 @@ pub(in crate::ui) fn drain(
             continue;
         }
         let who = ctx.source;
-        let options = win.script_run_options(&who);
+        // 规则是无人值守的自动运行：脚本头的 @cap 不能弹确认、也不自动授予，
+        // 只用事先手勾的能力；需要额外能力的规则动作会被 ScriptRun 拒绝并留痕。
+        let options = win.script_run_options(&who).with_no_confirm();
         match crate::script_run::read_source(&script.path)
             .map_err(|e| e)
             .and_then(|source| crate::script_run::ScriptRun::start(
@@ -448,5 +450,27 @@ pub(in crate::ui) fn drain(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod rule_header_caps_tests {
+    /// 规则的 RunScript 走的是 `with_no_confirm()`：头部请求不授予、也不弹窗，
+    /// 当场拒绝并说清怎么补；手勾能力仍照常生效（下一帧的手勾路径另测）。
+    #[test]
+    fn a_rule_run_does_not_inherit_the_script_header() {
+        let pool = std::sync::Arc::new(term_session::SessionPool::new());
+        let id = pool.open_exec("cat", 80, 24).expect("起会话");
+        let err = match crate::script_run::ScriptRun::start(
+            std::sync::Arc::clone(&pool),
+            id,
+            "// @cap process\n1".to_string(),
+            crate::script_run::RunOptions::default().with_no_confirm(),
+        ) {
+            Ok(_) => panic!("规则不能继承头部请求"),
+            Err(err) => err,
+        };
+        assert!(err.contains("规则") && err.contains("process"), "{err}");
+        assert!(pool.close(id));
     }
 }
