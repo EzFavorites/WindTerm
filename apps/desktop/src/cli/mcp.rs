@@ -12,8 +12,11 @@
 //! # 调用边界
 //!
 //! - `session` 一律显式传，不自动绑定当前会话；
-//! - 只有 `wait` 的 `timeout_ms` 在 schema 与实参两侧被压到 8000ms；其余方法
-//!   **不设墙钟**——at-most-once 语义下，宿主单方面超时会让回包与执行错位；
+//! - `wait` 的 `timeout_ms` 上限由 `term_core::surface` 的 schema（maximum=8000）
+//!   与服务端实现共同声明 / 执行：MCP **不静默改写入参**，三前端一个口径；
+//!   其余方法**不设墙钟**——at-most-once 语义下，宿主单方面超时会让回包与执行错位；
+//! - 工具错误除可读文本外还带 `structuredContent`（kind / code / possiblyExecuted），
+//!   客户端按 kind 分支，不 match 中文文案；
 //! - 没有 resources / prompts / logging / 推送 / 订阅，capabilities 只有 tools。
 //!
 //! 前台没起来时启动即失败退出，绝不自建会话池。
@@ -23,10 +26,6 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use serde_json::{json, Value};
 
 use crate::bridge::client::{Client, ClientError};
-
-/// `wait` 的等待上限（毫秒）。**只有 wait 被 clamp**：其它方法不设墙钟，
-/// 宿主不因为客户端等不及就判定调用失败（那会破坏 at-most-once 语义）。
-const MAX_WAIT_TIMEOUT_MS: u64 = 8_000;
 
 /// 与 `cli/api` 同一份端点描述：端口 + key 文件 + 挑战证明，CLI 侧不硬编码
 /// 端口，也不再提 socket 路径 / 命名管道。
@@ -54,12 +53,9 @@ pub fn tools_from_describe(described: &Value) -> Vec<Value> {
         .filter_map(|method| {
             let name = method["name"].as_str()?;
             let summary = method["summary"].as_str().unwrap_or(name);
-            let mut input = method["params_schema"].clone();
+            let input = method["params_schema"].clone();
             if !input.is_object() {
                 return None;
-            }
-            if name == "wait" {
-                cap_wait_timeout(&mut input);
             }
             Some(json!({
                 "name": name,
@@ -72,36 +68,44 @@ pub fn tools_from_describe(described: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// 把 `wait` 的 `timeout_ms` 上限写进 schema：客户端自己就别填超时的值。
-/// 其它方法原样透传，没有墙钟可写。
-fn cap_wait_timeout(schema: &mut Value) {
-    if let Some(timeout) = schema.get_mut("properties").and_then(|p| p.get_mut("timeout_ms")) {
-        timeout["maximum"] = json!(MAX_WAIT_TIMEOUT_MS);
-        timeout["description"] = json!(format!(
-            "等待上限（毫秒）；只有 wait 被 clamp 到 {MAX_WAIT_TIMEOUT_MS}ms，其它方法不设墙钟"
-        ));
-    }
-}
-
-/// 实参侧再压一次：手写客户端绕过 schema 时也不会把 wait 拖过上限。
-fn clamp_wait_arguments(method: &str, arguments: &mut Value) {
-    if method != "wait" {
-        return;
-    }
-    let too_long = arguments
-        .get("timeout_ms")
-        .and_then(Value::as_u64)
-        .is_some_and(|ms| ms > MAX_WAIT_TIMEOUT_MS);
-    if too_long {
-        arguments["timeout_ms"] = json!(MAX_WAIT_TIMEOUT_MS);
-    }
-}
-
+/// 工具失败同时给两样东西：给人读的原文本，和给客户端分支的机器可读字段。
+/// `structuredContent` 是 MCP 的结构化结果；`content` 里再嵌一份 JSON，兼容
+/// 只读 `content[].text` 的旧客户端。**至少 PossiblyExecuted 必须可判定**：
+/// 请求已经写出，客户端绝不能因为「看起来失败了」就重发。
 fn error_content(err: &ClientError) -> Value {
+    let text = err.to_string();
+    let structured = json!({
+        "kind": err.wire_kind(),
+        "code": err.rpc_code(),
+        "possiblyExecuted": err.possibly_executed(),
+        "message": text,
+    });
+    let embedded = serde_json::to_string(&structured).unwrap_or_else(|_| structured.to_string());
     json!({
-        "content": [{"type": "text", "text": err.to_string()}],
+        "content": [
+            {"type": "text", "text": text},
+            {"type": "text", "text": embedded},
+        ],
+        "structuredContent": structured,
         "isError": true,
     })
+}
+
+/// 未知方法：通知没有 id、客户端不期待回包，照 MCP 语义静默丢弃；
+/// 真正的调用回一个带 `kind` 的 -32601，让客户端去 `describe` 而不是猜。
+fn unknown_method(method: &str, id: Value, notification: bool) -> Option<Value> {
+    if notification {
+        return None;
+    }
+    Some(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32601,
+            "message": format!("未知 MCP 方法 {method}"),
+            "kind": "method_not_found",
+        },
+    }))
 }
 
 /// 处理一条 MCP 消息；`None` = 通知，不回包。
@@ -131,7 +135,7 @@ fn handle(client: &mut Client, tools: &[Value], message: &Value) -> Option<Value
             if !arguments.is_object() {
                 arguments = json!({});
             }
-            clamp_wait_arguments(name, &mut arguments);
+            // 不再静默 clamp：schema 已声明 maximum，服务端按同一常量封顶。
             match client.call(name, &arguments) {
                 Ok(value) => {
                     let text = serde_json::to_string(&value).unwrap_or_else(|_| value.to_string());
@@ -140,17 +144,7 @@ fn handle(client: &mut Client, tools: &[Value], message: &Value) -> Option<Value
                 Err(err) => error_content(&err),
             }
         }
-        _ => {
-            return Some(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {
-                    "code": -32601,
-                    "message": format!("未知 MCP 方法 {method}"),
-                    "kind": "method_not_found",
-                },
-            }))
-        }
+        _ => return unknown_method(method, id, notification),
     };
     if notification {
         return None;
@@ -230,6 +224,70 @@ fn write_reply<W: Write>(writer: &mut BufWriter<W>, reply: &Value) -> std::io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::control;
+    use std::io::BufRead;
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// 假前台：跑完三帧握手，记下 tools/call 真正发出的 timeout_ms，再回成功。
+    fn wait_argument_server() -> (u16, Arc<Mutex<Option<Value>>>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("临时端口");
+        let port = listener.local_addr().expect("地址").port();
+        let captured = Arc::new(Mutex::new(None));
+        let sink = Arc::clone(&captured);
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let challenge = control::read_frame(&mut reader).expect("读挑战").expect("有挑战");
+            let nonce = challenge[control::CHALLENGE_FIELD]["nonce"].as_str().expect("nonce");
+            let proof = control::hmac_hex(KEY.as_bytes(), &control::proof_message(nonce)).expect("HMAC");
+            control::write_frame(
+                &mut stream,
+                &json!({control::PROOF_FIELD: {"alg":"hmac-sha256","signature":proof}}),
+            )
+            .expect("回证明");
+            let _ = control::read_frame(&mut reader).expect("读 key 帧");
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("读请求");
+            let request: Value = serde_json::from_str(line.trim()).expect("请求是 JSON");
+            *sink.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(request["params"]["timeout_ms"].clone());
+            stream
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"text_upto\":\"ok\"}}\n")
+                .expect("回包");
+            stream.flush().expect("冲刷");
+        });
+        (port, captured)
+    }
+
+    #[test]
+    fn mcp_passes_wait_arguments_through_without_silent_clamping() {
+        let (port, captured) = wait_argument_server();
+        let mut client = Client::connect(port, KEY).expect("连接");
+        let tools = tools_from_describe(&term_core::contract::describe_value());
+        let reply = handle(
+            &mut client,
+            &tools,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "wait",
+                    "arguments": {"session": "s", "pattern": "p", "timeout_ms": 999_999}
+                }
+            }),
+        )
+        .expect("回包");
+        assert_eq!(reply["result"]["content"][0]["text"], json!("{\"text_upto\":\"ok\"}"));
+        assert_eq!(
+            captured.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            Some(json!(999_999)),
+            "上限由服务端按 schema 执行，MCP 不改写入参"
+        );
+    }
 
     #[test]
     fn tools_come_only_from_describe_and_never_expose_script_only_verbs() {
@@ -250,9 +308,7 @@ mod tests {
         for (tool, spec) in tools.iter().zip(term_core::surface::rpc_specs()) {
             assert_eq!(tool["inputSchema"]["type"], json!("object"));
             let described: Value = serde_json::from_str(spec.params_schema).expect("合法 schema");
-            if spec.name != "wait" {
-                assert_eq!(tool["inputSchema"], described, "{} 的 schema 未逐字透传", spec.name);
-            }
+            assert_eq!(tool["inputSchema"], described, "{} 的 schema 未逐字透传", spec.name);
         }
         // write 的 exclusive 与前台派发同源：能力面漏写会让 MCP 客户端看不到它，
         // 或让规则装载期把合法调用判成参数形状不符（P2-5 漂移防线）。
@@ -286,31 +342,27 @@ mod tests {
     }
 
     #[test]
-    fn only_wait_is_capped_and_no_wall_clock_is_installed() {
-        assert_eq!(MAX_WAIT_TIMEOUT_MS, 8_000);
+    fn wait_cap_is_declared_by_the_contract_not_a_silent_client_rewrite() {
+        let max = term_core::surface::WAIT_TIMEOUT_MAX_MS;
+        assert_eq!(max, 8_000);
         let tools = tools_from_describe(&term_core::contract::describe_value());
         let wait = tools.iter().find(|t| t["name"] == "wait").expect("wait 工具");
-        assert_eq!(wait["inputSchema"]["properties"]["timeout_ms"]["maximum"], json!(MAX_WAIT_TIMEOUT_MS));
+        assert_eq!(wait["inputSchema"]["properties"]["timeout_ms"]["maximum"], json!(max));
         let description = wait["inputSchema"]["properties"]["timeout_ms"]["description"]
             .as_str()
             .expect("timeout_ms 的说明");
-        assert!(description.contains("只有 wait 被 clamp") && description.contains("不设墙钟"),
-            "说明必须按事实写：{description}");
-        // 其它方法的 schema 里没有 timeout_ms 上限，也没有任何墙钟字段。
+        assert!(description.contains("三前端统一封顶"), "说明按契约写：{description}");
+        // 其它方法的 schema 里没有墙钟上限：只有 wait 被封顶。
         for tool in tools.iter().filter(|t| t["name"] != "wait") {
             assert!(tool["inputSchema"].get("properties").and_then(|p| p.get("timeout_ms")).and_then(|t| t.get("maximum")).is_none(),
                 "{} 不该被写墙钟上限", tool["name"]);
         }
-        let mut args = json!({"timeout_ms": 999_999});
-        clamp_wait_arguments("wait", &mut args);
-        assert_eq!(args["timeout_ms"], json!(MAX_WAIT_TIMEOUT_MS));
-        let mut other = json!({"timeout_ms": 999_999});
-        clamp_wait_arguments("read", &mut other);
-        assert_eq!(other["timeout_ms"], json!(999_999), "只压 wait");
+        // 服务端按同一常量执行（surface_tests 里另有 wait_timeout_ms 的逐值断言）。
+        assert_eq!(crate::bridge::surface::wait_timeout_ms(Some(999_999)), max);
     }
 
     #[test]
-    fn a_rpc_failure_becomes_an_is_error_tool_result() {
+    fn an_rpc_failure_is_readable_and_machine_branchable() {
         let err = ClientError::Rpc {
             code: -32000,
             message: "等待超时".to_string(),
@@ -319,5 +371,31 @@ mod tests {
         let result = error_content(&err);
         assert_eq!(result["isError"], json!(true));
         assert_eq!(result["content"][0]["text"], json!("[timeout:-32000] 等待超时"));
+        assert_eq!(result["structuredContent"]["kind"], json!("timeout"));
+        assert_eq!(result["structuredContent"]["code"], json!(-32000));
+        assert_eq!(result["structuredContent"]["possiblyExecuted"], json!(false));
+        // 旧客户端只读 content[].text 也能拿到同一份结构化 JSON。
+        let embedded: Value =
+            serde_json::from_str(result["content"][1]["text"].as_str().expect("内嵌 JSON"))
+                .expect("合法 JSON");
+        assert_eq!(embedded, result["structuredContent"]);
+    }
+
+    #[test]
+    fn a_possibly_executed_failure_is_machine_readable_and_never_says_retry() {
+        let result = error_content(&ClientError::PossiblyExecuted);
+        assert_eq!(result["structuredContent"]["kind"], json!("possibly_executed"));
+        assert_eq!(result["structuredContent"]["possiblyExecuted"], json!(true));
+        assert!(result["structuredContent"]["code"].is_null());
+        assert!(result["content"][0]["text"].as_str().expect("文本").contains("不重发"));
+    }
+
+    #[test]
+    fn unknown_notifications_get_no_reply_but_unknown_calls_get_a_kinded_error() {
+        assert!(unknown_method("no/such", Value::Null, true).is_none(), "通知不回包");
+        let reply = unknown_method("no/such", json!(7), false).expect("调用要回包");
+        assert_eq!(reply["id"], json!(7));
+        assert_eq!(reply["error"]["code"], json!(-32601));
+        assert_eq!(reply["error"]["kind"], json!("method_not_found"));
     }
 }

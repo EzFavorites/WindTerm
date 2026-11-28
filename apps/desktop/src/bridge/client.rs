@@ -23,10 +23,11 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpStream;
 
 use serde_json::{json, Value};
+use term_core::surface_error::ErrorKind;
 
 use super::control::{
     self, constant_time_eq, hmac_hex, proof_message, read_frame, write_frame, CHALLENGE_FIELD,
-    KEY_FIELD, PROOF_FIELD,
+    KEY_FIELD, PROOF_FIELD, REJECT_FIELD,
 };
 
 /// 客户端侧的失败。区分「前台没起」「准入失败」「可能已执行」与「请求失败」：
@@ -81,6 +82,34 @@ impl ClientError {
         match self {
             ClientError::Rpc { kind, .. } => Some(kind.as_str()),
             _ => None,
+        }
+    }
+
+    /// 服务端带回的错误码；本端自己判定的失败没有业务码。
+    pub fn rpc_code(&self) -> Option<i32> {
+        match self {
+            ClientError::Rpc { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+
+    /// 请求行已经写出，动词可能已执行：客户端必须按这个标记拒绝重发。
+    pub fn possibly_executed(&self) -> bool {
+        matches!(self, ClientError::PossiblyExecuted)
+    }
+
+    /// 稳定的机器可读种类。服务端如实回的错误沿用它的 `kind`；本端错误
+    /// 用固定标签。CLI / MCP 按这里分支，绝不 match 中文 `message`。
+    pub fn wire_kind(&self) -> String {
+        match self {
+            ClientError::NoHome => "no_home".to_string(),
+            ClientError::NotRunning { .. } => "not_running".to_string(),
+            ClientError::Io(_) => "io".to_string(),
+            ClientError::Auth(_) => "auth".to_string(),
+            ClientError::PossiblyExecuted => "possibly_executed".to_string(),
+            // Rpc 的 kind 是服务端如实带回的，一个字不改。
+            ClientError::Rpc { kind, .. } => kind.clone(),
+            ClientError::Malformed(_) => "malformed".to_string(),
         }
     }
 }
@@ -149,6 +178,19 @@ impl Client {
         if !constant_time_eq(signature.as_bytes(), expected.as_bytes()) {
             return Err(ClientError::Auth("服务端 HMAC-SHA256 证明不匹配".to_string()));
         }
+        // 锁屏等准入拒绝与证明同一帧回来。先验证 HMAC 再读它，任何伪造的
+        // locked 帧都过不了上面那道签名校验。客户端按 kind 报告，不回 key。
+        if let Some(reject) = proof.get(REJECT_FIELD) {
+            let kind = reject["kind"].as_str().unwrap_or("locked").to_string();
+            let code = reject["code"]
+                .as_i64()
+                .unwrap_or(ErrorKind::Locked.code() as i64) as i32;
+            let message = reject["message"]
+                .as_str()
+                .unwrap_or("前台在锁屏期间拒绝控制面准入")
+                .to_string();
+            return Err(ClientError::Rpc { code, message, kind });
+        }
         // 证明通过之前绝不发 key：这一行绝对不能挪到上面的校验之前。
         write_frame(&mut self.writer, &json!({KEY_FIELD: {"key": key}}))?;
         self.writer.set_read_timeout(None)?;
@@ -158,9 +200,10 @@ impl Client {
     /// 发一条带 id 的请求并等它的回包。能力面没有 `auth` 方法：第一条就是普通方法。
     pub fn call(&mut self, method: &str, params: &Value) -> Result<Value, ClientError> {
         self.next_id += 1;
+        let request_id = self.next_id;
         let request = json!({
             "jsonrpc": "2.0",
-            "id": self.next_id,
+            "id": request_id,
             "method": method,
             "params": params,
         });
@@ -178,16 +221,36 @@ impl Client {
             Ok(0) | Err(_) => return Err(ClientError::PossiblyExecuted),
             Ok(_) => {}
         }
+        // 请求已写出：解析失败不能再当「协议错」重发——那正是 at-most-once
+        // 的反面。半截回包可能对应一次已经落地的写，和写失败 / EOF 同一类。
         let reply: Value = serde_json::from_str(reply_line.trim())
-            .map_err(|err| ClientError::Malformed(err.to_string()))?;
-        if let Some(err) = reply.get("error") {
+            .map_err(|_| ClientError::PossiblyExecuted)?;
+        // JSON 合法也不等于回包可信：版本、id、result/error 三分量缺一或同时
+        // 出现都不能当成功空结果（那会把「没执行」「执行了但没回」混成成功）。
+        if reply.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Err(ClientError::Malformed("回包 jsonrpc 不是 2.0".to_string()));
+        }
+        if reply.get("id").and_then(Value::as_i64) != Some(request_id as i64) {
+            return Err(ClientError::Malformed(format!(
+                "回包 id 与请求 id {request_id} 不一致"
+            )));
+        }
+        let has_error = reply.get("error").is_some();
+        let has_result = reply.get("result").is_some();
+        if has_error == has_result {
+            return Err(ClientError::Malformed(
+                "回包必须恰有 result / error 之一".to_string(),
+            ));
+        }
+        if has_error {
+            let err = &reply["error"];
             return Err(ClientError::Rpc {
                 code: err["code"].as_i64().unwrap_or(-32603) as i32,
                 message: err["message"].as_str().unwrap_or("").to_string(),
                 kind: err["kind"].as_str().unwrap_or("internal").to_string(),
             });
         }
-        Ok(reply.get("result").cloned().unwrap_or(Value::Null))
+        Ok(reply["result"].clone())
     }
 }
 
@@ -305,6 +368,108 @@ mod tests {
             assert!(err.to_string().contains(kind));
         }
         assert_eq!(ClientError::NotRunning { port: 1 }.rpc_kind(), None);
+    }
+
+    /// 临时服务端：跑完握手、记下收到的请求行数、回一条脚本协议行，再看有没有重发。
+    fn counted_server(reply: &'static str) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("临时端口");
+        let port = listener.local_addr().expect("地址").port();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&count);
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.set_read_timeout(Some(Duration::from_millis(300))).expect("超时");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let challenge = read_frame(&mut reader).expect("读挑战").expect("有挑战");
+            let nonce = challenge[CHALLENGE_FIELD]["nonce"].as_str().expect("nonce");
+            write_frame(&mut stream, &json!({PROOF_FIELD: {"alg":"hmac-sha256","signature":good_proof(nonce)}}))
+                .expect("回证明");
+            let _ = read_frame(&mut reader).expect("读 key 帧");
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("读请求");
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            stream.write_all(reply.as_bytes()).expect("回包");
+            stream.flush().expect("冲刷");
+            let mut again = String::new();
+            if reader.read_line(&mut again).unwrap_or(0) > 0 {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        (port, count)
+    }
+
+    fn count(count: &Arc<std::sync::atomic::AtomicUsize>) -> usize {
+        count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn an_unparsable_reply_after_the_write_is_possibly_executed_not_malformed() {
+        // 请求行已经写出：半截 / 垃圾回包不能当「协议错」重发，写可能已落地。
+        let (port, seen) = counted_server("这不是 JSON\n");
+        let mut client = Client::connect(port, KEY).expect("连接");
+        assert!(matches!(
+            client.call("write", &json!({})),
+            Err(ClientError::PossiblyExecuted)
+        ));
+        assert_eq!(count(&seen), 1, "绝不重发");
+    }
+
+    #[test]
+    fn an_invalid_envelope_never_becomes_an_empty_success() {
+        // JSON 合法但信封不对，一律不能当成功空结果——那会把「没执行」
+        // 和「执行了却没回对」混成一个形状。
+        for reply in [
+            "{\"jsonrpc\":\"1.0\",\"id\":1,\"result\":{}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":1}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{},\"error\":{\"code\":-1}}\n",
+        ] {
+            let (port, seen) = counted_server(reply);
+            let mut client = Client::connect(port, KEY).expect("连接");
+            match client.call("wait", &json!({})) {
+                Err(ClientError::Malformed(_)) => {}
+                other => panic!("坏信封必须报 Malformed，不能当成功：{other:?} / {reply}"),
+            }
+            assert_eq!(count(&seen), 1, "绝不重发：{reply}");
+        }
+    }
+
+    #[test]
+    fn a_locked_admission_is_reported_as_a_locked_kind_without_revealing_the_key() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("临时端口");
+        let port = listener.local_addr().expect("地址").port();
+        let saw_no_key = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&saw_no_key);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.set_read_timeout(Some(Duration::from_millis(200))).expect("超时");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let challenge = read_frame(&mut reader).expect("读挑战").expect("有挑战");
+            let nonce = challenge[CHALLENGE_FIELD]["nonce"].as_str().expect("nonce");
+            write_frame(&mut stream, &json!({
+                PROOF_FIELD: {"alg":"hmac-sha256","signature":good_proof(nonce)},
+                REJECT_FIELD: {"kind":"locked","code":-32003,"message":"屏幕已锁定"}
+            })).expect("回带结构化拒绝的证明");
+            let mut line = String::new();
+            assert_eq!(reader.read_line(&mut line).unwrap_or(0), 0, "锁屏拒绝后不得发 key：{line}");
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        match Client::connect(port, KEY) {
+            Err(ClientError::Rpc { kind, code, message }) => {
+                assert_eq!(kind, "locked");
+                assert_eq!(code, -32003);
+                assert!(message.contains("锁定"));
+            }
+            other => panic!(
+                "锁屏拒绝必须是可判定的 Rpc/locked：{}",
+                match other {
+                    Ok(_) => "意外连上了".to_string(),
+                    Err(err) => err.to_string(),
+                }
+            ),
+        }
+        server.join().expect("假服务端收尾");
+        assert_eq!(count(&saw_no_key), 1);
     }
 
     #[test]

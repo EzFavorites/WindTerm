@@ -50,8 +50,20 @@ use surface_helpers::{
     session_descriptor,
 };
 
-/// `wait` 的缺省上限：与 `term_core::surface` 里 `wait.timeout_ms` 的说明一致。
+/// 其它等待类动词（`read_until` / `wait_any` / `wait_idle`）的缺省上限。
+/// `wait` 自己用 `term_core::surface::WAIT_TIMEOUT_MAX_MS`——三前端统一 8000ms。
 const DEFAULT_WAIT_TIMEOUT_MS: u64 = 30_000;
+
+/// `wait` 的入参收口：缺省与上限都只认能力面契约那一个常量。
+///
+/// MCP 过去把实参静默压到 8000，CLI / 裸 RPC 却用 30000；现在 `describe` 的
+/// schema 声明 `maximum`，服务端按同一常量执行，三个前端不再分叉。超大值
+/// **按上限执行**而不是报错——报错会让客户端误以为动词没执行（at-most-once）。
+pub(crate) fn wait_timeout_ms(requested: Option<u64>) -> u64 {
+    requested
+        .unwrap_or(term_core::surface::WAIT_TIMEOUT_MAX_MS)
+        .min(term_core::surface::WAIT_TIMEOUT_MAX_MS)
+}
 
 /// `session_open` 的缺省尺寸（与 ADR-0019 的 80×24 对齐）。
 const DEFAULT_COLS: u64 = 80;
@@ -432,7 +444,8 @@ impl DeskSurface {
                 "参数 pattern 不能是空串：空模式会立刻命中任何输出",
             ));
         }
-        let timeout_ms = optional_u64(params, "timeout_ms")?.unwrap_or(DEFAULT_WAIT_TIMEOUT_MS);
+        // 三前端同一上限：schema 里 maximum=8000，这里按同一常量封顶。
+        let timeout_ms = wait_timeout_ms(optional_u64(params, "timeout_ms")?);
         let (_, tab) = self.resolve(params)?;
 
         // 先登记、后匹配（ADR-0019）：wait_register 返回即已生效，
@@ -442,7 +455,7 @@ impl DeskSurface {
             .wait_with_cancel(registration, Duration::from_millis(timeout_ms))
             .map_err(|err| match err {
                 WaitError::Timeout => SurfaceError::timeout(format!(
-                    "{timeout_ms}ms 内没等到 {pattern:?}（会话仍在，可加大 timeout_ms 重试）"
+                    "{timeout_ms}ms 内没等到 {pattern:?}（会话仍在；wait 上限 8000ms，请调整 pattern 或改用其它等待动词）"
                 )),
                 other => SurfaceError::from(other),
             })?;
