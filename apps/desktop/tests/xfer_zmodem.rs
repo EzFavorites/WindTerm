@@ -80,6 +80,15 @@ fn unique_dir(tag: &str) -> PathBuf {
     dir
 }
 
+/// 目标目录里残留的临时分片。正常完成与取消 / 失败都必须为空。
+fn tmp_files(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+        .collect()
+}
+
 /// 探测外部程序，返回**绝对路径**（`which` 语义）。
 ///
 /// 为什么不直接 `Command::new("sz")`：`PATH` 在宿主与容器里不一样（homebrew /
@@ -252,6 +261,68 @@ fn sink_appends_at_the_resume_offset() {
     let bytes = std::fs::read(root.join("part.bin")).unwrap();
     assert_eq!(bytes.len(), 7, "本地确有 5 字节，从末尾接着写两字节");
     assert_eq!(&bytes[5..], b"XY");
+    assert!(tmp_files(&root).is_empty(), "接完不留 .tmp");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// P1-3：目标已有完整文件时开始接收，中途取消 → 原文件逐字不动、无 `.tmp`。
+/// 旧实现 `truncate(true)` 直接开目标，取消就把它切成半截，静默损坏。
+#[test]
+fn cancelling_a_staged_receive_keeps_an_existing_target_byte_for_byte() {
+    let root = unique_dir("sink-cancel");
+    let target = root.join("a.bin");
+    std::fs::write(&target, b"ORIGINAL").unwrap();
+    let pool = SessionPool::new();
+    {
+        let mut sink = xfer_run::Sink {
+            pool: &pool,
+            session: 0,
+            dir: Some(root.clone()),
+            file: None,
+            mtime: None,
+            mode: None,
+            policy: xfer_conflict::ConflictPolicy::Overwrite,
+            skipping: false,
+            resume_offset: 0,
+        };
+        sink.open("a.bin", xfer_run::FileMeta::default()).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL", "open 不许截断目标");
+        assert_eq!(tmp_files(&root).len(), 1, "字节应先落在同目录 .tmp");
+        sink.write(b"HALF").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL", "写到一半也不许碰目标");
+        sink.discard();
+    }
+    assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL");
+    assert!(tmp_files(&root).is_empty(), "取消后不许残留 .tmp");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// P1-3 正常路径：整份收齐才 rename 覆盖，内容正确且无残留 `.tmp`。
+#[test]
+fn a_completed_staged_receive_replaces_the_target_without_a_tmp() {
+    let root = unique_dir("sink-commit");
+    let target = root.join("a.bin");
+    std::fs::write(&target, b"ORIGINAL").unwrap();
+    let pool = SessionPool::new();
+    {
+        let mut sink = xfer_run::Sink {
+            pool: &pool,
+            session: 0,
+            dir: Some(root.clone()),
+            file: None,
+            mtime: None,
+            mode: None,
+            policy: xfer_conflict::ConflictPolicy::Overwrite,
+            skipping: false,
+            resume_offset: 0,
+        };
+        sink.open("a.bin", xfer_run::FileMeta::default()).unwrap();
+        sink.write(b"COMPLETE").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL", "close 前目标不能被改");
+        sink.close().unwrap();
+    }
+    assert_eq!(std::fs::read(&target).unwrap(), b"COMPLETE");
+    assert!(tmp_files(&root).is_empty(), "rename 之后不留 .tmp");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -633,6 +704,11 @@ fn sink_applies_peer_mtime_but_leaves_time_alone_for_none_or_zero() {
     );
 
     for (name, mtime) in [("none.bin", None), ("zero.bin", Some(0))] {
+        // 原子接收下目标在 close 之前并不存在，所以先造一个带当次时间的既有文件，
+        // 再断言「没给 mtime 就不动时间」。
+        let path = root.join(name);
+        std::fs::write(&path, b"old").expect("造既有目标");
+        let before = modified_secs(&path);
         let mut sink = xfer_run::Sink {
             pool: &pool,
             session: 0,
@@ -647,8 +723,6 @@ fn sink_applies_peer_mtime_but_leaves_time_alone_for_none_or_zero() {
         sink.open(name, xfer_run::FileMeta { mtime, ..xfer_run::FileMeta::default() })
             .expect("开文件");
         sink.write(b"x").expect("写内容");
-        let path = root.join(name);
-        let before = modified_secs(&path);
         sink.close().expect("收尾");
         let after = modified_secs(&path);
         assert!(

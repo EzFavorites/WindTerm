@@ -39,6 +39,14 @@
 //! （产出中止序列让对端别再发了：X/YMODEM 是 `CAN CAN`，ZMODEM 是 `CAN`×8）。
 //! 线程在下一轮循环（最多 200ms）看到旗子就退出，退出时 `Drop` 交还会话。
 //!
+//! # 目标文件不许就地截断
+//!
+//! 接收侧所有字节先写**同目录**的 `.tmp`（见 [`StagedFile`]），只有收到
+//! `FileDone` / `Done` 才 `sync_all` + `rename` 覆盖目标；取消 / 断网 / kill
+//! 走 `Sink::discard`（或 `Drop`）删临时分片，目标文件一个字节都不动。
+//! 早先 `OpenOptions::truncate(true)` 直接开目标，取消和断网都会把用户既有
+//! 文件切成半截，而且因为长度「看起来对」不会被发现——那是静默数据损坏。
+//!
 //! # 四项 opt-in 增量的产品侧接线
 //!
 //! 内核 `term-zmodem` 已经实现、但默认关闭的四项能力，在这里一次性打开并接上盘：
@@ -63,9 +71,9 @@
 //! X/YMODEM 的路径不受影响：单文件仍只调一次 `add_file`，线上字节不变。
 
 use std::fs::{File, FileTimes, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -744,13 +752,157 @@ pub(crate) fn drive(
         .collect()
 }
 
+/// 接收侧临时文件的路径。**必须和目标同目录**：`rename` 只有同一目录内才原子，
+/// 跨卷会退化成复制 + 删，中途失败两头不落。名字带 pid + 单调序号，避免同目录
+/// 多文件批处理 / 两个进程撞到同一个临时名。
+fn staged_path(target: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "xfer".to_string());
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".{name}.{}.{nanos}.{seq}.tmp", std::process::id()))
+}
+
+/// 让目录项本身落盘。Windows 上目录句柄不一定能打开，所以失败只记诊断，不把
+/// 一次已经正确 rename 的传输判成失败。
+fn sync_parent_dir(target: &Path) {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    match std::fs::File::open(parent) {
+        Ok(dir) => {
+            if let Err(err) = dir.sync_all() {
+                eprintln!("· 同步目录 {} 失败：{err}", parent.display());
+            }
+        }
+        Err(err) => eprintln!("· 打开目录 {} 以同步失败：{err}", parent.display()),
+    }
+}
+
+/// 「尚未生效」的接收目标：数据先写进临时文件，`commit` 才 rename 覆盖目标。
+/// 取消 / 失败 / panic 时 `Drop` 删掉临时分片，目标文件一个字节都不碰——
+/// 早先直接 `truncate(true)` 打开目标，取消就会把用户既有文件切成半截。
+pub(crate) struct StagedFile {
+    final_path: PathBuf,
+    temp_path: PathBuf,
+    file: Option<File>,
+    committed: bool,
+}
+
+impl StagedFile {
+    fn create(final_path: PathBuf) -> Result<Self, String> {
+        let temp_path = staged_path(&final_path);
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .map_err(|e| format!("建临时文件 {} 失败：{e}", temp_path.display()))?;
+        Ok(Self {
+            final_path,
+            temp_path,
+            file: Some(file),
+            committed: false,
+        })
+    }
+
+    /// 把既有内容搬进临时文件：Append 搬全部，显式续传搬前 `len` 字节。
+    /// 本地比偏移短时明确报错，绝不像旧实现那样 `set_len` 补零错位。
+    fn copy_existing_prefix(&mut self, len: u64) -> Result<(), String> {
+        if len == 0 {
+            return Ok(());
+        }
+        let source = File::open(&self.final_path)
+            .map_err(|e| format!("打开续传前缀 {} 失败：{e}", self.final_path.display()))?;
+        let actual = source
+            .metadata()
+            .map_err(|e| format!("读续传前缀长度 {} 失败：{e}", self.final_path.display()))?
+            .len();
+        if actual < len {
+            return Err(format!(
+                "续传偏移 {len} 超过本地文件 {} 的实际长度 {actual}：拒绝补零造成数据错位",
+                self.final_path.display()
+            ));
+        }
+        let file = self.file.as_mut().expect("commit 前临时句柄必然在");
+        let temp = &self.temp_path;
+        let mut prefix = source.take(len);
+        let copied = std::io::copy(&mut prefix, file)
+            .map_err(|e| format!("复制续传前缀到 {} 失败：{e}", temp.display()))?;
+        if copied != len {
+            return Err(format!("续传前缀只读到 {copied} / {len} 字节，拒绝接错位的内容"));
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let temp = &self.temp_path;
+        let file = self.file.as_mut().expect("commit 前临时句柄必然在");
+        file.write_all(bytes)
+            .map_err(|e| format!("写临时文件 {} 失败：{e}", temp.display()))
+    }
+
+    /// 整份收齐后才让目标生效：时间戳写回临时文件 → sync → rename → sync 目录。
+    fn commit(&mut self, mtime: Option<u32>) -> Result<(), String> {
+        let file = self
+            .file
+            .take()
+            .ok_or_else(|| "临时文件已关闭，无法提交".to_string())?;
+        // `0` = 对端没给有意义的时间（内核不带时间时恒写 0），别设成 1970。
+        // 失败只记诊断：内容已经完整，不该因为文件系统不让改时间而判失败。
+        if let Some(secs) = mtime.filter(|&secs| secs > 0) {
+            let modified = UNIX_EPOCH + Duration::from_secs(u64::from(secs));
+            if let Err(err) = file.set_times(FileTimes::new().set_modified(modified)) {
+                eprintln!(
+                    "· 设置 {} 的修改时间失败（内容已落盘）：{err}",
+                    self.temp_path.display()
+                );
+            }
+        }
+        file.sync_all()
+            .map_err(|e| format!("同步临时文件 {} 失败：{e}", self.temp_path.display()))?;
+        drop(file); // Windows 上句柄占着时 rename 会失败
+        std::fs::rename(&self.temp_path, &self.final_path).map_err(|e| {
+            format!(
+                "把临时文件 {} 覆盖到 {} 失败：{e}",
+                self.temp_path.display(),
+                self.final_path.display()
+            )
+        })?;
+        self.committed = true;
+        sync_parent_dir(&self.final_path);
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        // 先放手再删：Windows 上文件被自己占着是删不掉的。
+        self.file = None;
+        if !self.committed {
+            let _ = std::fs::remove_file(&self.temp_path);
+        }
+    }
+}
+
 /// 落盘与写会话的那一侧。收尾（`Drop`）自动关文件。
 pub(crate) struct Sink<'a> {
     pub(crate) pool: &'a SessionPool,
     pub(crate) session: SessionId,
     /// 接收侧的目标目录；发送侧是 `None`。
     pub(crate) dir: Option<PathBuf>,
-    pub(crate) file: Option<(PathBuf, File)>,
+    /// 当前文件的暂存状态；`None` = 没有正在接收的文件。
+    pub(crate) file: Option<StagedFile>,
     /// 当前文件对端给的 mtime，收尾时落盘。
     pub(crate) mtime: Option<u32>,
     /// 当前文件对端给的权限位。**只记录不落盘**，见 [`Sink::close`]。
@@ -811,15 +963,15 @@ impl Sink<'_> {
             }
             crate::xfer_conflict::Decision::Error(why) => return Err(why),
         };
-        // 起始偏移：显式续传入口（`start_resume`）已经把协议层设成 ZRPOS(N)，
-        // 它的通道优先，行为与改动前逐字节一致；否则按策略给出的落盘方式决定
-        // 「截断 / 追加」，这就是 Append 与 Resume 不只是假选项的落点。
-        let (truncate, offset) = if self.resume_offset > 0 {
-            (false, self.resume_offset)
+        // 要先把目标的哪一段搬进临时文件：显式续传拿协议层钳过的偏移；Append
+        // 搬全部旧内容；Overwrite（含 Resume 档的空目标）一个字节都不搬。
+        // 关键差别：这些旧字节只进临时文件，目标本身从不被 `truncate`。
+        let prefix_len = if self.resume_offset > 0 {
+            Some(self.resume_offset)
         } else {
             match mode {
-                crate::xfer_conflict::WriteMode::Overwrite => (true, 0),
-                crate::xfer_conflict::WriteMode::Append => (false, existing_len.unwrap_or(0)),
+                crate::xfer_conflict::WriteMode::Overwrite => None,
+                crate::xfer_conflict::WriteMode::Append => existing_len,
                 crate::xfer_conflict::WriteMode::Resume { offset } => {
                     if offset > 0 {
                         // 弹层只给了目标目录：握手前拿不到对端将发的文件名与长度，
@@ -837,16 +989,10 @@ impl Sink<'_> {
                         ));
                     }
                     // 空文件没有可续的内容，等价于从头写。
-                    (true, 0)
+                    None
                 }
             }
         };
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(truncate)
-            .open(&path)
-            .map_err(|e| format!("建不了文件 {}：{e}", path.display()))?;
         let extra = if matches!(mode, crate::xfer_conflict::WriteMode::Append)
             && self.resume_offset == 0
         {
@@ -856,27 +1002,11 @@ impl Sink<'_> {
         } else {
             None
         };
-        if offset > 0 {
-            let len = file
-                .metadata()
-                .map_err(|e| format!("读不了文件长度 {}：{e}", path.display()))?
-                .len();
-            if len < offset {
-                // 本地实际长度不够却按 offset 追加，中间会出现一段补零、
-                // 后面的内容也接错位——这是静默的数据损坏，必须报错。
-                return Err(format!(
-                    "续传偏移 {offset} 超过本地文件 {} 的实际长度 {len}：拒绝补零造成数据错位",
-                    path.display()
-                ));
-            }
-            if len > offset {
-                file.set_len(offset)
-                    .map_err(|e| format!("对齐续传长度失败 {}：{e}", path.display()))?;
-            }
-            file.seek(SeekFrom::End(0))
-                .map_err(|e| format!("定位续传偏移失败 {}：{e}", path.display()))?;
-        }
-        self.file = Some((path, file));
+        // 临时文件与目标同目录；复制旧前缀时也只写临时文件。
+        // 任何一步出错，StagedFile 的 Drop 都会把临时分片清掉，目标不改。
+        let mut staged = StagedFile::create(path)?;
+        staged.copy_existing_prefix(prefix_len.unwrap_or(0))?;
+        self.file = Some(staged);
         self.mtime = meta.mtime;
         self.mode = meta.mode;
         Ok(extra)
@@ -886,18 +1016,13 @@ impl Sink<'_> {
         if self.skipping {
             return Ok(());
         }
-        let Some((path, file)) = self.file.as_mut() else {
+        let Some(staged) = self.file.as_mut() else {
             return Err("还没收到文件头就收到了数据".to_string());
         };
-        file.write_all(bytes)
-            .map_err(|e| format!("写 {} 失败：{e}", path.display()))
+        staged.write(bytes)
     }
 
-    /// 收尾：flush，然后把对端给的 mtime 写回文件。
-    ///
-    /// 用标准库 `std::fs::FileTimes` + `File::set_times()`（1.75 起稳定），不新增
-    /// 依赖。`set_times` 失败只记一行诊断、**不改传输结果**：内容已经完整落盘，
-    /// 某些文件系统 / 权限组合不允许改时间，不该因此把一次成功的传输判成失败。
+    /// 成功收尾：让临时文件生效（mtime → sync → rename → sync 目录）。
     ///
     /// `mode` 的取舍：`frame::encode_file_info` 里发送端恒发 `100644`、序号恒 0，
     /// 这个权限位是「线格式惯例」而不是可信的对端意图；接收端 chmod 还涉及
@@ -912,26 +1037,36 @@ impl Sink<'_> {
             self.resume_offset = 0;
             return Ok(());
         }
-        let Some((path, mut file)) = self.file.take() else {
+        let Some(staged) = self.file.take() else {
             return Ok(());
         };
-        file.flush()
-            .map_err(|e| format!("收尾 {} 失败：{e}", path.display()))?;
-        // `0` 当成「对端没给有意义的时间」：内核 `add_file`（不带时间）恒写 0，
-        // 而 `parse_file_info` 会把 "0" 解析成 `Some(0)`。别把文件时间设成 1970。
-        if let Some(secs) = self.mtime.take().filter(|&secs| secs > 0) {
-            let modified = UNIX_EPOCH + Duration::from_secs(u64::from(secs));
-            if let Err(err) = file.set_times(FileTimes::new().set_modified(modified)) {
-                eprintln!(
-                    "· 设置 {} 的修改时间失败（内容已落盘）：{err}",
-                    path.display()
-                );
-            }
-        }
+        let mtime = self.mtime.take();
         // 权限位有意不落盘（取舍见上）。`take()` 显式消费，避免「字段写了没人读」。
         let _ignored_mode = self.mode.take();
         self.resume_offset = 0;
+        let mut staged = staged;
+        staged.commit(mtime)?; // 出错时 staged 的 Drop 删临时文件，目标仍原样
         Ok(())
+    }
+
+    /// 取消 / 失败收尾：丢掉尚未生效的临时分片。
+    ///
+    /// **绝不调 `close()`**：那条路会 `rename` 出一个「大小对、内容是半截」的
+    /// 目标文件，正是静默数据损坏的来源。目标文件从头到尾没被打开写。
+    pub(crate) fn discard(&mut self) {
+        // StagedFile 的 Drop 负责删临时文件；这里只把状态归零。
+        self.file = None;
+        self.skipping = false;
+        self.mtime = None;
+        self.mode = None;
+        self.resume_offset = 0;
+    }
+}
+
+impl Drop for Sink<'_> {
+    fn drop(&mut self) {
+        // 线程 panic / 测试提前离开时也别把 .tmp 留在目标目录。
+        self.discard();
     }
 }
 
@@ -971,14 +1106,16 @@ fn run(
                 return;
             }
             Step::Cancelled => {
-                let _ = sink.close();
+                // 取消只丢临时分片：目标文件（哪怕原先存在）一个字节都不动。
+                sink.discard();
                 finish(&progress, Some(CANCELLED.to_string()), true);
                 return;
             }
             Step::Failed(message) => {
                 // 尽力通知对端别再发了；失败就失败，不改变上报的原因。
                 let _ = pump(cancel_step(&engine), &mut sink, &progress);
-                let _ = sink.close();
+                // 断网 / 会话结束同样是「没传完」：临时分片删掉，目标原样保留。
+                sink.discard();
                 finish(&progress, Some(message), true);
                 return;
             }
@@ -1383,6 +1520,14 @@ mod tests {
         dir
     }
 
+    fn tmp_files(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+            .collect()
+    }
+
     /// 拖进来的单条路径带 `literal_single=true`：整条 `a;b` 存在就不拆。
     #[test]
     fn a_dropped_single_path_with_semicolons_is_not_split() {
@@ -1481,6 +1626,71 @@ mod tests {
             sink.close().unwrap();
         }
         assert_eq!(std::fs::read(&target).unwrap(), b"OLDNEW");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 目标已有完整文件：开写后取消，目标必须逐字不变，临时分片删干净。
+    #[test]
+    fn cancelling_mid_receive_keeps_an_existing_target_byte_for_byte() {
+        let dir = temp_dir("cancel-staged");
+        let target = dir.join("a.bin");
+        std::fs::write(&target, b"ORIGINAL").unwrap();
+        let pool = term_session::SessionPool::new();
+        {
+            let mut sink = sink_in(&pool, dir.clone(), ConflictPolicy::Overwrite, 0);
+            sink.open("a.bin", FileMeta::default()).unwrap();
+            assert_eq!(
+                std::fs::read(&target).unwrap(),
+                b"ORIGINAL",
+                "open 不许就地截断目标"
+            );
+            assert_eq!(tmp_files(&dir).len(), 1, "字节应先落在同目录 .tmp");
+            sink.write(b"HALF").unwrap();
+            sink.discard(); // 用户取消 / 断网 / IO 失败共用的收尾
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL");
+        assert!(tmp_files(&dir).is_empty(), "取消后不许残留 .tmp");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 正常完成：内容正确，rename 之后不留 .tmp。
+    #[test]
+    fn a_completed_staged_receive_replaces_the_target_without_a_tmp() {
+        let dir = temp_dir("commit-staged");
+        let target = dir.join("a.bin");
+        std::fs::write(&target, b"ORIGINAL").unwrap();
+        let pool = term_session::SessionPool::new();
+        {
+            let mut sink = sink_in(&pool, dir.clone(), ConflictPolicy::Overwrite, 0);
+            sink.open("a.bin", FileMeta::default()).unwrap();
+            sink.write(b"COMPLETE").unwrap();
+            assert_eq!(
+                std::fs::read(&target).unwrap(),
+                b"ORIGINAL",
+                "close 之前目标仍不能被碰"
+            );
+            sink.close().unwrap();
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"COMPLETE");
+        assert!(tmp_files(&dir).is_empty(), "正常完成也不留 .tmp");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 没显式 discard 就离开作用域（panic / 线程提前退出）：随 Drop 清理。
+    #[test]
+    fn dropping_a_sink_mid_receive_also_removes_the_temp_file() {
+        let dir = temp_dir("drop-staged");
+        let target = dir.join("a.bin");
+        std::fs::write(&target, b"ORIGINAL").unwrap();
+        let pool = term_session::SessionPool::new();
+        {
+            let mut sink = sink_in(&pool, dir.clone(), ConflictPolicy::Overwrite, 0);
+            sink.open("a.bin", FileMeta::default()).unwrap();
+            sink.write(b"HALF").unwrap();
+            // 不调 close / discard：Drop 必须把临时分片清掉。
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL");
+        assert!(tmp_files(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
