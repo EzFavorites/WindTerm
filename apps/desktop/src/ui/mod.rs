@@ -528,9 +528,10 @@ pub struct TerminalWindow {
     /// 正在跑的登录脚本。**句柄要留着**：丢了就等于让它在后台对着 PTY 继续
     /// 说话，而界面上没有任何「它还在跑」的痕迹，同会话互斥也会提前放行。
     logon_runs: Vec<crate::script_run::ScriptRun>,
-    /// 触发器 `RunScript` 起起来的脚本句柄：与登录脚本同样要留着，否则刚起来
-    /// 就被 drop，界面上还以为跑过。仲裁策略后续从 `DispatchCtx` 接入。
-    trigger_script_runs: Vec<crate::script_run::ScriptRun>,
+    /// 触发器 `RunScript` 起起来的后台脚本句柄 `(会话, 句柄)`：句柄要留着，
+    /// 否则刚起来就被 drop；会话 id 要留着，否则标签关掉之后没法剪掉残留
+    /// 运行（那是后台名额泄漏）。每帧由 `trigger_intents::drain` 收尸。
+    trigger_script_runs: Vec<(SessionId, crate::script_run::ScriptRun)>,
     /// 最近跑过的脚本（MRU 前 10 条）的**渲染期副本**。
     ///
     /// 构造时从 `prefs.recent_scripts` 抄一次，之后每次起跑再落盘（load-modify-save，

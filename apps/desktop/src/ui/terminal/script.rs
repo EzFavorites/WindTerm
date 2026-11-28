@@ -128,6 +128,10 @@ impl TerminalWindow {
             run.cancel();
             any = true;
         }
+        for (_, run) in &self.trigger_script_runs {
+            run.cancel();
+            any = true;
+        }
         for tab in &self.script_panel.tabs {
             if let Some(run) = tab.state.run.as_ref() {
                 run.cancel();
@@ -364,6 +368,49 @@ impl TerminalWindow {
         let live: std::collections::HashSet<SessionId> =
             self.tabs.iter().filter_map(|tab| tab.session).collect();
         self.logon_fired.retain(|id| live.contains(id));
+    }
+
+    /// 触发器后台脚本的每帧收尸（与 `fire_logon_scripts` 的收尾同一套语义）。
+    ///
+    /// 句柄只在 `trigger_script_runs` 里有意义：一旦 `try_outcome` 拿到结果就
+    /// **不再放回**，让 `ScriptRun` 当场 drop、后台名额当场归还；`notify` 的
+    /// 话取走送状态栏，错误也照实说。没结束的放回，下一帧接着收。
+    ///
+    /// 会话被关掉（标签移除）之后，那条运行既没人看结果也不该继续占着后台
+    /// 名额，所以按「仍在窗口里的会话」再筛一道。底带 Shell 面板里的会话也
+    /// 算活会话——触发器同样能命中那一条。
+    pub(in crate::ui) fn poll_trigger_script_runs(&mut self, note: &mut Option<String>) {
+        if self.trigger_script_runs.is_empty() {
+            return;
+        }
+        let live: std::collections::HashSet<SessionId> = self
+            .tabs
+            .iter()
+            .chain(self.shell_tabs.iter())
+            .filter_map(|tab| tab.session)
+            .collect();
+
+        // 先整批取走再逐条判：闭包里同时改 `note` 和 `trigger_script_runs` 是
+        // 两处可变借用，编译器不会让我们俩同时存在。
+        let mut running = Vec::new();
+        for (session, mut run) in std::mem::take(&mut self.trigger_script_runs) {
+            let notes = run.drain_notes();
+            if let Some(last) = notes.last() {
+                if note.is_none() {
+                    *note = Some(last.clone());
+                }
+            }
+            match run.try_outcome() {
+                Some(Outcome::Failed { message, .. }) => {
+                    *note = Some(format!("触发器脚本失败：{message}"));
+                }
+                Some(Outcome::Done(_)) => {}
+                None if live.contains(&session) => running.push((session, run)),
+                // 会话已经不在窗口里：句柄 drop 即释放后台名额。
+                None => {}
+            }
+        }
+        self.trigger_script_runs = running;
     }
 
     /// Authentication 页「Execute command after authentication」：标签带着活会话

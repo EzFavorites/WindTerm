@@ -429,7 +429,9 @@ pub(in crate::ui) fn drain(
         let who = ctx.source;
         // 规则是无人值守的自动运行：脚本头的 @cap 不能弹确认、也不自动授予，
         // 只用事先手勾的能力；需要额外能力的规则动作会被 ScriptRun 拒绝并留痕。
-        let options = win.script_run_options(&who).with_no_confirm();
+        // 同时走后台：不占会话的前台名额（用户仍可在同会话跑自己的前台脚本），
+        // 但仍受后台并发上限约束。
+        let options = win.script_run_options(&who).with_no_confirm().with_background();
         match crate::script_run::read_source(&script.path)
             .map_err(|e| e)
             .and_then(|source| crate::script_run::ScriptRun::start(
@@ -440,8 +442,9 @@ pub(in crate::ui) fn drain(
             ))
         {
             Ok(run) => {
-                // 句柄要留在窗口上：提前 drop 会把刚起来的脚本收掉。
-                win.trigger_script_runs.push(run);
+                // 句柄要留在窗口上：提前 drop 会把刚起来的脚本收掉。会话 id
+                // 一并记下，帧末收尸时据此剪掉已经不属于任何标签的残留 run。
+                win.trigger_script_runs.push((id, run));
                 win.ctx.request_repaint();
             }
             Err(message) => {
@@ -451,7 +454,15 @@ pub(in crate::ui) fn drain(
             }
         }
     }
+
+    // 同一帧把上一帧（乃至本帧刚起来就结束的）后台句柄收掉：句柄在
+    // `trigger_script_runs` 里多留一帧，后台名额与会话互斥就多占一帧。
+    win.poll_trigger_script_runs(note);
 }
+
+#[cfg(test)]
+#[path = "trigger_script_runs_tests.rs"]
+mod trigger_script_runs_tests;
 
 #[cfg(test)]
 mod rule_header_caps_tests {
