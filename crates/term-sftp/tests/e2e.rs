@@ -519,6 +519,19 @@ fn a_file_downloads_uploads_and_resumes_against_the_real_server() {
     assert_eq!(wait_transfer(&mut handle, &remote), 5);
     assert_eq!(std::fs::read(&local).expect("读回下载的文件"), b"hello");
 
+    // 1b) 覆盖下载：目标原先已有完整内容，也必须整份替换；同目录不留 .tmp。
+    // 老实现对目标直接 truncate，取消 / 断网就会留下半截文件。
+    std::fs::write(&local, b"OLD-CONTENT").expect("造既有目标");
+    handle.download(remote.clone(), local_s.clone(), false, false);
+    assert_eq!(wait_transfer(&mut handle, &remote), 5);
+    assert_eq!(std::fs::read(&local).expect("读回覆盖后的文件"), b"hello");
+    let leftovers: Vec<_> = std::fs::read_dir(&local_dir)
+        .expect("列本地目录")
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "下载完成不该残留 .tmp：{leftovers:?}");
+
     // 2) 下载续传：本地只剩前 2 个字节，`resume` 应该接在后面而不是覆盖。
     std::fs::write(&local, b"he").expect("造半截文件");
     handle.download(remote.clone(), local_s.clone(), true, false);
