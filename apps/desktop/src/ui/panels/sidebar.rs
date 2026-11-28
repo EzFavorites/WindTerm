@@ -68,6 +68,23 @@ fn import_text(source: &str) -> Vec<String> {
 }
 
 impl TerminalWindow {
+    /// 把持久化层的诊断抬到前景错误条。`raise_error_notice` 是 `ui/` 内部 API，
+    /// `main.rs` 在 `ui/` 之外，靠这个薄桥把「坏文件已另存 / 冲突没写」上屏。
+    pub(crate) fn report_persistence_error(&mut self, ctx: &egui::Context, text: &str) {
+        // 前景条可能正被「恢复自最近留存点」占着（raise_error_notice 不顶掉
+        // 非错误类提示）。那种时候也要在状态栏留下原因——坏文件不能被静默吞掉。
+        match self.log_note.as_mut() {
+            Some(existing) if !existing.contains(text) => {
+                existing.push('\n');
+                existing.push_str(text);
+            }
+            None => self.log_note = Some(text.to_string()),
+            _ => {}
+        }
+        self.raise_error_notice(text);
+        ctx.request_repaint();
+    }
+
     /// SessionManager::saveUserSessions — flush the session
     /// list to `<config>/WindTerm/sessions.json` so a restart restores the tree.
     pub(in crate::ui) fn save_sessions(&self) {
@@ -191,5 +208,32 @@ impl TerminalWindow {
         self.close_tunnels_of(&name);
         // 文件面板比它的会话活得久没有意义（那条 SFTP 连接也连着同一台机器）。
         self.close_filer_of(&name);
+    }
+}
+
+#[cfg(test)]
+mod persistence_error_tests {
+    use super::*;
+
+    /// 持久化诊断必须抬到前景错误条：坏文件被另存、保存冲突这类事只打 stderr
+    /// 等于没说——用户不会去翻终端。这条钉住 `main.rs` 每帧取诊断用的那座桥。
+    #[test]
+    fn a_persistence_error_reaches_the_foreground_notice() {
+        let ctx = egui::Context::default();
+        let pool = std::sync::Arc::new(term_session::SessionPool::new());
+        let mut win = crate::ui::lifecycle_test_support::window_with(pool, &ctx, Vec::new());
+        assert!(win.error_notice_text().is_none(), "出厂窗口不该有话说");
+
+        win.report_persistence_error(&ctx, "会话库坏了，原文件已另存");
+
+        assert!(
+            win.error_notice_text()
+                .is_some_and(|text| text.contains("原文件已另存")),
+            "坏文件 / 冲突必须上屏"
+        );
+        assert!(
+            win.log_note.as_deref().is_some_and(|t| t.contains("原文件已另存")),
+            "前景条被占用时也要在状态栏留下原因"
+        );
     }
 }

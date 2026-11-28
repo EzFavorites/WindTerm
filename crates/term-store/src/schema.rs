@@ -17,11 +17,17 @@ use term_core::session::SessionConfig;
 /// 本构建认识的库版本。写在 `meta.version`，读库时核对。
 pub(crate) const SCHEMA_VERSION: u32 = 1;
 
+/// `meta` 里的全量重写版本号。`save()` 每成功一次 +1，读库时一并带出，
+/// 写回前比对——两个进程各拿一份陈旧快照时后写者必须报冲突，而不是静默
+/// 把先写者改的会话整份盖回去（见 `Store::save_checked`）。
+pub(crate) const REVISION_KEY: &str = "revision";
+
 /// 建表语句。全部 `IF NOT EXISTS`：`open()` 会对已有库重跑一遍，
 /// 这一步顺带把「旧库缺表」修好，不需要单独的迁移框架。
 pub(crate) const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
+    -- `version` 是格式版本，`revision` 是每次 save 推进的乐观锁计数。
     value TEXT NOT NULL
 );
 

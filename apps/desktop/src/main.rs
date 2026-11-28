@@ -316,6 +316,13 @@ impl WindTermApp {
 
 impl eframe::App for WindTermApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 持久化层的坏文件 / 保全副本 / 保存冲突诊断上屏。取走即清空，同一句
+        // 只抬一次（record_diagnostic 已去重）；完整文本同时留在 stderr。
+        // 放在 draw 之前：提示条画在帧首，这一帧就能看见。
+        let persistence_errors = term_runtime::persist::take_diagnostics();
+        if !persistence_errors.is_empty() {
+            self.ui.report_persistence_error(ctx, &persistence_errors.join("\n"));
+        }
         // 按钳制后的 `window_opacity` 让 egui 背景 alpha 生效。只在值变化时
         // 应用（`applied_window` 模式），`window_transparent=false` 时整段是
         // no-op——所有既有视觉基线一个字节都不变。放在 `draw` 之前：

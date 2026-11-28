@@ -102,7 +102,37 @@ fn write_choice_to(file: &Path, dir: &Path) -> bool {
     if std::fs::write(&tmp, line).is_err() {
         return false;
     }
-    std::fs::rename(&tmp, file).is_ok()
+    // 只 rename 不 fsync 时，断电可能把这份选择还原成上一版（或空文件）——
+    // 而它决定整个 profile 目录在哪，丢了会把用户带到错误的配置目录。
+    if sync_file(&tmp).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    if std::fs::rename(&tmp, file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    sync_parent_dir(file)
+}
+
+/// 把临时文件刷到稳定存储；`write` 只保证进了页缓存。
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
+}
+
+/// rename 改的是目录项，也要刷盘才耐断电。Windows 没有可移植的目录 fsync
+/// （选择文件在平台用户目录下，靠系统自身元数据语义），按成功处理。
+#[cfg(unix)]
+fn sync_parent_dir(file: &Path) -> bool {
+    file.parent()
+        .and_then(|parent| std::fs::File::open(parent).ok())
+        .and_then(|dir| dir.sync_all().ok())
+        .is_some()
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_file: &Path) -> bool {
+    true
 }
 
 /// 平台配置目录（`profile_dir` 的**上一级**）。只有迁移需要它。
@@ -179,8 +209,13 @@ fn migrate_between(legacy: &std::path::Path, target: &std::path::Path) -> usize 
             return moved;
         }
         // 先写临时名再改名，中途失败不会留下一个「看起来完整」的半截库。
+        // 与 preference 原子写同规矩：复制完 fsync、rename 后再 fsync 目录。
         let tmp = to.with_file_name(format!(".{name}.migrating"));
-        if std::fs::copy(&from, &tmp).is_ok() && std::fs::rename(&tmp, &to).is_ok() {
+        if std::fs::copy(&from, &tmp).is_ok()
+            && sync_file(&tmp).is_ok()
+            && std::fs::rename(&tmp, &to).is_ok()
+            && sync_parent_dir(&to)
+        {
             moved += 1;
         } else {
             let _ = std::fs::remove_file(&tmp);
