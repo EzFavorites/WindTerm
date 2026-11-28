@@ -189,10 +189,15 @@ pub fn run_blocking(
     let child = Arc::new(Mutex::new(child));
     let done = Arc::new(AtomicBool::new(false));
     let timed_out = Arc::new(AtomicBool::new(false));
+    // 桥专用令牌：与用户的停止令牌分开，避免墙钟超时把「停止」语义污染了。
+    // stdio 断连（EOF / IO 错误）由传输层钩子翻它；watchdog kill 时也翻它，
+    // 这样正卡在 wait/read 里的派发线程不必等 30s timeout 才回头。
+    let bridge_cancel = CancelToken::new();
     let watchdog_child = Arc::clone(&child);
     let watchdog_done = Arc::clone(&done);
     let watchdog_timeout = Arc::clone(&timed_out);
     let watchdog_cancel = cancel.clone();
+    let watchdog_bridge_cancel = bridge_cancel.clone();
     let deadline = Instant::now() + wall;
     let watchdog = std::thread::spawn(move || loop {
         if watchdog_done.load(Ordering::SeqCst) {
@@ -202,6 +207,8 @@ pub fn run_blocking(
             watchdog_timeout.store(true, Ordering::SeqCst);
         }
         if watchdog_cancel.is_cancelled() || watchdog_timeout.load(Ordering::SeqCst) {
+            // 先翻桥令牌唤醒阻塞的 wait/read，再 kill：EOF 与令牌两条路都通。
+            watchdog_bridge_cancel.cancel();
             if let Ok(mut guard) = watchdog_child.lock() {
                 let _ = guard.kill();
             }
@@ -210,14 +217,24 @@ pub fn run_blocking(
         std::thread::sleep(POLL);
     });
 
-    // 一条 stdio 管道是一条串行事实流，桥接不并发。关键是把宿主那份游标
-    // 登记处交进来：同一会话若也跑过 Rhai 脚本，两侧从同一个读点续读。
-    // 外部脚本拿到的是**受限门面**：本次没授权的能力对应的动词（command 开进程 /
-    // log_start 落盘 / fs_* / app_*）在桥接层就被拒，不再有「启动前查一次 process、
-    // 之后全量 Surface」的绕过（见 bridge::CapsGate）。
-    let surface = DeskSurface::with_sessions(Arc::clone(&pool), sessions);
+    // 一条 stdio 管道是一条串行事实流，但「读行」与「派发」分线程：wait 卡住
+    // 派发线程时，读线程仍能独立看到对端 EOF。EOF / 写失败时传输层翻桥令牌，
+    // 让 wait/read 的登记在下一个 50ms 切片被取消、游标与仲裁租约随之释放。
+    // 关键是把宿主那份游标登记处交进来：同一会话若也跑过 Rhai 脚本，两侧从
+    // 同一个读点续读。外部脚本拿到的是**受限门面**：本次没授权的能力对应的
+    // 动词在桥接层就被拒（见 bridge::CapsGate）。
+    let surface = DeskSurface::with_cancel(Arc::clone(&pool), sessions, bridge_cancel.clone());
     let surface = crate::bridge::CapsGate::new(surface, caps.clone());
-    let bridge = term_bridge::transport::serve_stdio(&surface, BufReader::new(stdout), &mut stdin);
+    let on_disconnect = {
+        let token = bridge_cancel.clone();
+        move || token.cancel()
+    };
+    let bridge = term_bridge::transport::serve_stdio_cancellable(
+        &surface,
+        BufReader::new(stdout),
+        &mut stdin,
+        on_disconnect,
+    );
     done.store(true, Ordering::SeqCst);
     let _ = watchdog.join();
 
