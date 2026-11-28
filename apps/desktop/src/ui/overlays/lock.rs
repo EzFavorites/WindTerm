@@ -12,7 +12,7 @@
 use crate::ui::*;
 use term_app::lock::LockAction;
 use term_runtime::persist;
-use term_vault::Vault;
+use term_vault::{Vault, VaultError};
 
 /// 参考图锁屏标题的蓝，取自金图而非主题色——这是暗底上唯一的强调色。
 const TITLE_BLUE: egui::Color32 = egui::Color32::from_rgb(0x4C, 0xA6, 0xFF);
@@ -27,7 +27,17 @@ impl TerminalWindow {
         let lang = self.lang();
         let title = t(lang, "Screen Locked");
         let hint = t(lang, "Password");
-        let wrong = t(lang, "Wrong master password");
+        // P2-7：锁屏上那行红字要说清**为什么**打不开（坏文件 / 不支持的格式 /
+        // 密码不对），而不是一律「密码错误」。失败路径把 VaultError 文案写进
+        // vault_form.error，这里优先显示它；没有诊断时才回落到通用文案。
+        let error_text = if self.view.lock.error {
+            self.vault_form
+                .error
+                .clone()
+                .unwrap_or_else(|| t(lang, "Wrong master password").to_string())
+        } else {
+            String::new()
+        };
         let mut submit = false;
         let mut cancel = false;
 
@@ -41,7 +51,7 @@ impl TerminalWindow {
                 let title_h = 24.0;
                 let gap = 28.0;
                 let field_h = 24.0;
-                let error_h = if self.view.lock.error { 24.0 } else { 0.0 };
+                let error_h = if error_text.is_empty() { 0.0 } else { 40.0 };
                 let group_h = title_h + gap + field_h + error_h;
                 ui.add_space((size.y - group_h) * 0.5);
                 ui.vertical_centered(|ui| {
@@ -67,9 +77,9 @@ impl TerminalWindow {
                             resp.request_focus();
                         }
                     });
-                    if self.view.lock.error {
+                    if !error_text.is_empty() {
                         ui.add_space(8.0);
-                        ui.colored_label(egui::Color32::LIGHT_RED, wrong);
+                        ui.colored_label(egui::Color32::LIGHT_RED, &error_text);
                     }
                 });
                 // 无库时给一条不占界面的退路；有库时 Esc 不解锁。
@@ -85,51 +95,57 @@ impl TerminalWindow {
             return;
         }
         if submit {
-            let ok = self.verify_lock_password(has_vault);
+            let outcome = self.verify_lock_password(has_vault);
             self.lock_password.clear();
             self.show_lock_password = false;
-            if ok {
-                self.dispatch_action(Action::Lock(LockAction::Unlock));
-            } else {
-                self.dispatch_action(Action::Lock(LockAction::Failed));
+            match outcome {
+                Ok(()) => self.dispatch_action(Action::Lock(LockAction::Unlock)),
+                Err(e) => {
+                    // 诊断要活到下一帧：reducer 只置一个 bool，文案由这里带过去。
+                    self.vault_form.error = Some(e.to_string());
+                    self.dispatch_action(Action::Lock(LockAction::Failed));
+                }
             }
         }
     }
 
     /// 校验主密码：有库就解密一次，没库就创建一个空库。
     ///
-    /// **先挂载解锁成功的 Vault，再尽力写盘。** 写盘失败只记一条错误：
-    /// 主密码是对的，磁盘暂时写不进去（只读盘 / 满盘 / 权限）不该把人困在
-    /// 锁屏里——那会逼他反复输对一个密码，还是出不去。
-    fn verify_lock_password(&mut self, has_vault: bool) -> bool {
+    /// **解锁是只读的**：不 seal、不 save_vault。旧实现每次解锁都重写整份
+    /// 文件，而 seal 只序列化本版本认识的条目——一条未来版本 / 手改写进来的
+    /// 未知 kind 条目就此被永久删除，且没有备份。只有「新建空库」才写盘：
+    /// 不写的话下次进来还是「没有库」，用户会以为没建成。
+    ///
+    /// 错误原样返回给调用方上屏：坏文件要给「请从备份恢复」这类可操作诊断，
+    /// 不能跟「密码错误」混成一句话。
+    fn verify_lock_password(&mut self, has_vault: bool) -> Result<(), VaultError> {
         let password = self.lock_password.clone();
         if password.is_empty() {
-            return false;
+            return Err(VaultError::WeakPassword);
         }
-        let unlocked = if has_vault {
-            persist::load_vault()
-                .ok_or(())
-                .and_then(|bytes| Vault::unlock(&bytes, &password).map_err(|_| ()))
-                .ok()
+        if has_vault {
+            let bytes = persist::load_vault()
+                .ok_or(VaultError::Corrupt("无法读取保险库文件"))?;
+            let vault = Vault::unlock(&bytes, &password)?;
+            self.vault = Some(vault);
         } else {
-            Vault::create(&password).ok()
-        };
-        let Some(mut vault) = unlocked else {
-            return false;
-        };
-        match vault.seal() {
-            Ok(bytes) if !persist::save_vault(&bytes) => {
-                self.log_note = Some("保险库已解锁，但写盘失败；本次运行仍可用".to_string());
+            let mut vault = Vault::create(&password)?;
+            // 新建空库必须落盘；写盘失败只记一条提示，别把人困在锁屏里。
+            match vault.seal() {
+                Ok(bytes) if !persist::save_vault(&bytes) => {
+                    self.log_note = Some("保险库已创建，但写盘失败；本次运行仍可用".to_string());
+                }
+                Err(e) => {
+                    self.log_note = Some(format!("保险库已创建，但重新封印失败：{e}"));
+                }
+                _ => {}
             }
-            Err(e) => {
-                self.log_note = Some(format!("保险库已解锁，但重新封印失败：{e}"));
-            }
-            _ => {}
+            self.vault = Some(vault);
         }
-        self.vault = Some(vault);
+        self.vault_form.error = None;
         // 与主 Authentication 页解锁路径一致：历史纳入主密码模型。
         self.load_history_from_vault();
-        true
+        Ok(())
     }
 }
 
@@ -165,6 +181,75 @@ fn eye(ui: &mut egui::Ui, shown: &mut bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::lifecycle_test_support::{window_with, with_temp_profile};
+    use term_vault::{Entry, KdfParams};
+
+    const PW: &str = "correct-horse-battery-staple";
+
+    fn lock_window(ctx: &egui::Context) -> TerminalWindow {
+        window_with(
+            std::sync::Arc::new(term_session::SessionPool::new()),
+            ctx,
+            vec![],
+        )
+    }
+
+    /// P2-7：坏 vault 在锁屏上要给「从备份恢复」这类可操作诊断，
+    /// 不能再跟「密码错误」混成同一句红字。
+    #[test]
+    fn a_corrupt_vault_reports_recovery_instead_of_a_bad_password() {
+        with_temp_profile(|| {
+            let mut v = Vault::create_with(PW, KdfParams::fast_for_tests(), None).unwrap();
+            v.insert(Entry::password("a", "一", "s")).unwrap();
+            let mut broken = v.seal().unwrap();
+            broken[0] = b'X'; // magic 不匹配 → VaultError::Corrupt
+            assert!(persist::save_vault(&broken));
+
+            let mut win = lock_window(&egui::Context::default());
+            win.lock_password = PW.to_string();
+            let err = win.verify_lock_password(true).expect_err("坏文件必须报错");
+            assert!(matches!(err, VaultError::Corrupt(_)), "实际错误: {err:?}");
+            assert!(err.to_string().contains("请从备份恢复"), "文案: {err}");
+        });
+    }
+
+    #[test]
+    fn a_wrong_password_is_reported_as_a_decryption_failure() {
+        with_temp_profile(|| {
+            let mut v = Vault::create_with(PW, KdfParams::fast_for_tests(), None).unwrap();
+            assert!(persist::save_vault(&v.seal().unwrap()));
+
+            let mut win = lock_window(&egui::Context::default());
+            win.lock_password = "this is the wrong password".to_string();
+            let err = win.verify_lock_password(true).expect_err("错密码必须报错");
+            assert_eq!(err, VaultError::BadPassword);
+            // AEAD 分不清密码错与文件被改，文案必须同时覆盖两种可能。
+            assert!(err.to_string().contains("主密码不对"));
+            assert!(err.to_string().contains("文件被改动过"));
+        });
+    }
+
+    /// P1-2：锁屏解锁同样是只读的，未知条目不能被重写盘抹掉。
+    #[test]
+    fn unlocking_from_the_lock_screen_never_rewrites_the_file() {
+        with_temp_profile(|| {
+            let raw = r#"{"kind":"future_kind","id":"future","token":"keep-me"}"#;
+            let expected: serde_json::Value = serde_json::from_str(raw).unwrap();
+            let mut v = Vault::create_with(PW, KdfParams::fast_for_tests(), None).unwrap();
+            v.insert(Entry::unknown(expected.clone())).unwrap();
+            let bytes = v.seal().unwrap();
+            assert!(persist::save_vault(&bytes));
+
+            let mut win = lock_window(&egui::Context::default());
+            win.lock_password = PW.to_string();
+            assert!(win.verify_lock_password(true).is_ok());
+            assert_eq!(persist::load_vault(), Some(bytes), "解锁不得重写文件");
+            assert_eq!(
+                win.vault.as_ref().unwrap().find("future").unwrap().raw_json(),
+                Some(&expected)
+            );
+        });
+    }
 
     /// 锁屏的密码校验必须走 Vault 自身，不能自己比一段明文。
     /// 这里用真 `Vault::create` / `unlock` 验一次往返语义。

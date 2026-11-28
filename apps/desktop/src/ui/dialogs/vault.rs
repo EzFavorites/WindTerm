@@ -215,7 +215,8 @@ impl TerminalWindow {
             match Vault::create(&password) {
                 Ok(vault) => {
                     // 空库也要立刻落盘：否则下次进来又是「创建」，用户会以为没建成。
-                    self.adopt_vault(vault);
+                    // 只有创建才写盘；解锁是只读动作（见下面 adopt_vault）。
+                    self.adopt_vault(vault, true);
                 }
                 Err(e) => self.vault_form.error = Some(e.to_string()),
             }
@@ -226,20 +227,27 @@ impl TerminalWindow {
             return;
         };
         match Vault::unlock(&bytes, &password) {
-            Ok(vault) => self.adopt_vault(vault),
+            Ok(vault) => self.adopt_vault(vault, false),
             Err(e) => self.vault_form.error = Some(e.to_string()),
         }
     }
 
-    fn adopt_vault(&mut self, mut vault: Vault) {
-        // 主密码正确 ⇒ 先挂载；seal / save 只是「顺手刷新文件」，失败不该
-        // 把这次解锁判成失败（与锁屏那条路径同一纪律）。
-        match vault.seal() {
-            Ok(bytes) if !persist::save_vault(&bytes) => {
-                self.vault_form.error = Some("已解锁，但写不进保险库文件；本次运行仍可用".to_string());
+    /// 挂载一个已创建 / 已解锁的库。`write_to_disk` 只在**新建空库**时为 true：
+    /// 解锁绝不能 seal + save——那会重写整份文件，把本版本不认识的条目抹掉，
+    /// 而且「只读地看一眼」也不该动用户的文件。真正改了条目（新增 / 编辑 /
+    /// 删除 / 改密码）的调用方自己会 seal + save。
+    fn adopt_vault(&mut self, mut vault: Vault, write_to_disk: bool) {
+        self.vault_form.error = None;
+        if write_to_disk {
+            // 新建空库写盘失败不该把这次创建判成失败：本次运行仍可用，只是
+            // 下次进来还是「没有库」，要明确告诉用户。
+            match vault.seal() {
+                Ok(bytes) if !persist::save_vault(&bytes) => {
+                    self.vault_form.error = Some("保险库已创建，但写不进文件；本次运行仍可用".to_string());
+                }
+                Err(e) => self.vault_form.error = Some(format!("保险库已创建，但封印失败：{e}")),
+                _ => {}
             }
-            Err(e) => self.vault_form.error = Some(format!("已解锁，但重新封印失败：{e}")),
-            _ => {}
         }
         self.vault = Some(vault);
         self.vault_form.password.clear();
@@ -613,5 +621,37 @@ mod tests {
         assert!(win.onekey_ki_answers("other").is_empty());
         win.lock_vault();
         assert!(win.onekey_ki_answers("prod").is_empty(), "锁着不许读到答案");
+    }
+
+    /// P1-2：Authentication 页的解锁是只读的；真改了条目才落盘，且未知条目逐字保留。
+    #[test]
+    fn unlocking_never_rewrites_the_vault_file() {
+        with_temp_profile(|| {
+            let raw = r#"{"kind":"future_kind","id":"future","name":"未来凭据","token":"keep-me"}"#;
+            let expected: serde_json::Value = serde_json::from_str(raw).unwrap();
+            let mut vault = Vault::create_with(PW, KdfParams::fast_for_tests(), None).unwrap();
+            vault.insert(Entry::unknown(expected.clone())).unwrap();
+            let bytes = vault.seal().unwrap();
+            assert!(persist::save_vault(&bytes));
+
+            let ctx = egui::Context::default();
+            let mut win = window_with(
+                std::sync::Arc::new(term_session::SessionPool::new()),
+                &ctx,
+                vec![],
+            );
+            win.vault_form.password = PW.to_string();
+            win.submit_vault_form(false); // false = 解锁，不是新建
+            assert_eq!(win.vault_form.error, None);
+            assert_eq!(persist::load_vault(), Some(bytes.clone()), "解锁不得重写文件");
+
+            // 真改了条目才落盘；未知条目不能被顺手抹掉。
+            win.remember_password("prod", "new-password").unwrap();
+            let changed = persist::load_vault().expect("编辑后必须落盘");
+            assert_ne!(changed, bytes);
+            let back = Vault::unlock(&changed, PW).unwrap();
+            assert_eq!(back.find("future").unwrap().raw_json(), Some(&expected));
+            assert_eq!(back.find("prod").unwrap().secret(), Some("new-password"));
+        });
     }
 }
