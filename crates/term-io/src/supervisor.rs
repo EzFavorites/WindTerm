@@ -2008,6 +2008,44 @@ mod tests {
     }
 
     #[test]
+    fn row_times_reach_the_snapshot_for_each_arriving_line() {
+        // 监管者 → 快照这一段：两行分两批到达，各自的时间必须跟着各自的行号。
+        let (mut h, probe) = start_scripted();
+        probe.feed(b"first line\r\n");
+        wait_until(&mut h, |h| h.snapshot.screen_text().contains("first line"));
+        let first = h.snapshot.row_times.clone();
+        assert_eq!(first.len(), 1, "第一行要有自己的时刻：{first:?}");
+        assert_eq!(first[0].0, 0);
+
+        probe.feed(b"second line\r\n");
+        wait_until(&mut h, |h| h.snapshot.screen_text().contains("second line"));
+        let times = &h.snapshot.row_times;
+        assert_eq!(times.len(), 2, "两行都要有时间：{times:?}");
+        assert_eq!(times[0], first[0], "先到的行不能被后到的覆盖");
+        assert_eq!(times[1].0, 1, "第二行按行号对应");
+        assert!(times[1].1 >= times[0].1, "后到的时刻不能倒流");
+    }
+
+    #[test]
+    fn alt_screen_output_also_carries_timestamps() {
+        // 全屏程序（vim / tmux）里行号照常增长；时间戳也必须跟着增长，
+        // 否则用户看到的就是「只有行号、没有时间」。
+        let (mut h, probe) = start_scripted();
+        probe.feed(b"\x1b[?1049hfull screen\r\n");
+        wait_until(&mut h, |h| h.snapshot.screen_text().contains("full screen"));
+        assert!(h.snapshot.alt, "夹具确实进了备用屏");
+        assert!(
+            !h.snapshot.row_times.is_empty(),
+            "备用屏的行也要有时间：{:?}",
+            h.snapshot.row_times
+        );
+
+        probe.feed(b"\x1b[?1049lback\r\n");
+        wait_until(&mut h, |h| h.snapshot.screen_text().contains("back"));
+        assert!(!h.snapshot.alt, "回主屏后时间戳表换回主屏那份");
+    }
+
+    #[test]
     fn spawn_with_channel_supervises_a_channel_it_did_not_open() {
         // 接缝：原生 SSH 的通道由应用层建好递进来。要验的是两件事——
         // 外部塞进去的字节能变成快照，按键能原样走到通道上（而不是被丢掉）。
