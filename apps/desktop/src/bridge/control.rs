@@ -66,6 +66,10 @@ pub const MAX_CONCURRENT_CONNECTIONS: usize = 48;
 pub const CHALLENGE_FIELD: &str = "auth.challenge";
 pub const PROOF_FIELD: &str = "auth.proof";
 pub const KEY_FIELD: &str = "auth.key";
+/// 准入拒绝帧（与证明同帧回来）。锁屏时客户端据此报 `kind=locked`，而不是
+/// 面对一次静默关连接、只能报模糊的「准入失败」。字段仍无 `jsonrpc` / `id`，
+/// 不进能力面。
+pub const REJECT_FIELD: &str = "auth.reject";
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -265,17 +269,19 @@ fn nonce_of(field: &Value) -> Option<&str> {
     field.as_str().or_else(|| field.get("nonce").and_then(Value::as_str))
 }
 
-/// 服务端准入：loopback 对端 → 未锁屏 → 发证明 → 收 key 并比对。
-/// 任一步失败都静默关（不回协议错误、不泄露端点细节）。
+/// 服务端准入：收挑战 → 发证明（锁屏时附结构化拒绝）→ 收 key 并比对。
+///
+/// 非锁屏的失败仍静默关（不回协议错误、不泄露端点细节）。锁屏是唯一例外：
+/// 它和调用期 `-32003` 是同一种条件，必须让客户端拿到可判定的 `kind`，
+/// 否则客户端只能报「准入失败」，把「稍后重试无用、先解锁」的事实吞掉。
+/// 拒绝帧与真证明同帧发出：客户端先验 HMAC 再读 `auth.reject`，既不泄露 key，
+/// 也不会相信伪造的锁屏拒绝。
 fn admit<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
     key: &[u8],
     probe: &dyn lock::LockProbe,
 ) -> io::Result<bool> {
-    if probe.locked() == Some(true) {
-        return Ok(false);
-    }
     let Some(challenge) = read_frame(reader)? else {
         return Ok(false);
     };
@@ -284,10 +290,20 @@ fn admit<R: BufRead, W: Write>(
     };
     // 服务端用 HMAC-SHA256 签名证明自己持有 key；客户端验过之后才会回送 key。
     let signature = hmac_hex(key, &proof_message(nonce))?;
-    write_frame(
-        writer,
-        &json!({PROOF_FIELD: {"alg": "hmac-sha256", "signature": signature}}),
-    )?;
+    let locked = probe.locked() == Some(true);
+    let mut proof = json!({PROOF_FIELD: {"alg": "hmac-sha256", "signature": signature}});
+    if locked {
+        proof[REJECT_FIELD] = json!({
+            "kind": term_core::surface_error::ErrorKind::Locked.as_str(),
+            "code": term_core::surface_error::ErrorKind::Locked.code(),
+            "message": "屏幕已锁定：前台控制面在锁屏期间拒绝准入，请先解锁再重试",
+        });
+    }
+    write_frame(writer, &proof)?;
+    if locked {
+        // 客户端不会回 key（它已读到拒绝），这里直接关连接。
+        return Ok(false);
+    }
     let Some(reply) = read_frame(reader)? else {
         return Ok(false);
     };

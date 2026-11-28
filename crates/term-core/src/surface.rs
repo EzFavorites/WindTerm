@@ -109,6 +109,14 @@ pub struct MethodSpec {
     pub exposure: Exposure,
 }
 
+/// `wait.timeout_ms` 的三前端统一上限（毫秒）。
+///
+/// 曾经 MCP 静默把入参压到 8000、CLI / 裸 RPC 却用 30000 的缺省，同一个动词
+/// 在不同前端等时长不同——at-most-once 语义下这种分叉会让客户端按错误的
+/// 时间判断「可能已执行」。上限是契约的一部分：`wait` 的 `params_schema`
+/// 声明 `maximum`，服务端按同一个常量封顶，MCP 不再私改入参。
+pub const WAIT_TIMEOUT_MAX_MS: u64 = 8_000;
+
 /// 空参数对象（`describe` / `session_list` / `session_current` 这类无参方法共用）。
 const NO_PARAMS: &str = r#"{"type":"object","properties":{},"required":[]}"#;
 
@@ -233,7 +241,7 @@ pub static METHODS: &[MethodSpec] = &[
         summary: "登记等待直到会话输出里出现 pattern（纯文本匹配，不是正则；\
                   转义序列已被剥掉，所以 ESC[31m 挡不住 Password:）。返回自登记点到\
                   匹配串结尾的文本。超时是**错误**（timeout），不是空结果。",
-        params_schema: r#"{"type":"object","properties":{"session":{"type":"string","minLength":1,"description":"会话名（`session_list` 返回的 name；池内唯一）"},"pattern":{"type":"string","description":"要等待的纯文本模式，不能是空串"},"timeout_ms":{"type":"integer","minimum":0,"description":"等待上限（毫秒），缺省 30000；超时即 error(timeout)"}},"required":["session","pattern"]}"#,
+        params_schema: r#"{"type":"object","properties":{"session":{"type":"string","minLength":1,"description":"会话名（`session_list` 返回的 name；池内唯一）"},"pattern":{"type":"string","description":"要等待的纯文本模式，不能是空串"},"timeout_ms":{"type":"integer","minimum":0,"maximum":8000,"description":"等待上限（毫秒），缺省 8000、最大 8000：三前端统一封顶，传更大的值也按 8000 执行；超时即 error(timeout)"}},"required":["session","pattern"]}"#,
         result_schema: r#"{"type":"object","properties":{"text_upto":{"type":"string","description":"自登记点到匹配串结尾的清洗后文本（给全这段而不只给匹配串）"}},"required":["text_upto"]}"#,
         kind: MethodKind::Read,
         exposure: Exposure::Both,
@@ -923,6 +931,22 @@ mod tests {
         assert_eq!(
             schema["required"],
             serde_json::json!(["session", "text"])
+        );
+    }
+
+    #[test]
+    fn wait_schema_declares_the_same_8000ms_cap_for_every_front_end() {
+        // MCP / CLI / 裸 RPC 共用这一份契约：上限只在 schema 与服务端实现里
+        // 各写一次，客户端看到 maximum 就不会再各自静默 clamp 出不同语义。
+        let schema: serde_json::Value =
+            serde_json::from_str(find("wait").expect("存在").params_schema).expect("合法 JSON");
+        let timeout = &schema["properties"]["timeout_ms"];
+        assert_eq!(WAIT_TIMEOUT_MAX_MS, 8_000);
+        assert_eq!(timeout["maximum"], serde_json::json!(WAIT_TIMEOUT_MAX_MS));
+        let description = timeout["description"].as_str().expect("description");
+        assert!(
+            description.contains("三前端统一封顶") && description.contains("8000"),
+            "上限说明必须写明三端一致：{description}"
         );
     }
 

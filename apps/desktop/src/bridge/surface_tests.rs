@@ -25,6 +25,21 @@ fn kind(err: &SurfaceError) -> ErrorKind {
     err.kind
 }
 
+#[test]
+fn wait_is_capped_to_the_schema_maximum_on_every_front_end() {
+    // CLI / 裸 RPC / MCP 都走这一处服务端收口：schema 声明 maximum，执行按同一常量。
+    let max = term_core::surface::WAIT_TIMEOUT_MAX_MS;
+    assert_eq!(max, 8_000);
+    assert_eq!(wait_timeout_ms(None), max, "省略时按统一上限执行");
+    assert_eq!(wait_timeout_ms(Some(500)), 500, "低于上限按原值");
+    assert_eq!(wait_timeout_ms(Some(max)), max);
+    assert_eq!(wait_timeout_ms(Some(999_999)), max, "超大值按上限执行，不是失败");
+    let spec = term_core::surface::find("wait").expect("wait 在能力面");
+    let schema: serde_json::Value =
+        serde_json::from_str(spec.params_schema).expect("合法 schema");
+    assert_eq!(schema["properties"]["timeout_ms"]["maximum"], serde_json::json!(max));
+}
+
 #[derive(Clone, Default)]
 struct RecordedWrites(Arc<Mutex<Vec<u8>>>);
 

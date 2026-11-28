@@ -18,7 +18,7 @@ use super::control::{
     read_capped_line, read_frame, read_key, serve_bound_with_gate, serve_lines, write_frame,
     write_key_file, ConnectionGate, LineRead, RequestLine, AUTH_TIMEOUT, CHALLENGE_FIELD,
     DEFAULT_CONTROL_PORT, FIRST_REQUEST_TIMEOUT, KEY_FIELD, KEY_FILE_PREFIX, LINE_LIMIT,
-    MAX_CONCURRENT_CONNECTIONS, PROOF_FIELD,
+    MAX_CONCURRENT_CONNECTIONS, PROOF_FIELD, REJECT_FIELD,
 };
 
 struct NeverLocked;
@@ -389,16 +389,28 @@ fn a_wrong_client_key_is_rejected_before_any_rpc() {
 }
 
 #[test]
-fn a_locked_screen_closes_the_connection_without_any_reply() {
+fn a_locked_screen_refuses_admission_with_a_machine_readable_kind() {
     a_wrong_client_key_is_rejected_before_any_rpc();
-    let (port, _key) = spawn_server(Arc::new(AlwaysLocked));
+    let (port, key) = spawn_server(Arc::new(AlwaysLocked));
+    let nonce = random_hex().expect("nonce");
+    let expected = hmac_hex(key.as_bytes(), &proof_message(&nonce)).expect("HMAC");
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("连接");
     stream.set_read_timeout(Some(Duration::from_secs(5))).expect("超时");
-    // 锁屏的服务端可能在挑战帧到达前就关了：写失败也是「静默关」的证据。
-    let _ = write_frame(&mut stream, &json!({CHALLENGE_FIELD: {"nonce": random_hex().unwrap()}}));
-    let mut buf = Vec::new();
-    let _ = stream.read_to_end(&mut buf);
-    assert!(buf.is_empty(), "锁屏时应直接关连接，一个字节都不回：{buf:?}");
+    write_frame(&mut stream, &json!({CHALLENGE_FIELD: {"nonce": &nonce}})).expect("发挑战");
+    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+    let frame = read_frame(&mut reader).expect("读准入帧").expect("锁屏也要回一帧");
+    assert_eq!(frame[PROOF_FIELD]["signature"], json!(expected), "拒绝帧仍带真证明");
+    assert_eq!(frame[REJECT_FIELD]["kind"], json!("locked"));
+    assert_eq!(frame[REJECT_FIELD]["code"], json!(-32003));
+    // 服务端在拒绝之后关连接：不再等 key。
+    let mut buf = [0u8; 1];
+    assert_eq!(stream.read(&mut buf).unwrap_or(0), 0, "拒绝后应关连接");
+
+    // 真客户端拿到的是 Rpc/locked（可判定），不是模糊的 Auth 文本。
+    assert!(matches!(
+        client::Client::connect(port, &key),
+        Err(client::ClientError::Rpc { kind, code, .. }) if kind == "locked" && code == -32003
+    ));
 }
 
 #[test]
