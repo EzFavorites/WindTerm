@@ -37,7 +37,7 @@ use term_script::{Answer, Ask, AskError, PickFile};
 ///
 /// 不能把取消塞进 `Answer::Bool(false)`：Confirm 里它和「用户点了 No」同形，
 /// Text/Secret/Choose 里它还是类型错误的 bool。
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(in crate::ui) enum AskOutcome {
     /// 用户给了真实答案（按钮点击 / 回车提交）。
     Answer(Answer),
@@ -58,6 +58,8 @@ pub(in crate::ui) struct AskModal {
     text: String,
     /// 选择类问题当前高亮的项（0 起）。
     selected: usize,
+    /// 首帧把焦点给默认控件（文本框 / 默认按钮），之后交给 egui 自己管。
+    focus_pending: bool,
 }
 
 impl AskModal {
@@ -78,6 +80,7 @@ impl AskModal {
             pending,
             text,
             selected,
+            focus_pending: true,
         }
     }
 
@@ -120,7 +123,8 @@ impl AskModal {
         }
     }
 
-    /// 这个问题要不要文本框。
+    /// 这个问题要不要文本框。**只**决定画不画 TextEdit；Enter 提交走
+    /// [`Self::default_outcome`]，不能再寄生在文本框的 `lost_focus()` 上。
     fn wants_text(&self) -> bool {
         match &self.pending {
             Pending::Ask(ask) => matches!(ask.request, Ask::Text { .. } | Ask::Secret { .. }),
@@ -179,6 +183,22 @@ impl AskModal {
             ],
         }
     }
+
+    /// 默认按钮的下标：消息框认脚本给的 `default_button`（不在组里就退回第一颗）。
+    fn default_index(&self) -> usize {
+        if let Pending::Ask(AskRequest { request: Ask::Message { buttons, default_button: Some(label), .. }, .. }) = &self.pending {
+            buttons.labels().iter().position(|l| *l == label).unwrap_or(0)
+        } else { 0 }
+    }
+
+    /// Enter 的统一结局：与点默认按钮同形。Choose 直接给 `Choice(selected)`，
+    /// 与 `resolve` 把 OK 映射成 Choice 的结果一致，但不必先造一个 Ack。
+    fn default_outcome(&self, lang: Lang) -> Option<AskOutcome> {
+        if matches!(&self.pending, Pending::Ask(AskRequest { request: Ask::Choose { .. }, .. })) {
+            return Some(AskOutcome::Answer(Answer::Choice(self.selected)));
+        }
+        self.buttons(lang).get(self.default_index()).map(|(_, outcome)| outcome.clone())
+    }
 }
 
 /// 取一个待答复的请求（队列空 = `None`）。
@@ -220,8 +240,12 @@ pub(in crate::ui) fn draw(
 ) -> Option<AskOutcome> {
     let (title, body) = modal.title_and_body(lang);
     let mut clicked: Option<AskOutcome> = None;
-    let mut close = false;
+    let mut enter = false;
     let mut focus_in_modal = false;
+    let mut focus_requested = false;
+    // 首帧焦点只请求一次：之后 egui 自己维护 TextEdit / 按钮之间的焦点。
+    let focus_pending = modal.focus_pending;
+    let default_index = modal.default_index();
     let window_id = egui::Id::new("script_ask_modal");
     let mut window = egui::Window::new(if title.is_empty() {
         t(lang, "Script").to_string()
@@ -237,6 +261,22 @@ pub(in crate::ui) fn draw(
         if !body.is_empty() {
             ui.label(body.clone());
         }
+        // Choose 的 ↑↓ 只挪高亮，不提交；Enter 才把当前项送回脚本。
+        let option_count = modal.options().map_or(0, |opts| opts.len());
+        if option_count > 0 {
+            let next = ui.input(|i| {
+                if i.key_pressed(egui::Key::ArrowDown) {
+                    Some((modal.selected + 1) % option_count)
+                } else if i.key_pressed(egui::Key::ArrowUp) {
+                    Some((modal.selected + option_count - 1) % option_count)
+                } else {
+                    None
+                }
+            });
+            if let Some(index) = next {
+                modal.selected = index;
+            }
+        }
         if let Some(options) = modal.options() {
             let options = options.to_vec();
             for (index, option) in options.iter().enumerate() {
@@ -248,6 +288,9 @@ pub(in crate::ui) fn draw(
                 }
             }
         }
+        // Enter 对所有形态统一走默认按钮；不再依赖 TextEdit 的 lost_focus()
+        //（Choose / Confirm / Alert / Message 根本没有文本框，那条分支是死代码）。
+        enter |= ui.input(|i| i.key_pressed(egui::Key::Enter));
         if modal.wants_text() {
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut modal.text)
@@ -255,43 +298,42 @@ pub(in crate::ui) fn draw(
                     .desired_width(f32::INFINITY),
             );
             focus_in_modal |= edit.has_focus();
-            // 文件框回车 = 确定；文本问题也允许回车确认（省一次点击）。
-            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                close = true;
+            if focus_pending {
+                edit.request_focus();
+                focus_requested = true;
             }
         }
         ui.horizontal(|ui| {
-            for (label, outcome) in modal.buttons(lang) {
+            for (index, (label, outcome)) in modal.buttons(lang).into_iter().enumerate() {
                 let button = ui.button(label);
                 focus_in_modal |= button.has_focus();
+                // 文本形态的默认控件是 TextEdit，别再用按钮把焦点抢回来。
+                if focus_pending && !modal.wants_text() && index == default_index {
+                    button.request_focus();
+                    focus_requested = true;
+                }
                 if button.clicked() {
                     clicked = Some(outcome);
                 }
             }
         });
     });
-    // 弹窗刚立起来时里面往往没有控件持有焦点。主动请求焦点给窗口本体，
-    // 让「Esc 在这个模态框里按的」有确定的判据，也避免把别处的 Esc 吞掉。
+    // 首帧已经把焦点交给默认控件时，不要再抢给窗口本体（否则默认控件失焦）。
     if let Some(shown) = &shown {
-        if !focus_in_modal {
+        if !focus_in_modal && !focus_requested {
             shown.response.request_focus();
         }
         focus_in_modal |= shown.response.has_focus();
     }
-    // 同帧按钮点击优先：Esc 绝不覆盖用户真的点下去的答案。
+    modal.focus_pending = false;
+    // 同帧按钮点击优先：Esc / Enter 绝不覆盖用户真的点下去的答案。
     if let Some(outcome) = clicked {
         return Some(outcome);
     }
-    if close {
-        // 回车：按「当前形态」组装答案。
-        return Some(AskOutcome::Answer(match &modal.pending {
-            Pending::Ask(ask) => match &ask.request {
-                Ask::Choose { .. } => Answer::Choice(modal.selected),
-                Ask::Confirm { .. } => Answer::Bool(true),
-                _ => Answer::Text(modal.text.clone()),
-            },
-            Pending::Pick(_) => Answer::Ack,
-        }));
+    if enter {
+        if let Some(outcome) = modal.default_outcome(lang) {
+            return Some(outcome);
+        }
     }
     // Esc 只属于拥有焦点的这个模态框，且只在没有按钮点击 / 回车提交的帧生效。
     if focus_in_modal && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -595,3 +637,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "ask_keyboard_tests.rs"]
+mod ask_keyboard_tests;

@@ -570,6 +570,8 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "Restart" => "重启",
         "Add" => "添加",
         "Open" => "打开",
+        // 脚本提问 / 文件框的提示行（`overlays/ask.rs`）。
+        "Type a path:" => "输入路径：",
         "Duplicate" => "复制",
         "Move to" => "移动到",
         "Properties" => "属性",
@@ -598,6 +600,8 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "Takes effect on the next connect" => "下次连接时生效",
         "Session not found" => "找不到该会话",
         "Ok" => "确定",
+        // 大写 OK 是 ask / 触发器等弹窗的按钮文案，与 Ok 同一个中文。
+        "OK" => "确定",
         // 消息框按钮原文（`MessageButton::labels()`，大小写与标签一致）。
         "abort" => "中止",
         "retry" => "重试",
@@ -784,7 +788,8 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "nothing run yet" => "还没有跑过脚本",
         // ── 隐藏末页 Preferences ▸ Script & API ──
         // 只读状态页的页名 / 分组 / 状态行 / 按钮 / 来源说明。数值、文件名与
-        // 路径是数据（含 `PATH` / token 字节数），不翻译。
+        // 路径是数据（含 `PATH`），不翻译。ADR-0030 后控制面没有 token 文件，
+        // 旧的 token 词条已删；准入口径按 UNIX 0600 / Windows 用户目录 ACL 写。
         "Script & API" => "脚本与 API",
         "Scripts" => "脚本",
         "Script Panel" => "脚本面板",
@@ -794,10 +799,11 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "Recent runs" => "最近运行",
         "Library files" => "库内脚本文件",
         "Trigger rules" => "触发器规则",
-        "Bridge port" => "桥接端口",
-        "Token file" => "令牌文件",
-        "Token file present" => "令牌文件已创建",
-        "Token file missing" => "令牌文件未创建",
+        "Control endpoint" => "控制端点",
+        "Peer gate" => "对端准入",
+        "Loopback peer + Unix 0600 / Windows user-dir ACL key file + HMAC challenge + unlocked screen (fail-open if undetectable; defense in depth)" => {
+            "回环对端 + Unix 0600 / Windows 用户目录 ACL 密钥文件 + HMAC 挑战 + 未锁屏（探测不到时放行，纵深防御）"
+        }
         "Python interpreter" => "Python 解释器",
         "Environment override" => "环境变量覆盖",
         "PATH fallback" => "PATH 查找",

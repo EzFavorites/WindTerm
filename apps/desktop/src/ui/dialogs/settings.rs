@@ -420,7 +420,9 @@ impl TerminalWindow {
             let mut open_group = None;
             let mut suppress_changed = false;
             let mut startup_changed = false;
-            let mut want_close = false;
+            // Esc 与页脚 Close 同路：Preferences 改动即时生效，没有草稿可丢弃，
+            // 所以走契约表的 ESC_ONLY（关窗），不抢输入框里的 Enter。
+            let mut want_close = DialogId::Settings.keys().poll(ui.ctx()).cancel;
             ui.add_space(CONTENT_TOP_PAD);
             ui.horizontal(|ui| {
                 ui.set_min_height(PAGE_H - 34.0);

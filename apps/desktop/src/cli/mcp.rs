@@ -12,8 +12,8 @@
 //! # 调用边界
 //!
 //! - `session` 一律显式传，不自动绑定当前会话；
-//! - `wait` 的 `timeout_ms` 在 schema 与实参两侧都压到宿主工具超时之下，
-//!   避免 MCP 客户端先超时、前台还在等，回包永远送不到；
+//! - 只有 `wait` 的 `timeout_ms` 在 schema 与实参两侧被压到 8000ms；其余方法
+//!   **不设墙钟**——at-most-once 语义下，宿主单方面超时会让回包与执行错位；
 //! - 没有 resources / prompts / logging / 推送 / 订阅，capabilities 只有 tools。
 //!
 //! 前台没起来时启动即失败退出，绝不自建会话池。
@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 
 use crate::bridge::client::{Client, ClientError};
 
-/// MCP 客户端给单个工具的墙钟上限。留 2 秒给前台回包与序列化。
-const HOST_TOOL_TIMEOUT_MS: u64 = 10_000;
+/// `wait` 的等待上限（毫秒）。**只有 wait 被 clamp**：其它方法不设墙钟，
+/// 宿主不因为客户端等不及就判定调用失败（那会破坏 at-most-once 语义）。
 const MAX_WAIT_TIMEOUT_MS: u64 = 8_000;
 
 /// 与 `cli/api` 同一份端点描述：端口 + key 文件 + 挑战证明，CLI 侧不硬编码
@@ -72,17 +72,18 @@ pub fn tools_from_describe(described: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// 把 `timeout_ms` 的上限写进 schema：客户端自己就别填超时的值。
+/// 把 `wait` 的 `timeout_ms` 上限写进 schema：客户端自己就别填超时的值。
+/// 其它方法原样透传，没有墙钟可写。
 fn cap_wait_timeout(schema: &mut Value) {
     if let Some(timeout) = schema.get_mut("properties").and_then(|p| p.get_mut("timeout_ms")) {
         timeout["maximum"] = json!(MAX_WAIT_TIMEOUT_MS);
         timeout["description"] = json!(format!(
-            "等待上限（毫秒）；MCP 工具墙钟 {HOST_TOOL_TIMEOUT_MS}ms，此处最多 {MAX_WAIT_TIMEOUT_MS}ms"
+            "等待上限（毫秒）；只有 wait 被 clamp 到 {MAX_WAIT_TIMEOUT_MS}ms，其它方法不设墙钟"
         ));
     }
 }
 
-/// 实参侧再压一次：手写客户端绕过 schema 时也不会把工具拖过宿主超时。
+/// 实参侧再压一次：手写客户端绕过 schema 时也不会把 wait 拖过上限。
 fn clamp_wait_arguments(method: &str, arguments: &mut Value) {
     if method != "wait" {
         return;
@@ -285,11 +286,21 @@ mod tests {
     }
 
     #[test]
-    fn wait_timeout_is_capped_below_the_host_tool_timeout() {
-        assert!(MAX_WAIT_TIMEOUT_MS < HOST_TOOL_TIMEOUT_MS);
+    fn only_wait_is_capped_and_no_wall_clock_is_installed() {
+        assert_eq!(MAX_WAIT_TIMEOUT_MS, 8_000);
         let tools = tools_from_describe(&term_core::contract::describe_value());
         let wait = tools.iter().find(|t| t["name"] == "wait").expect("wait 工具");
         assert_eq!(wait["inputSchema"]["properties"]["timeout_ms"]["maximum"], json!(MAX_WAIT_TIMEOUT_MS));
+        let description = wait["inputSchema"]["properties"]["timeout_ms"]["description"]
+            .as_str()
+            .expect("timeout_ms 的说明");
+        assert!(description.contains("只有 wait 被 clamp") && description.contains("不设墙钟"),
+            "说明必须按事实写：{description}");
+        // 其它方法的 schema 里没有 timeout_ms 上限，也没有任何墙钟字段。
+        for tool in tools.iter().filter(|t| t["name"] != "wait") {
+            assert!(tool["inputSchema"].get("properties").and_then(|p| p.get("timeout_ms")).and_then(|t| t.get("maximum")).is_none(),
+                "{} 不该被写墙钟上限", tool["name"]);
+        }
         let mut args = json!({"timeout_ms": 999_999});
         clamp_wait_arguments("wait", &mut args);
         assert_eq!(args["timeout_ms"], json!(MAX_WAIT_TIMEOUT_MS));

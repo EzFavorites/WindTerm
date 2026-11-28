@@ -382,6 +382,9 @@ impl TerminalWindow {
         if !self.view.show_shortcuts {
             return;
         }
+        // Esc 与 Close 同路：Shortcuts 改动即时生效，契约表给的是 ESC_ONLY。
+        // 在 show 之前 poll，避免与闭包里的 `&mut self` 借用打架。
+        let esc_closes = DialogId::Shortcuts.keys().poll(ctx).cancel;
         let open = DialogWindow::new(DialogId::Shortcuts, "Keyboard Shortcuts")
         .show(ctx, |ui| {
             ui.label("Click Rebind, then press the new combination (Cmd/Ctrl/Alt + key).");
@@ -444,7 +447,7 @@ impl TerminalWindow {
                 }
             });
         });
-        if !open {
+        if !open || esc_closes {
             self.view.show_shortcuts = false;
         }
     }
