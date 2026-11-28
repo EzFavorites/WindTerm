@@ -6,14 +6,19 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use serde_json::json;
-use term_core::automation::{Arbitrator, Priority};
+use term_core::automation::{
+    Action, Arbitrator, CredentialField, Filter, Guard, Pattern, Priority, Release,
+    Rule as CoreRule, Signal, Syntax, Ticks, Target, When,
+};
 use term_core::contract::Surface;
+use term_core::onekey;
 use term_core::session::{Protocol, SessionConfig};
 use term_core::surface_error::ErrorKind;
 use term_session::SessionPool;
+use term_vault::{Entry, KdfParams, Vault};
 
 use crate::bridge::surface::{shared_arbiter_arc, DeskSurface};
-use crate::ui::Tab;
+use crate::ui::{Tab, TerminalWindow};
 
 use crate::bridge::surface::{arbiter_session, shared_arbiter};
 use crate::ui::dialogs::triggers::model::{Channel, SendCondition, UiAction};
@@ -389,4 +394,151 @@ fn shared_arbiter_is_the_one_both_ui_and_api_use() {
     assert_eq!(err.kind, ErrorKind::Busy, "{err:?}");
     assert!(err.message.contains("Busy"));
     shared_arbiter().lock().expect("仲裁器锁").clear(key);
+}
+
+// ── CredentialRef 端到端回归（review4-e2e 场景 3） ─────────────────────
+// 旧实现二次申请必被自己的 P3 owner 压制，密码静默丢弃；后台标签命中时
+// 又按 active_slot() 在活动会话上多申请一次 owner。下面两条钉住这两件事。
+const CRED_ANSWER: &str = "vault-answer-7c1d4b";
+
+fn credential_rule() -> CoreRule {
+    CoreRule {
+        id: "cred-rule".into(),
+        name: "cred".into(),
+        enabled: true,
+        when: When::Output(Pattern::compile("password:", Syntax::Literal, true).unwrap()),
+        filter: Filter::default(),
+        guard: Guard::default(),
+        release: Release::Immediate,
+        actions: vec![Action::CredentialRef {
+            scheme: "prod".into(),
+            field: CredentialField::Password,
+        }],
+    }
+}
+
+/// 规则命中 → `dispatch_effect`（申请一次许可）→ 帧末 `drain`，与 draw 同形。
+fn fire_credential_rule(win: &mut TerminalWindow, idx: usize) -> Option<String> {
+    let target = Target {
+        system: win.tabs[idx].config.system.clone(),
+        session: win.tabs[idx].config.name.clone(),
+    };
+    win.tabs[idx].triggers.reload(&[credential_rule()]);
+    let signal = Signal::Output {
+        stream: &target.session,
+        text: "password:",
+        at: Ticks::from_secs(1),
+    };
+    let effects = win.tabs[idx].triggers.eval(&signal, &target);
+    assert_eq!(effects.len(), 1, "CredentialRef 规则应恰好命中一次");
+    let mut note = None;
+    let mut cmds = Vec::new();
+    for effect in effects {
+        win.tabs[idx].dispatch_effect(&effect, &mut cmds, &mut note, false);
+    }
+    crate::ui::trigger_intents::drain(win, &mut cmds, &mut note);
+    note
+}
+
+#[test]
+fn credential_ref_writes_once_to_the_hit_session_without_a_second_owner_request() {
+    let ctx = egui::Context::default();
+    let pool = Arc::new(SessionPool::new());
+    let (fg_writes, bg_writes) = (Writes::default(), Writes::default());
+    let tab = |name: &str, writes: Writes, id: &str| {
+        let mut config = SessionConfig::new(Protocol::Shell);
+        config.name = name.into();
+        crate::ui::terminal::make_tab_with_channel(
+            &pool, config, Box::new(writes), egui::Id::new(id), &ctx,
+        )
+    };
+    // 0 号是前台活动标签，规则命中 1 号后台标签。
+    let fg = tab("cred-foreground", fg_writes.clone(), "cred-fg");
+    let bg = tab("cred-background", bg_writes.clone(), "cred-bg");
+    let fg_key = arbiter_session(&pool, fg.session.unwrap());
+    let bg_key = arbiter_session(&pool, bg.session.unwrap());
+    let mut win = crate::ui::lifecycle_test_support::window_with(pool, &ctx, vec![fg, bg]);
+    let mut vault =
+        Vault::create_with("onekey-test-password", KdfParams::fast_for_tests(), None).unwrap();
+    vault
+        .upsert(Entry::password(&onekey::vault_id("prod"), "prod", CRED_ANSWER))
+        .unwrap();
+    win.vault = Some(vault);
+
+    let note = fire_credential_rule(&mut win, 1);
+
+    crate::ui::lifecycle_test_support::eventually("密码写进后台会话", || {
+        bg_writes.0.lock().unwrap().as_slice() == CRED_ANSWER.as_bytes()
+    });
+    assert_eq!(
+        bg_writes.0.lock().unwrap().as_slice(),
+        CRED_ANSWER.as_bytes(),
+        "PTY 恰好写一次保险库答案"
+    );
+    assert!(fg_writes.0.lock().unwrap().is_empty(), "前台会话不该收到字节");
+    assert!(note.is_none(), "不该有压制 / 错误提示：{note:?}");
+    let guard = shared_arbiter().lock().unwrap();
+    assert_eq!(guard.owner(bg_key).unwrap().source, "cred-rule");
+    assert_eq!(guard.suppressed_count(bg_key), 0, "二次申请会 Self-Suppressed");
+    assert!(
+        guard.owner(fg_key).is_none(),
+        "旧实现按 active_slot() 在前台会话多申请一次 owner"
+    );
+    drop(guard);
+
+    // 命中活动标签时，二次 request 会撞上自己刚拿到的 P3 owner。
+    shared_arbiter().lock().unwrap().clear(fg_key);
+    shared_arbiter().lock().unwrap().clear(bg_key);
+    let note = fire_credential_rule(&mut win, 0);
+    crate::ui::lifecycle_test_support::eventually("活动会话也只写一次", || {
+        fg_writes.0.lock().unwrap().as_slice() == CRED_ANSWER.as_bytes()
+    });
+    assert_eq!(fg_writes.0.lock().unwrap().as_slice(), CRED_ANSWER.as_bytes());
+    assert_eq!(
+        shared_arbiter().lock().unwrap().suppressed_count(fg_key),
+        0,
+        "同一 source 二次申请会 Self-Suppressed 并吞掉密码"
+    );
+    assert!(note.is_none(), "{note:?}");
+    shared_arbiter().lock().unwrap().clear(fg_key);
+}
+
+#[test]
+fn a_credential_without_a_grant_reports_an_explicit_error() {
+    let ctx = egui::Context::default();
+    let pool = Arc::new(SessionPool::new());
+    let writes = Writes::default();
+    let mut config = SessionConfig::new(Protocol::Shell);
+    config.name = "cred-no-grant".into();
+    let mut tab = crate::ui::terminal::make_tab_with_channel(
+        &pool,
+        config,
+        Box::new(writes.clone()),
+        egui::Id::new("cred-no-grant"),
+        &ctx,
+    );
+    let key = arbiter_session(&pool, tab.session.unwrap());
+    tab.pending_intents = vec![FrameIntent {
+        ctx: DispatchCtx {
+            session: key,
+            source: "cred-no-grant".into(),
+            priority: Priority::P3Rule,
+            owner: None,
+            grant: None,
+        },
+        kind: IntentKind::Credential(CredentialIntent {
+            scheme: "prod".into(),
+            field: CredentialField::Password,
+        }),
+        release: Release::Immediate,
+        since: Ticks::ZERO,
+    }];
+    let mut win = crate::ui::lifecycle_test_support::window_with(pool, &ctx, vec![tab]);
+    let mut note = None;
+    crate::ui::trigger_intents::drain(&mut win, &mut Vec::new(), &mut note);
+    assert!(
+        note.as_deref().is_some_and(|n| n.contains("凭据写入被拒绝") && n.contains("cred-no-grant")),
+        "失败必须是显式错误，不能是空 Tooltip：{note:?}"
+    );
+    assert!(writes.0.lock().unwrap().is_empty());
 }
