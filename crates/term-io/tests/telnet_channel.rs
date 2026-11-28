@@ -44,7 +44,7 @@ use term_core::session::{Protocol, SessionConfig, SpawnPlan};
 use term_core::telnet::{DO, DONT, ECHO, IAC, NAWS, SB, SE, SGA, WILL, WONT};
 use term_io::channel::open_channel;
 use term_io::error::SpawnError;
-use term_io::telnet_channel::{FRAME_BUDGET, TelnetChannel};
+use term_io::telnet_channel::{TelnetChannel, EVENT_QUEUE_BOUND, FRAME_BUDGET};
 
 /// 所有等待的**硬上界**：拿不到就 fail-fast，测试绝不挂死。
 ///
@@ -430,6 +430,103 @@ fn drain_is_budgeted_and_keeps_the_unread_bytes_queued() {
     }
     assert!(frames >= 3, "2 帧多的字节应当分多帧交出，不能一次 mem::take 全部");
     assert_eq!(received, payload, "背压只限制每帧大小，不能丢字节");
+}
+
+/// 下行背压（P0-1）：对端狂发、Supervisor 慢消费时，events 队列必须有上界，
+/// 读线程在队列满后停读 socket（RX 不再增长）；恢复消费后字节全量、原序投递。
+#[test]
+fn slow_consumer_bounds_the_event_queue_and_resumes_in_order() {
+    let server = MockServer::new();
+    let mut ch = open_telnet(&server.addr(), 80, 24);
+
+    let total = 4 * 1024 * 1024;
+    // 避开 0xFF（IAC），让 payload 原样穿过 Telnet 语义层。
+    let payload: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+    server.send(&payload);
+
+    // 慢消费：完全不 drain，等队列灌满、读线程阻塞在 send 上。
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ch.queued_events() < EVENT_QUEUE_BOUND && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        ch.queued_events() >= EVENT_QUEUE_BOUND,
+        "队列没灌满，无法验证背压；当前水位 {}",
+        ch.queued_events()
+    );
+
+    let high = ch.queued_events();
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        ch.queued_events() <= high + 1,
+        "慢消费期间水位还在涨：{high} → {}",
+        ch.queued_events()
+    );
+    assert!(
+        ch.queued_events() <= EVENT_QUEUE_BOUND + 1,
+        "events 队列超出上界：{} > {}",
+        ch.queued_events(),
+        EVENT_QUEUE_BOUND + 1
+    );
+    let (rx, _) = ch.counters().expect("Telnet 通道应统计 RX");
+    assert!(
+        rx < total as u64,
+        "队列满后读线程应停止读 socket，已读 {rx} / {total}"
+    );
+
+    // 恢复消费：逐帧收完，逐字节校验顺序与完整性。
+    let mut received = Vec::with_capacity(total);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while received.len() < total {
+        let frame = ch.drain();
+        if frame.is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "恢复消费后超时，只收到 {} / {total} 字节",
+                received.len()
+            );
+            thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        assert!(
+            frame.len() <= FRAME_BUDGET,
+            "单帧不能超过预算：{} > {FRAME_BUDGET}",
+            frame.len()
+        );
+        received.extend_from_slice(&frame);
+    }
+    assert_eq!(received, payload, "背压只挡速度，不能丢字节或乱序");
+
+    let (rx, _) = ch.counters().expect("Telnet 通道应统计 RX");
+    assert_eq!(rx, total as u64, "恢复消费后 socket 应被读完");
+    assert_eq!(ch.queued_events(), 0, "恢复消费后队列应排空");
+}
+
+/// 有界队列下的 close()：读线程可能正阻塞在 send 上，shutdown 必须先抽空
+/// 队列再 join，否则会和自己的读线程互等。用独立线程 + 超时暴露死锁。
+#[test]
+fn close_with_a_full_queue_does_not_deadlock() {
+    let server = MockServer::new();
+    let mut ch = open_telnet(&server.addr(), 80, 24);
+    server.send(&vec![b'x'; 4 * 1024 * 1024]);
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ch.queued_events() < EVENT_QUEUE_BOUND && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        ch.queued_events() >= EVENT_QUEUE_BOUND,
+        "队列没灌满，close 死锁用例失去意义"
+    );
+
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        ch.close();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("close() 不该在满队列下与读线程互等");
 }
 
 #[test]
