@@ -70,6 +70,7 @@
 //!
 //! X/YMODEM 的路径不受影响：单文件仍只调一次 `add_file`，线上字节不变。
 
+use std::fmt;
 use std::fs::{File, FileTimes, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -790,6 +791,35 @@ fn sync_parent_dir(target: &Path) {
     }
 }
 
+/// 暂存落盘这一层的失败方式。**不摊成 `String` 边界**：`Sink` 要把「临时句柄
+/// 不在了」这种内部状态与磁盘 / 权限错误分开，文案仍留在这个类型里给 UI 看。
+#[derive(Debug)]
+enum StageError {
+    /// `commit` 之前临时句柄就没了——不该发生，发生了就明确报错而不是 panic。
+    NoHandle(&'static str),
+    /// 文件系统 / IO 失败，带可诊断文案。
+    Io(String),
+}
+
+impl fmt::Display for StageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoHandle(step) => write!(f, "临时文件已关闭，无法{step}"),
+            Self::Io(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for StageError {}
+
+// `Sink` 的公开面沿用既有的 `String` 文案契约；在这里一次性翻译，别把分类错误
+// 在边界上拍平——`StageError` 本身仍是分类型的。
+impl From<StageError> for String {
+    fn from(err: StageError) -> Self {
+        err.to_string()
+    }
+}
+
 /// 「尚未生效」的接收目标：数据先写进临时文件，`commit` 才 rename 覆盖目标。
 /// 取消 / 失败 / panic 时 `Drop` 删掉临时分片，目标文件一个字节都不碰——
 /// 早先直接 `truncate(true)` 打开目标，取消就会把用户既有文件切成半截。
@@ -801,13 +831,15 @@ pub(crate) struct StagedFile {
 }
 
 impl StagedFile {
-    fn create(final_path: PathBuf) -> Result<Self, String> {
+    fn create(final_path: PathBuf) -> Result<Self, StageError> {
         let temp_path = staged_path(&final_path);
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp_path)
-            .map_err(|e| format!("建临时文件 {} 失败：{e}", temp_path.display()))?;
+            .map_err(|e| {
+                StageError::Io(format!("建临时文件 {} 失败：{e}", temp_path.display()))
+            })?;
         Ok(Self {
             final_path,
             temp_path,
@@ -818,46 +850,52 @@ impl StagedFile {
 
     /// 把既有内容搬进临时文件：Append 搬全部，显式续传搬前 `len` 字节。
     /// 本地比偏移短时明确报错，绝不像旧实现那样 `set_len` 补零错位。
-    fn copy_existing_prefix(&mut self, len: u64) -> Result<(), String> {
+    fn copy_existing_prefix(&mut self, len: u64) -> Result<(), StageError> {
         if len == 0 {
             return Ok(());
         }
-        let source = File::open(&self.final_path)
-            .map_err(|e| format!("打开续传前缀 {} 失败：{e}", self.final_path.display()))?;
+        let source = File::open(&self.final_path).map_err(|e| {
+            StageError::Io(format!("打开续传前缀 {} 失败：{e}", self.final_path.display()))
+        })?;
         let actual = source
             .metadata()
-            .map_err(|e| format!("读续传前缀长度 {} 失败：{e}", self.final_path.display()))?
+            .map_err(|e| {
+                StageError::Io(format!("读续传前缀长度 {} 失败：{e}", self.final_path.display()))
+            })?
             .len();
         if actual < len {
-            return Err(format!(
+            return Err(StageError::Io(format!(
                 "续传偏移 {len} 超过本地文件 {} 的实际长度 {actual}：拒绝补零造成数据错位",
                 self.final_path.display()
-            ));
+            )));
         }
-        let file = self.file.as_mut().expect("commit 前临时句柄必然在");
+        let file = self
+            .file
+            .as_mut()
+            .ok_or(StageError::NoHandle("写入续传前缀"))?;
         let temp = &self.temp_path;
         let mut prefix = source.take(len);
-        let copied = std::io::copy(&mut prefix, file)
-            .map_err(|e| format!("复制续传前缀到 {} 失败：{e}", temp.display()))?;
+        let copied = std::io::copy(&mut prefix, file).map_err(|e| {
+            StageError::Io(format!("复制续传前缀到 {} 失败：{e}", temp.display()))
+        })?;
         if copied != len {
-            return Err(format!("续传前缀只读到 {copied} / {len} 字节，拒绝接错位的内容"));
+            return Err(StageError::Io(format!(
+                "续传前缀只读到 {copied} / {len} 字节，拒绝接错位的内容"
+            )));
         }
         Ok(())
     }
 
-    fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StageError> {
         let temp = &self.temp_path;
-        let file = self.file.as_mut().expect("commit 前临时句柄必然在");
+        let file = self.file.as_mut().ok_or(StageError::NoHandle("写入"))?;
         file.write_all(bytes)
-            .map_err(|e| format!("写临时文件 {} 失败：{e}", temp.display()))
+            .map_err(|e| StageError::Io(format!("写临时文件 {} 失败：{e}", temp.display())))
     }
 
     /// 整份收齐后才让目标生效：时间戳写回临时文件 → sync → rename → sync 目录。
-    fn commit(&mut self, mtime: Option<u32>) -> Result<(), String> {
-        let file = self
-            .file
-            .take()
-            .ok_or_else(|| "临时文件已关闭，无法提交".to_string())?;
+    fn commit(&mut self, mtime: Option<u32>) -> Result<(), StageError> {
+        let file = self.file.take().ok_or(StageError::NoHandle("提交"))?;
         // `0` = 对端没给有意义的时间（内核不带时间时恒写 0），别设成 1970。
         // 失败只记诊断：内容已经完整，不该因为文件系统不让改时间而判失败。
         if let Some(secs) = mtime.filter(|&secs| secs > 0) {
@@ -869,15 +907,16 @@ impl StagedFile {
                 );
             }
         }
-        file.sync_all()
-            .map_err(|e| format!("同步临时文件 {} 失败：{e}", self.temp_path.display()))?;
+        file.sync_all().map_err(|e| {
+            StageError::Io(format!("同步临时文件 {} 失败：{e}", self.temp_path.display()))
+        })?;
         drop(file); // Windows 上句柄占着时 rename 会失败
         std::fs::rename(&self.temp_path, &self.final_path).map_err(|e| {
-            format!(
+            StageError::Io(format!(
                 "把临时文件 {} 覆盖到 {} 失败：{e}",
                 self.temp_path.display(),
                 self.final_path.display()
-            )
+            ))
         })?;
         self.committed = true;
         sync_parent_dir(&self.final_path);
@@ -1019,7 +1058,7 @@ impl Sink<'_> {
         let Some(staged) = self.file.as_mut() else {
             return Err("还没收到文件头就收到了数据".to_string());
         };
-        staged.write(bytes)
+        Ok(staged.write(bytes)?)
     }
 
     /// 成功收尾：让临时文件生效（mtime → sync → rename → sync 目录）。

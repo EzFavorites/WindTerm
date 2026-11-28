@@ -408,13 +408,18 @@ struct StagedLocal {
 }
 
 impl StagedLocal {
-    fn create(target: &Path) -> Result<Self, String> {
+    // 落地阶段的所有失败都是「这一次传输失败了」，用已有的 `TransferError::Failed`
+    // 带可诊断文案；句柄丢失是内部状态错误，同样走 Failed，但文案说清是哪一步。
+    // 不要退回 `String` 边界：调用方靠 `TransferError` 把取消与失败分开。
+    fn create(target: &Path) -> Result<Self, TransferError> {
         let temp = staging_path(target);
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp)
-            .map_err(|e| format!("建临时文件 {} 失败：{e}", temp.display()))?;
+            .map_err(|e| {
+                TransferError::Failed(format!("建临时文件 {} 失败：{e}", temp.display()))
+            })?;
         Ok(Self {
             temp,
             file: Some(file),
@@ -424,55 +429,66 @@ impl StagedLocal {
 
     /// 把目标文件的前 `len` 字节原样搬进临时文件，续传才有可接的前缀。
     /// 长度不够时明确报错——旧实现会 `set_len` 补零，制造静默的数据错位。
-    fn copy_prefix(&mut self, target: &Path, len: u64) -> Result<(), String> {
+    fn copy_prefix(&mut self, target: &Path, len: u64) -> Result<(), TransferError> {
         if len == 0 {
             return Ok(());
         }
-        let source = std::fs::File::open(target)
-            .map_err(|e| format!("打开续传前缀 {} 失败：{e}", target.display()))?;
+        let source = std::fs::File::open(target).map_err(|e| {
+            TransferError::Failed(format!("打开续传前缀 {} 失败：{e}", target.display()))
+        })?;
         let actual = source
             .metadata()
-            .map_err(|e| format!("读续传前缀长度 {} 失败：{e}", target.display()))?
+            .map_err(|e| {
+                TransferError::Failed(format!("读续传前缀长度 {} 失败：{e}", target.display()))
+            })?
             .len();
         if actual < len {
-            return Err(format!(
+            return Err(TransferError::Failed(format!(
                 "续传偏移 {len} 超过本地文件 {} 的实际长度 {actual}：拒绝补零造成数据错位",
                 target.display()
-            ));
+            )));
         }
         let temp = &self.temp;
-        let file = self.file.as_mut().expect("commit 前临时句柄必然在");
+        let file = self.file.as_mut().ok_or_else(|| {
+            TransferError::Failed("临时文件已关闭，无法写入续传前缀".to_string())
+        })?;
         let mut prefix = source.take(len);
-        let copied = std::io::copy(&mut prefix, file)
-            .map_err(|e| format!("复制续传前缀到 {} 失败：{e}", temp.display()))?;
+        let copied = std::io::copy(&mut prefix, file).map_err(|e| {
+            TransferError::Failed(format!("复制续传前缀到 {} 失败：{e}", temp.display()))
+        })?;
         if copied != len {
-            return Err(format!("续传前缀只读到 {copied} / {len} 字节，拒绝接错位的内容"));
+            return Err(TransferError::Failed(format!(
+                "续传前缀只读到 {copied} / {len} 字节，拒绝接错位的内容"
+            )));
         }
         Ok(())
     }
 
-    fn write_all(&mut self, bytes: &[u8]) -> Result<(), String> {
+    fn write_all(&mut self, bytes: &[u8]) -> Result<(), TransferError> {
         let temp = &self.temp;
-        let file = self.file.as_mut().expect("commit 前临时句柄必然在");
-        file.write_all(bytes)
-            .map_err(|e| format!("写临时文件 {} 失败：{e}", temp.display()))
+        let file = self.file.as_mut().ok_or_else(|| {
+            TransferError::Failed("临时文件已关闭，无法写入".to_string())
+        })?;
+        file.write_all(bytes).map_err(|e| {
+            TransferError::Failed(format!("写临时文件 {} 失败：{e}", temp.display()))
+        })
     }
 
     /// 整份内容就绪后才让目标生效：sync 临时文件 → rename 覆盖 → sync 目录。
-    fn commit(&mut self, target: &Path) -> Result<(), String> {
-        let file = self
-            .file
-            .take()
-            .ok_or_else(|| "临时文件已关闭，无法提交".to_string())?;
-        file.sync_all()
-            .map_err(|e| format!("同步临时文件 {} 失败：{e}", self.temp.display()))?;
+    fn commit(&mut self, target: &Path) -> Result<(), TransferError> {
+        let file = self.file.take().ok_or_else(|| {
+            TransferError::Failed("临时文件已关闭，无法提交".to_string())
+        })?;
+        file.sync_all().map_err(|e| {
+            TransferError::Failed(format!("同步临时文件 {} 失败：{e}", self.temp.display()))
+        })?;
         drop(file); // Windows 上句柄占着时 rename 会失败
         std::fs::rename(&self.temp, target).map_err(|e| {
-            format!(
+            TransferError::Failed(format!(
                 "把临时文件 {} 覆盖到 {} 失败：{e}",
                 self.temp.display(),
                 target.display()
-            )
+            ))
         })?;
         self.committed = true;
         sync_parent_dir(target);
@@ -906,7 +922,7 @@ mod tests {
         {
             let mut staged = StagedLocal::create(&target).unwrap();
             let err = staged.copy_prefix(&target, 5).unwrap_err();
-            assert!(err.contains("实际长度"), "{err}");
+            assert!(err.to_string().contains("实际长度"), "{err}");
         }
         assert_eq!(std::fs::read(&target).unwrap(), b"abc");
         assert!(tmp_files(&dir).is_empty());
