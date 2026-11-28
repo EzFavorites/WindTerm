@@ -40,8 +40,7 @@ use format::{base64_encode, envelope, split};
 ///
 /// `kind` 只区分**用途**，不区分字段形状以外的语义：要不要把这条用在某个会话上，
 /// 由调用方（会话配置里存 `entry_id`）决定，这里不建立反向引用。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
     Password {
         id: String,
@@ -52,7 +51,6 @@ pub enum Entry {
         id: String,
         name: String,
         pem: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         passphrase: Option<String>,
     },
     ProxyCredential {
@@ -63,12 +61,68 @@ pub enum Entry {
     },
     /// 未来版本写进来的、本版本不认识的条目种类。
     ///
-    /// 没有它时 `serde` 会因为一个未知 `kind` 把**整份条目 JSON** 判成非法，
-    /// 于是整个保险库打不开——只用新版本客户端存过一条新种类凭据，旧客户端
-    /// 就连以前那些密码全读不到了。`#[serde(other)]` 让未知条目被识别、跳过，
-    /// 其余条目照常可读。
-    #[serde(other)]
-    Unknown,
+    /// 保留**整条原始 JSON**：解锁是只读动作，重新 `seal()` 时必须把不认识的
+    /// 条目原样写回。若降成一个没有内容的单元变体，下一次编辑就静默抹掉它的
+    /// 所有字段——用户没有任何备份，条目永久丢失。未知 `kind` 也不让整份
+    /// 条目 JSON 判成非法，其余条目照常可读。
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for Entry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // 先在 JSON 值这一层接住**所有**条目：已知种类转成强类型变体，其余
+        // （未知 kind、字段缺失或形状变了）整条原样存进 `Unknown`。这样 seal
+        // 写回时不丢字段，也不把未来版本的新凭据降级。
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self::from_json_value(value))
+    }
+}
+
+impl Serialize for Entry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            // 未知条目逐字写回，不重新拼装（拼装会丢掉我们不懂的字段）。
+            Entry::Unknown(value) => value.serialize(serializer),
+            _ => {
+                let mut map = serializer.serialize_map(None)?;
+                map.serialize_entry("kind", self.kind())?;
+                match self {
+                    Entry::Password { id, name, secret } => {
+                        map.serialize_entry("id", id)?;
+                        map.serialize_entry("name", name)?;
+                        map.serialize_entry("secret", secret)?;
+                    }
+                    Entry::PrivateKey {
+                        id,
+                        name,
+                        pem,
+                        passphrase,
+                    } => {
+                        map.serialize_entry("id", id)?;
+                        map.serialize_entry("name", name)?;
+                        map.serialize_entry("pem", pem)?;
+                        if let Some(passphrase) = passphrase {
+                            map.serialize_entry("passphrase", passphrase)?;
+                        }
+                    }
+                    Entry::ProxyCredential {
+                        id,
+                        name,
+                        username,
+                        secret,
+                    } => {
+                        map.serialize_entry("id", id)?;
+                        map.serialize_entry("name", name)?;
+                        map.serialize_entry("username", username)?;
+                        map.serialize_entry("secret", secret)?;
+                    }
+                    Entry::Unknown(_) => unreachable!("上面已单独处理"),
+                }
+                map.end()
+            }
+        }
+    }
 }
 
 impl Entry {
@@ -80,17 +134,60 @@ impl Entry {
         }
     }
 
+    /// 把一条 JSON 条目归到已知变体；认不出来就整条留给 `Unknown`。
+    fn from_json_value(value: serde_json::Value) -> Self {
+        use serde_json::Value as V;
+        let known = value.as_object().and_then(|obj| {
+            let get = |key: &str| obj.get(key).and_then(V::as_str);
+            match obj.get("kind").and_then(V::as_str)? {
+                "password" => Some(Entry::Password {
+                    id: get("id")?.to_string(),
+                    name: get("name")?.to_string(),
+                    secret: get("secret")?.to_string(),
+                }),
+                "private_key" => {
+                    let passphrase = match obj.get("passphrase") {
+                        None | Some(V::Null) => None,
+                        Some(V::String(s)) => Some(s.clone()),
+                        Some(_) => return None,
+                    };
+                    Some(Entry::PrivateKey {
+                        id: get("id")?.to_string(),
+                        name: get("name")?.to_string(),
+                        pem: get("pem")?.to_string(),
+                        passphrase,
+                    })
+                }
+                "proxy_credential" => Some(Entry::ProxyCredential {
+                    id: get("id")?.to_string(),
+                    name: get("name")?.to_string(),
+                    username: get("username")?.to_string(),
+                    secret: get("secret")?.to_string(),
+                }),
+                _ => None,
+            }
+        });
+        known.unwrap_or(Entry::Unknown(value))
+    }
+
+    /// 造一条未知种类的条目（测试 / 迁移工具用）。传进来的 JSON 会被原样保留。
+    pub fn unknown(value: serde_json::Value) -> Self {
+        Entry::Unknown(value)
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Entry::Password { id, .. } | Entry::PrivateKey { id, .. } | Entry::ProxyCredential { id, .. } => id,
-            Entry::Unknown => "",
+            // 未知条目若能读出 id 就按 id 索引：多条未知条目不该在 insert / find
+            // 时都挤成同一个空 id。
+            Entry::Unknown(value) => value.get("id").and_then(|v| v.as_str()).unwrap_or(""),
         }
     }
 
     pub fn name(&self) -> &str {
         match self {
             Entry::Password { name, .. } | Entry::PrivateKey { name, .. } | Entry::ProxyCredential { name, .. } => name,
-            Entry::Unknown => "",
+            Entry::Unknown(value) => value.get("name").and_then(|v| v.as_str()).unwrap_or(""),
         }
     }
 
@@ -99,7 +196,7 @@ impl Entry {
             Entry::Password { .. } => "password",
             Entry::PrivateKey { .. } => "private_key",
             Entry::ProxyCredential { .. } => "proxy_credential",
-            Entry::Unknown => "unknown",
+            Entry::Unknown(_) => "unknown",
         }
     }
 
@@ -107,7 +204,15 @@ impl Entry {
     pub fn secret(&self) -> Option<&str> {
         match self {
             Entry::Password { secret, .. } | Entry::ProxyCredential { secret, .. } => Some(secret),
-            Entry::PrivateKey { .. } | Entry::Unknown => None,
+            Entry::PrivateKey { .. } | Entry::Unknown(_) => None,
+        }
+    }
+
+    /// 未知条目的原始 JSON 值；已知条目没有这一层。
+    pub fn raw_json(&self) -> Option<&serde_json::Value> {
+        match self {
+            Entry::Unknown(value) => Some(value),
+            _ => None,
         }
     }
 
@@ -143,7 +248,8 @@ impl Entry {
                 username.zeroize();
                 secret.zeroize();
             }
-            Entry::Unknown => {}
+            // Value 不实现 Zeroize；换成 Null 即释放它持有的字符串。
+            Entry::Unknown(value) => *value = serde_json::Value::Null,
         }
     }
 }
@@ -193,11 +299,10 @@ impl Vault {
         let key = header.kdf.derive(password)?;
         let nonce = header.aead.nonce_bytes()?;
         let plain = decrypt(&key, &nonce, ciphertext, &aad)?;
-        let mut entries: Vec<Entry> = serde_json::from_slice(&plain)
+        let entries: Vec<Entry> = serde_json::from_slice(&plain)
             .map_err(|_| VaultError::Corrupt("条目不是合法 JSON"))?;
-        // 未知种类只跳过这些条目，不让一份「未来版本存过的新凭据」把整库锁死。
-        // 它们不会在 seal 时被重新写回（那会把内容抹成 `{"kind":"unknown"}`）。
-        entries.retain(|e| !matches!(e, Entry::Unknown));
+        // 未知种类的条目原样留在 `entries` 里：unlock 不写盘、不改条目，
+        // 之后 seal 会把它们逐条写回，不会因为「本版本不认识」就永久删除。
         // 解出来的 header 已经是「历史的」：seal 时会把 nonce 换成新的。
         header.aead = AeadParams {
             alg: header.aead.alg,
@@ -575,16 +680,48 @@ mod tests {
         .expect("未知种类应被识别为 Unknown，而不是整份 JSON 报错");
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].secret(), Some("s"));
-        assert!(matches!(entries[1], Entry::Unknown));
+        assert!(matches!(entries[1], Entry::Unknown(_)));
+        assert_eq!(entries[1].id(), "b");
+        assert_eq!(entries[1].raw_json(), Some(&serde_json::json!({
+            "kind": "future_kind", "id": "b", "name": "二"
+        })));
         assert_eq!(entries[2].id(), "c");
-        // 未知条目在解锁时被跳过：它不会顶掉任何一条已知凭据。
+        // 未知条目不再被跳过：整条 JSON 留在内存里，等待 seal 原样写回。
         let mut v = Vault::create_with(PW, KdfParams::fast_for_tests(), None).unwrap();
         for e in entries {
-            if !matches!(e, Entry::Unknown) {
-                v.insert(e).unwrap();
-            }
+            v.insert(e).unwrap();
         }
-        assert_eq!(v.entries().len(), 2);
+        assert_eq!(v.entries().len(), 3, "未知条目不能再被静默丢弃");
+    }
+
+    /// P1-2：unlock 是只读动作，未知条目不丢；一次必要的 seal 后仍逐字存在。
+    #[test]
+    fn unknown_entries_survive_unlock_and_a_necessary_seal() {
+        let raw = r#"{"kind":"future_kind","id":"future","name":"未来凭据","token":"do-not-lose","extra":{"n":[1,true,null]}}"#;
+        let expected: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let mut v = Vault::create_with(PW, KdfParams::fast_for_tests(), None).unwrap();
+        v.insert(Entry::password("known", "已知", "s")).unwrap();
+        v.insert(Entry::unknown(expected.clone())).unwrap();
+        let first_seal = v.seal().unwrap();
+
+        // 只解锁、不写盘：未知条目连同原始 JSON 值一起留在内存里。
+        let unlocked = Vault::unlock(&first_seal, PW).unwrap();
+        assert_eq!(unlocked.entries().len(), 2);
+        assert_eq!(unlocked.find("future").unwrap().raw_json(), Some(&expected));
+        assert_eq!(unlocked.find("known").unwrap().secret(), Some("s"));
+
+        // 真有条目变更时才 seal：未知条目不能被降成 {"kind":"unknown"}。
+        let mut edited = Vault::unlock(&first_seal, PW).unwrap();
+        edited.upsert(Entry::password("known", "已知", "s2")).unwrap();
+        let second_seal = edited.seal().unwrap();
+        let back = Vault::unlock(&second_seal, PW).unwrap();
+        assert_eq!(back.find("known").unwrap().secret(), Some("s2"));
+        assert_eq!(back.find("future").unwrap().raw_json(), Some(&expected));
+
+        let serialized = serde_json::to_string(&back.find("future").unwrap()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(value, expected);
+        assert!(serialized.contains("do-not-lose"), "原始字段必须逐字写回: {serialized}");
     }
 
     #[test]
