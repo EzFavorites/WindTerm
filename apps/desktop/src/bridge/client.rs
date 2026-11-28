@@ -261,7 +261,7 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -272,11 +272,17 @@ mod tests {
     ) -> u16 {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("临时端口");
         let port = listener.local_addr().expect("地址").port();
-        std::thread::spawn(move || {
+        std::thread::spawn(move || loop {
             let (mut stream, _) = listener.accept().expect("accept");
-            stream.set_read_timeout(Some(Duration::from_secs(5))).expect("超时");
+            // 短超时只套在「等挑战」这一步：主线程被调度延迟时这一条连接作废，
+            // 回到 accept 等确定性助手重连，而不是 panic 把连接关掉。
+            stream.set_read_timeout(Some(Duration::from_millis(200))).expect("超时");
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let challenge = read_frame(&mut reader).expect("读挑战").expect("有挑战");
+            let challenge = match read_frame(&mut reader) {
+                Ok(Some(frame)) => frame,
+                _ => continue,
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(5))).expect("超时");
             let nonce = challenge[CHALLENGE_FIELD]["nonce"].as_str().expect("nonce");
             write_frame(&mut stream, &json!({PROOF_FIELD: {"alg":"hmac-sha256","signature":proof(nonce)}}))
                 .expect("回证明");
@@ -284,12 +290,72 @@ mod tests {
             let _ = read_frame(&mut reader).expect("读 key 帧");
             stream.write_all(reply.as_bytes()).expect("回包");
             stream.flush().expect("冲刷");
+            break;
         });
         port
     }
 
     fn good_proof(nonce: &str) -> String {
         hmac_hex(KEY.as_bytes(), &proof_message(nonce)).expect("HMAC")
+    }
+
+    /// 照 `mod_tests::admit_until_proof` 的确定性握手助手：挑战帧先序列化好，
+    /// 连上立刻发；拿不到 proof 就重连重试，直到墙钟上限。并行全量下测试主线程
+    /// 可能被调度延迟，服务端 accept 侧的 200/300ms 短读超时会抢先关连接，
+    /// 一次定生死就会误报 `Auth("服务端在挑战证明前关闭了连接")`。这里只让
+    /// 「握手建立」这一步确定：验过 HMAC 才发 key 的顺序与断言一字不改，
+    /// 生产超时也不放宽（认证超时本身由 mod_tests 单独验证）。
+    fn connect_after_proof(port: u16, key: &str) -> Client {
+        let nonce = control::random_hex().expect("nonce");
+        let challenge = json!({CHALLENGE_FIELD: {"nonce": &nonce}});
+        let expected = hmac_hex(key.as_bytes(), &proof_message(&nonce)).expect("HMAC");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut writer = TcpStream::connect(("127.0.0.1", port)).expect("连接");
+            writer.set_read_timeout(Some(Duration::from_secs(5))).expect("超时");
+            // 挑战已预序列化：connect 之后没有任何可能让出 CPU 的工作。
+            let sent = write_frame(&mut writer, &challenge);
+            let mut reader = BufReader::new(writer.try_clone().expect("clone"));
+            let proof = sent.ok().and_then(|_| read_frame(&mut reader).ok().flatten());
+            match proof {
+                Some(proof) => {
+                    let signature = proof
+                        .get(PROOF_FIELD)
+                        .and_then(|field| field.get("signature").or(Some(field)))
+                        .and_then(Value::as_str)
+                        .expect("服务端回 HMAC-SHA256 证明");
+                    assert!(constant_time_eq(signature.as_bytes(), expected.as_bytes()),
+                        "服务端 HMAC-SHA256 证明不匹配");
+                    assert!(proof.get(REJECT_FIELD).is_none(), "正常握手不该带拒绝帧");
+                    // 证明通过之前绝不发 key：这一行不能挪到校验之前。
+                    write_frame(&mut writer, &json!({KEY_FIELD: {"key": key}})).expect("发 key");
+                    writer.set_read_timeout(None).expect("解除首包超时");
+                    return Client { reader, writer, next_id: 0 };
+                }
+                None => {
+                    drop(reader);
+                    drop(writer);
+                    assert!(Instant::now() < deadline, "短超时内始终拿不到 proof（port={port}）");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    }
+
+    /// 锁屏用例要验的是生产 `Client::connect` 的拒绝映射本身，不能换成夹具里
+    /// 重写的握手；因此只对「服务端在挑战证明前关闭了连接」这一竞态重连，
+    /// 其它结果（含 Rpc/locked）原样交回断言。
+    fn connect_until_proof(port: u16, key: &str) -> Result<Client, ClientError> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match Client::connect(port, key) {
+                Err(ClientError::Auth(why)) if why == "服务端在挑战证明前关闭了连接" => {
+                    assert!(Instant::now() < deadline, "短超时内始终连不上（port={port}）");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                other => return other,
+            }
+        }
     }
 
     #[test]
@@ -322,16 +388,20 @@ mod tests {
     fn a_wrong_proof_never_reveals_the_key() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("临时端口");
         let port = listener.local_addr().expect("地址").port();
-        std::thread::spawn(move || {
+        std::thread::spawn(move || loop {
             let (mut stream, _) = listener.accept().expect("accept");
+            stream.set_read_timeout(Some(Duration::from_millis(200))).expect("超时");
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let _ = read_frame(&mut reader).expect("读挑战");
+            match read_frame(&mut reader) {
+                Ok(Some(_)) => {}
+                _ => continue,
+            };
             write_frame(&mut stream, &json!({PROOF_FIELD: {"alg":"hmac-sha256","signature":"00"}}))
                 .expect("回一个错的证明");
-            stream.set_read_timeout(Some(Duration::from_millis(200))).expect("超时");
             let mut line = String::new();
             // 证明没通过，客户端绝不能发 key：这里应该什么也读不到。
             assert_eq!(reader.read_line(&mut line).unwrap_or(0), 0, "错证明后不得发 key：{line}");
+            break;
         });
         assert!(matches!(Client::connect(port, KEY), Err(ClientError::Auth(_))));
     }
@@ -376,11 +446,16 @@ mod tests {
         let port = listener.local_addr().expect("地址").port();
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = Arc::clone(&count);
-        std::thread::spawn(move || {
+        std::thread::spawn(move || loop {
             let (mut stream, _) = listener.accept().expect("accept");
+            // 与 fake_server 同一条确定性边界：超时作废当前连接，重连再来。
             stream.set_read_timeout(Some(Duration::from_millis(300))).expect("超时");
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let challenge = read_frame(&mut reader).expect("读挑战").expect("有挑战");
+            let challenge = match read_frame(&mut reader) {
+                Ok(Some(frame)) => frame,
+                _ => continue,
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(5))).expect("超时");
             let nonce = challenge[CHALLENGE_FIELD]["nonce"].as_str().expect("nonce");
             write_frame(&mut stream, &json!({PROOF_FIELD: {"alg":"hmac-sha256","signature":good_proof(nonce)}}))
                 .expect("回证明");
@@ -394,6 +469,7 @@ mod tests {
             if reader.read_line(&mut again).unwrap_or(0) > 0 {
                 seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
+            break;
         });
         (port, count)
     }
@@ -406,7 +482,7 @@ mod tests {
     fn an_unparsable_reply_after_the_write_is_possibly_executed_not_malformed() {
         // 请求行已经写出：半截 / 垃圾回包不能当「协议错」重发，写可能已落地。
         let (port, seen) = counted_server("这不是 JSON\n");
-        let mut client = Client::connect(port, KEY).expect("连接");
+        let mut client = connect_after_proof(port, KEY);
         assert!(matches!(
             client.call("write", &json!({})),
             Err(ClientError::PossiblyExecuted)
@@ -425,7 +501,7 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{},\"error\":{\"code\":-1}}\n",
         ] {
             let (port, seen) = counted_server(reply);
-            let mut client = Client::connect(port, KEY).expect("连接");
+            let mut client = connect_after_proof(port, KEY);
             match client.call("wait", &json!({})) {
                 Err(ClientError::Malformed(_)) => {}
                 other => panic!("坏信封必须报 Malformed，不能当成功：{other:?} / {reply}"),
@@ -440,11 +516,15 @@ mod tests {
         let port = listener.local_addr().expect("地址").port();
         let saw_no_key = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = Arc::clone(&saw_no_key);
-        let server = std::thread::spawn(move || {
+        let server = std::thread::spawn(move || loop {
             let (mut stream, _) = listener.accept().expect("accept");
             stream.set_read_timeout(Some(Duration::from_millis(200))).expect("超时");
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let challenge = read_frame(&mut reader).expect("读挑战").expect("有挑战");
+            // 等挑战超时就作废这条连接，等生产客户端重连，而不是 panic 关连接。
+            let challenge = match read_frame(&mut reader) {
+                Ok(Some(frame)) => frame,
+                _ => continue,
+            };
             let nonce = challenge[CHALLENGE_FIELD]["nonce"].as_str().expect("nonce");
             write_frame(&mut stream, &json!({
                 PROOF_FIELD: {"alg":"hmac-sha256","signature":good_proof(nonce)},
@@ -453,8 +533,9 @@ mod tests {
             let mut line = String::new();
             assert_eq!(reader.read_line(&mut line).unwrap_or(0), 0, "锁屏拒绝后不得发 key：{line}");
             seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            break;
         });
-        match Client::connect(port, KEY) {
+        match connect_until_proof(port, KEY) {
             Err(ClientError::Rpc { kind, code, message }) => {
                 assert_eq!(kind, "locked");
                 assert_eq!(code, -32003);
