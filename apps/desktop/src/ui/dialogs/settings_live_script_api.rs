@@ -117,8 +117,10 @@ pub(in crate::ui) fn script_api(win: &mut TerminalWindow, ui: &mut egui::Ui) {
     let note = win.tr(NOTE);
 
     let endpoint = s.endpoint;
+    // 准入口径按平台写全：Unix 是 0600 文件，Windows 是用户目录 ACL。锁屏探测
+    // 不到时放行是纵深防御的一环，不是漏掉这道门——所以明写，别让人以为漏了。
     let peer_gate = win
-        .tr("Loopback peer + 0600 key file + HMAC challenge + unlocked screen")
+        .tr("Loopback peer + Unix 0600 / Windows user-dir ACL key file + HMAC challenge + unlocked screen (fail-open if undetectable; defense in depth)")
         .to_string();
     let python = match s.python {
         PythonSource::Env => win.tr("Environment override").to_string(),

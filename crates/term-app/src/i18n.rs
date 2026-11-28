@@ -211,10 +211,14 @@ mod tests {
         // 中文界面不许露出英文；数值与文件名 / 路径是数据，不进词表。
         "Script & API", "Scripts", "Script Panel", "Bridge API", "Python",
         "Registered scripts", "Recent runs", "Library files", "Trigger rules",
-        "Bridge port", "Token file", "Token file present", "Token file missing",
+        // ADR-0030 后没有 token 文件：旧的四个 token 词条已从词表删除，门禁也跟着删。
+        "Control endpoint", "Peer gate",
+        "Loopback peer + Unix 0600 / Windows user-dir ACL key file + HMAC challenge + unlocked screen (fail-open if undetectable; defense in depth)",
         "Python interpreter", "Environment override", "PATH fallback",
         "Not found on PATH", "Quick Commands",
         "Read-only. Buttons open the existing managers.",
+        // 脚本提问模态框的按钮与文件框提示（此前漏登记，中文界面露英文）。
+        "OK", "Type a path:",
     ];
 
     /// 有没有可翻译的字母内容。纯数字 / 纯符号标签走 `zh()` 的原样返回。
@@ -291,6 +295,25 @@ mod tests {
             "这 {} 条 chrome 文案没有中文翻译：{missing:?}",
             missing.len()
         );
+    }
+
+    /// P1-3：新文案必须同时登记词表与 chrome 门禁；ADR-0030 废弃的 token
+    /// 词条不许借尸还魂（gate 清单与 zh.rs 都要删干净）。
+    #[test]
+    fn script_api_and_ask_keys_track_the_live_labels() {
+        for key in [
+            "Control endpoint", "Peer gate",
+            "Loopback peer + Unix 0600 / Windows user-dir ACL key file + HMAC challenge + unlocked screen (fail-open if undetectable; defense in depth)",
+            "OK", "Type a path:",
+        ] {
+            assert!(CHROME_KEYS.contains(&key), "{key} 未进 chrome 门禁清单");
+            assert_ne!(zh(key), key, "{key} 缺中文词条");
+        }
+        for dead in ["Bridge port", "Token file", "Token file present", "Token file missing"] {
+            assert!(!CHROME_KEYS.contains(&dead), "已废弃 token 词条仍在门禁：{dead}");
+            assert_eq!(zh(dead), dead, "已废弃 token 词条仍在词表：{dead}");
+        }
+        assert_eq!(zh("OK"), zh("Ok"), "两种拼写的 OK 同一个中文");
     }
 
     #[test]
