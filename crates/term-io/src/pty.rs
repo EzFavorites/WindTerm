@@ -2,18 +2,34 @@
 //!
 //! A conventional terminal runs its shell and its `ssh`/`telnet`/`nc`/`cu` clients
 //! inside a QPtyDevice; this does the same job with `portable-pty`. A reader
-//! thread drains the master into a channel so the UI thread never blocks on a
-//! busy shell, and the master's writer is kept for typed input.
+//! thread drains the master into a **bounded** channel so the UI thread never
+//! blocks on a busy shell and a flood of output cannot grow the heap without
+//! limit: when the queue is full the reader stops reading, letting PTY kernel
+//! backpressure apply to the child process. The master's writer is kept for
+//! typed input.
 
 use crate::error::SpawnError;
-use term_core::session::{Protocol, SessionConfig, SpawnPlan};
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use term_core::session::{Protocol, SessionConfig, SpawnPlan};
 
 /// Bytes to pull out of the channel per frame, so a `find /` cannot stall paint.
 const FRAME_BUDGET: usize = 256 * 1024;
+
+/// 读线程一次 `read` 的上限；有界队列按块数计量，一块最多这么多字节。
+const READ_CHUNK: usize = 16 * 1024;
+
+/// 下行队列最多缓存多少块（最多 `DOWNSTREAM_CHUNKS * READ_CHUNK` = 1 MiB）。
+///
+/// 用 `sync_channel` 而不是无界 `mpsc`：队列满时读线程**阻塞在 send 上**，
+/// 不再从 PTY master 读；master 的内核缓冲随后填满，子进程的 `write` 也跟着
+/// 阻塞。背压因此落回内核，而不是无限堆到进程堆里。Supervisor 的 `drain()`
+/// 仍是非阻塞的 `try_recv`，不会在持锁时等待 UI。
+pub const DOWNSTREAM_CHUNKS: usize = 64;
 
 /// A running session: the pty, the child, and the pipe from the reader thread.
 pub struct PtySession {
@@ -22,6 +38,9 @@ pub struct PtySession {
     writer: Option<Box<dyn Write + Send>>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
     receiver: Receiver<Vec<u8>>,
+    /// 还没被 `drain()` 取走的块数（含读线程正阻塞在 send 上的那一块）。
+    /// 只用于诊断 / 断言水位，实际背压由 `sync_channel` 的容量保证。
+    queued: Arc<AtomicUsize>,
     /// Set once the reader thread sees end-of-file.
     pub eof: bool,
     pub exit_status: Option<String>,
@@ -60,7 +79,9 @@ impl PtySession {
         rows: usize,
         plan: SpawnPlan,
     ) -> Result<Self, SpawnError> {
-        let (sender, receiver): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = channel();
+        let (sender, receiver): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) =
+            sync_channel(DOWNSTREAM_CHUNKS);
+        let queued = Arc::new(AtomicUsize::new(0));
 
         let pty_system = portable_pty::native_pty_system();
         let pair = pty_system
@@ -114,7 +135,8 @@ impl PtySession {
             .map_err(|e| SpawnError::Pty(e.to_string()))
             .ok();
 
-        std::thread::spawn(move || pump(reader, sender));
+        let thread_queued = Arc::clone(&queued);
+        std::thread::spawn(move || pump(reader, sender, thread_queued));
 
         Ok(Self {
             connection_timeout: config.connection_timeout,
@@ -123,6 +145,7 @@ impl PtySession {
             writer,
             child,
             receiver,
+            queued,
             eof: false,
             exit_status: None,
             started: Instant::now(),
@@ -135,7 +158,10 @@ impl PtySession {
         let mut out = Vec::new();
         while out.len() < FRAME_BUDGET {
             match self.receiver.try_recv() {
-                Ok(chunk) => out.extend_from_slice(&chunk),
+                Ok(chunk) => {
+                    self.queued.fetch_sub(1, Ordering::SeqCst);
+                    out.extend_from_slice(&chunk);
+                }
                 Err(_) => {
                     self.eof = true;
                     break;
@@ -143,6 +169,14 @@ impl PtySession {
             }
         }
         out
+    }
+
+    /// 下行队列当前水位（还没被 `drain()` 取走的块数）。
+    ///
+    /// 读线程在 send 前登记，所以这个数最多是 `DOWNSTREAM_CHUNKS + 1`：
+    /// 多出来的那一块正卡在满队列的 send 上——也就是背压生效的位置。
+    pub fn queued_chunks(&self) -> usize {
+        self.queued.load(Ordering::SeqCst)
     }
 
     pub fn send(&mut self, bytes: &[u8]) {
@@ -216,13 +250,21 @@ impl Drop for PtySession {
 }
 
 /// Reader thread body: copy the master until it reports end-of-file.
-fn pump(mut reader: Box<dyn Read + Send>, sender: Sender<Vec<u8>>) {
-    let mut buf = [0u8; 16 * 1024];
+///
+/// `send` 在队列满时阻塞：本线程随即停止读 master，PTY 内核缓冲填满后子进程
+/// 写阻塞，形成真正的端到端背压。会话被丢弃时接收端消失，阻塞的 send 会
+/// 立刻返回 Err，线程不会挂死。
+fn pump(mut reader: Box<dyn Read + Send>, sender: SyncSender<Vec<u8>>, queued: Arc<AtomicUsize>) {
+    let mut buf = [0u8; READ_CHUNK];
     loop {
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                if sender.send(buf[..n].to_vec()).is_err() {
+                let chunk = buf[..n].to_vec();
+                // 在 send 前登记：满队列时这块正阻塞在 send 上，也要计入水位。
+                queued.fetch_add(1, Ordering::SeqCst);
+                if sender.send(chunk).is_err() {
+                    queued.fetch_sub(1, Ordering::SeqCst);
                     break;
                 }
             }

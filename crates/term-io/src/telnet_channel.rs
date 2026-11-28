@@ -21,7 +21,9 @@
 //!    `0xFF`。本文件从不把裸 `read()` 的结果交给调用方。
 //! 3. **`drain()` 不碰 IO**。它只从 `mpsc::Receiver::try_recv` 取已经到手的
 //!    数据；socket 上的等待全部发生在读线程里（每次 `read` 带 50ms 超时，
-//!    好让 `close()` 能及时叫停线程）。
+//!    好让 `close()` 能及时叫停线程）。下行 `mpsc` 是**有界**的：队列满时
+//!    读线程阻塞在 send 上、停止读 socket，TCP 接收窗自然给对端施加背压；
+//!    Supervisor 只用 `try_recv`，不会在持锁时等待 UI。
 //!
 //! # 与串口通道的异同
 //!
@@ -42,7 +44,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -58,10 +60,20 @@ const READ_CHUNK: usize = 8 * 1024;
 /// 一帧最多交多少下行字节给 VT。与 `term-io::pty` / `term-ssh::channel`
 /// 的 `FRAME_BUDGET` 同值：三处都是「一帧的预算」，不该不一样。
 ///
-/// 读线程只管往 mpsc 里塞，对端狂发时队列可以涨到任意大；`collect()` 与
-/// `drain()` 必须各自守住这个预算，多出来的留在队列里下一帧再取——否则
+/// 读线程往**有界** mpsc 里塞，队列满就阻塞、不再读 socket；`collect()` 与
+/// `drain()` 还要各自守住这个预算，多出来的留在队列里下一帧再取——否则
 /// 一帧里 `mem::take` 掉整个 pending，UI 会被一次 `find /` 级别的输出卡死。
 pub const FRAME_BUDGET: usize = 256 * 1024;
+
+/// events 队列最多缓存多少个读线程事件。每块数据最多 `READ_CHUNK` 字节，
+/// 所以进程堆里最多约 `EVENT_QUEUE_BOUND * READ_CHUNK` = 1 MiB。
+/// 满时读线程阻塞在 send 上（见模块文档），其余压力留在内核 TCP 缓冲里。
+pub const EVENT_QUEUE_BOUND: usize = 128;
+
+/// `staged` 最多挡回一个事件：一帧的 `FRAME_BUDGET` 用完后，下一块留在
+/// staged 里，等下一帧先取它（顺序不变）。其余事件**不取出 mpsc**，
+/// 让有界队列继续对读线程施加背压；不丢任何字节。
+const STAGED_EVENT_LIMIT: usize = 1;
 
 /// 读超时：读线程每 50ms 至少醒来一次看停止标志，`close()` 才不会干等。
 const READ_TIMEOUT: Duration = Duration::from_millis(50);
@@ -152,8 +164,11 @@ pub(crate) fn apply_tcp_options(stream: &TcpStream, config: &SessionConfig) {
 /// 所有 socket 等待都在读线程里；`drain()` / `write()` / `resize()` 由
 /// Supervisor 线程独占调用（trait 契约），本结构体因此 `Send`。
 pub struct TelnetChannel {
-    /// 读线程派发的数据与结束事件。
+    /// 读线程派发的数据与结束事件（有界，满时读线程阻塞）。
     events: mpsc::Receiver<ReaderEvent>,
+    /// 还没被 `collect()` 取走的事件数（含读线程正阻塞在 send 上的那一块）。
+    /// 只用于诊断 / 断言水位，实际背压由 `sync_channel` 的容量保证。
+    queued: Arc<AtomicUsize>,
     /// `drain()` 之间攒着的纯数据字节（永不超过 [`FRAME_BUDGET`]）。
     pending: Vec<u8>,
     /// `collect()` 已经从 mpsc 取出、但本帧预算不够的事件。放回去等下一帧，
@@ -257,7 +272,8 @@ impl TelnetChannel {
         let mut negotiator = TelnetNegotiator::new();
         let _ = negotiator.set_window_size(clamp_u16(cols), clamp_u16(rows));
 
-        let (events_tx, events_rx) = mpsc::channel();
+        let (events_tx, events_rx) = mpsc::sync_channel(EVENT_QUEUE_BOUND);
+        let queued = Arc::new(AtomicUsize::new(0));
         let negotiator = Arc::new(Mutex::new(negotiator));
         let writer = Arc::new(Mutex::new(writer));
         let rx_bytes = Arc::new(AtomicU64::new(0));
@@ -268,6 +284,7 @@ impl TelnetChannel {
         let keep_alive = keepalive_interval(config.keep_alive);
         let thread_negotiator = Arc::clone(&negotiator);
         let thread_writer = Arc::clone(&writer);
+        let thread_queued = Arc::clone(&queued);
         let thread_rx = Arc::clone(&rx_bytes);
         let thread_tx = Arc::clone(&tx_bytes);
         let thread_stop = Arc::clone(&stop);
@@ -280,6 +297,7 @@ impl TelnetChannel {
                     thread_writer,
                     thread_negotiator,
                     events_tx,
+                    thread_queued,
                     thread_rx,
                     thread_tx,
                     thread_stop,
@@ -293,6 +311,7 @@ impl TelnetChannel {
 
         Ok(Self {
             events: events_rx,
+            queued,
             pending: Vec::new(),
             staged: VecDeque::new(),
             notice: None,
@@ -314,6 +333,10 @@ impl TelnetChannel {
         match event {
             ReaderEvent::Data(bytes) => {
                 if self.pending.len().saturating_add(bytes.len()) > FRAME_BUDGET {
+                    // collect() 在 try_recv 前为 staged 留好了位置，这里不会越界。
+                    // 一块最多 READ_CHUNK (8 KiB) < FRAME_BUDGET，不会永远卡住。
+                    debug_assert!(self.staged.len() < STAGED_EVENT_LIMIT);
+                    debug_assert!(bytes.len() <= FRAME_BUDGET);
                     self.staged.push_front(ReaderEvent::Data(bytes));
                     return false;
                 }
@@ -341,13 +364,28 @@ impl TelnetChannel {
             }
         }
         while self.pending.len() < FRAME_BUDGET {
+            // staged 是「本帧预算挡回的下一块」，只有一块的位置。满了就不再
+            // 从 mpsc 取事件——让它留在有界队列里继续对读线程施加背压；
+            // 绝不在满的时候取出来丢掉，否则 VT / 日志 / tap 会丢字节。
+            if self.staged.len() >= STAGED_EVENT_LIMIT {
+                break;
+            }
             let Ok(event) = self.events.try_recv() else {
                 break;
             };
+            self.queued.fetch_sub(1, Ordering::SeqCst);
             if !self.absorb(event) {
                 break;
             }
         }
+    }
+
+    /// events 队列当前水位（还没被 `collect()` 取走的事件数）。
+    ///
+    /// 读线程在 send 前登记，上限是 `EVENT_QUEUE_BOUND + 1`：多出的一块正
+    /// 阻塞在满队列的 send 上，也就是 socket 背压生效的位置。
+    pub fn queued_events(&self) -> usize {
+        self.queued.load(Ordering::SeqCst)
     }
 
     /// 写方向出错时收摊，并留下一次给用户看的原因。
@@ -364,10 +402,18 @@ impl TelnetChannel {
         // shutdown 会同时唤醒另一 clone 上阻塞的 read()。
         let stream = lock(&self.writer);
         let _ = stream.shutdown(Shutdown::Both);
+        // 持锁期间绝不 join：读线程也要这把锁写 reply。
         drop(stream);
+        // 有界队列下读线程可能正阻塞在 send 上。先抽空队列唤醒它，它醒来
+        // 在循环顶部看到 stop 就收摊；End 事件也一并丢弃（close 不报断开）。
+        // 这一步必须在 join 之前，否则 close() 会跟自己的读线程互等。
+        while self.events.try_recv().is_ok() {
+            self.queued.fetch_sub(1, Ordering::SeqCst);
+        }
         if let Some(handle) = self.reader.take() {
             let _ = handle.join();
         }
+        self.queued.store(0, Ordering::SeqCst);
     }
 }
 
@@ -523,12 +569,16 @@ fn is_transient(kind: ErrorKind) -> bool {
 }
 
 /// 读线程主体：收字节 → 语义层分流 → `data` 入队、`reply` 立即写回。
+///
+/// `events` 是 `sync_channel`：满时下面的 `send` 阻塞，本线程停止读 socket，
+/// TCP 接收窗给对端施加背压。登记水位在 send 之前，因此阻塞中的那一块也计入。
 #[allow(clippy::too_many_arguments)]
 fn reader_loop(
     mut stream: TcpStream,
     writer: Arc<Mutex<TcpStream>>,
     negotiator: Arc<Mutex<TelnetNegotiator>>,
-    events: mpsc::Sender<ReaderEvent>,
+    events: mpsc::SyncSender<ReaderEvent>,
+    queued: Arc<AtomicUsize>,
     rx_bytes: Arc<AtomicU64>,
     tx_bytes: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
@@ -568,7 +618,9 @@ fn reader_loop(
                 };
                 if !output.data.is_empty() {
                     let data = std::mem::take(&mut output.data);
+                    queued.fetch_add(1, Ordering::SeqCst);
                     if events.send(ReaderEvent::Data(data)).is_err() {
+                        queued.fetch_sub(1, Ordering::SeqCst);
                         break; // 通道已被丢弃
                     }
                 }
@@ -596,7 +648,10 @@ fn reader_loop(
         return;
     }
     let why = ending.unwrap_or_else(|| format!("telnet closed: {description}"));
-    let _ = events.send(ReaderEvent::End(why));
+    queued.fetch_add(1, Ordering::SeqCst);
+    if events.send(ReaderEvent::End(why)).is_err() {
+        queued.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[cfg(test)]
