@@ -145,6 +145,14 @@ pub struct Terminal {
     main_grid: Option<Vec<Vec<Cell>>>,
     main_scrollback: Option<VecDeque<Vec<Cell>>>,
     main_margins: Option<(usize, usize)>,
+    /// 主屏的时间戳表在切备用屏时暂存，回主屏再原样装回。
+    ///
+    /// 备用屏有自己的网格与行号（`scrollback` 恒空、绝对行从 0 起），如果直接
+    /// 往主屏表里写，备用屏第 0 行会覆盖主屏第 0 行的时刻，回屏后整列时间戳
+    /// 就全错了。所以这里和 `main_grid` / `main_scrollback` 一样换手：备用屏
+    /// 用空的 `row_times` 打自己的点，主屏那份留在这一格。`cmd_marks` /
+    /// `wrap_rows` 在备用屏本来就刻意不记，无需暂存。
+    main_row_times: Option<Vec<(i64, u64)>>,
     alt_screen: bool,
 
     pen: Pen,
@@ -250,6 +258,7 @@ impl Terminal {
             main_grid: None,
             main_scrollback: None,
             main_margins: None,
+            main_row_times: None,
             alt_screen: false,
             pen: Pen::default(),
             wrap_pending: false,
@@ -364,9 +373,6 @@ impl Terminal {
     /// 那些行都属于同一批到达的输出，理应共享同一个时刻——否则边栏上会出现
     /// 「一行有时间、隔一行空着」的锯齿。
     pub fn stamp_row(&mut self, epoch_secs: u64) {
-        if self.alt_screen {
-            return;
-        }
         self.now = Some(epoch_secs);
         self.push_time(epoch_secs);
     }
@@ -379,9 +385,8 @@ impl Terminal {
     }
 
     fn push_time(&mut self, epoch_secs: u64) {
-        if self.alt_screen {
-            return;
-        }
+        // 备用屏的 `scrollback` 恒空，算出来的就是备用屏自己的绝对行 0..rows；
+        // 主屏那份表已由 `enter_alt_screen` 暂存，这里不会覆盖它。
         let row = self.scrollback.len() as i64 + self.cursor_row as i64;
         self.insert_time(row, epoch_secs);
     }
@@ -726,6 +731,12 @@ impl Terminal {
         ));
         self.main_scrollback = Some(std::mem::take(&mut self.scrollback));
         self.main_margins = Some((self.top_margin, self.bottom_margin));
+        // 时间戳表与网格 / 回滚一起换手：备用屏从空表开始按自己的行号打点，
+        // 否则 vim / tmux 这类全屏程序会让整列时间戳消失，回屏后还把主屏的
+        // 时刻覆盖成备用屏的时刻。
+        self.main_row_times = Some(std::mem::take(&mut self.row_times));
+        // `now` 不在这里清：宿主在本批字节写入前刚递进来的时刻仍然有效，
+        // 切屏之后的那几个字符属于同一批输出，必须沿用同一个时刻。
         self.alt_screen = true;
         self.reset_region();
         self.cursor_row = 0;
@@ -748,6 +759,7 @@ impl Terminal {
             self.top_margin = t.min(self.rows - 1);
             self.bottom_margin = b.min(self.rows - 1);
         }
+        self.row_times = self.main_row_times.take().unwrap_or_default();
         self.alt_screen = false;
         self.cursor_row = self.cursor_row.min(self.rows - 1);
         self.cursor_col = self.cursor_col.min(self.cols - 1);
@@ -2126,14 +2138,28 @@ mod margin_data_tests {
     }
 
     #[test]
-    fn alt_screen_records_neither_times_nor_wraps() {
-        // 全屏程序（vim / less）没有「命令行」的概念，边栏不该跟着它跑。
+    fn alt_screen_stamps_its_own_rows_and_restores_the_main_table_on_exit() {
+        // 全屏程序（vim / tmux / less）里的每一行都是真实输出，行号在而时间戳
+        // 不在，正是用户报的症状。备用屏用自己从 0 起的行号打点；主屏那份表
+        // 必须原样保存，否则回屏后主屏的时刻会被备用屏覆盖。
         let mut t = Terminal::new(20, 4, 100);
-        t.process(b"\x1b[?1049h");
         t.stamp_row(1);
+        t.process(b"main line\r\n");
+        let main_times = t.row_times.clone();
+        assert_eq!(main_times, vec![(0, 1)]);
+
+        t.process(b"\x1b[?1049h");
+        assert!(t.alt_screen);
+        t.stamp_row(2);
         t.process(b"aaaaaaaaaaaaaaaaaaaaaaaaa");
-        assert!(t.row_times.is_empty());
+        assert_eq!(t.row_times, vec![(0, 2), (1, 2)], "备用屏自己的行要有时间");
+        // 续行标记与 OSC 133 命令块仍按原设计不进备用屏，网格语义不变。
         assert!(t.wrap_rows.is_empty());
+        assert!(t.cmd_marks.is_empty());
+
+        t.process(b"\x1b[?1049l");
+        assert!(!t.alt_screen);
+        assert_eq!(t.row_times, main_times, "回主屏必须把原表装回");
     }
 
     #[test]

@@ -167,6 +167,21 @@ fn stamp_at(snap: &GridSnapshot, abs: i64) -> Option<u64> {
         .map(|i| snap.row_times[i].1)
 }
 
+/// 边栏两列共用的一行身份：**绝对行号** + 该行的时间（还没输出就是 `None`）。
+///
+/// 行号与时间必须同源于这一个 `abs`：过去两列各自算一次，任何一列换了口径
+/// （回看换算、折叠丢行、历史裁剪）都会让时间戳贴到相邻行上，而号码看起来
+/// 仍然是对的——用户看到的正是「行号在、时间不对/没有」。这里只算一次，
+/// 两列一起用，结构上不可能各说一套。
+fn row_identity(
+    image: &ScreenImage,
+    snap: &GridSnapshot,
+    line: &term_core::grid::LineSlice,
+) -> (i64, Option<u64>) {
+    let abs = image.history as i64 + line.row;
+    (abs, stamp_at(snap, abs))
+}
+
 /// 这一行是不是 OSC 133 的提示符行（`A` 标记所在行）。
 fn is_prompt(snap: &GridSnapshot, abs: i64) -> bool {
     snap.blocks
@@ -254,7 +269,8 @@ pub(in crate::ui) fn paint(
         //
         // `image.history as i64 +` 刻意保持裸加：整段换成 `view_to_history` 会在
         // 溢出与负历史处与旧式不等价，那是行为修正，不在「零行为变化」这一刀里。
-        let abs = image.history as i64 + line.row;
+        // 两列共用这一次换算（见 `row_identity`）。
+        let (abs, stamped) = row_identity(image, snap, line);
         let y = start_y + i as f32 * cell_h;
         let is_current = current_row == Some(abs);
         // 当前行：整行铺一条淡底（含边栏），时间戳与行号换成强调色。
@@ -271,7 +287,7 @@ pub(in crate::ui) fn paint(
         }
         // 行号 / 时间戳只在首段画（续段那一行边栏留空，避免重复号码）。
         if m.timestamp && !soft_cont {
-            if let Some(epoch) = stamp_at(snap, abs) {
+            if let Some(epoch) = stamped {
                 painter.text(
                     egui::pos2(area.min.x + met.stamp_x, y),
                     Align2::LEFT_TOP,
@@ -357,6 +373,87 @@ mod tests {
         for t in [0u64, 1, 59, 3_600, 43_199, 86_399, 90_000] {
             assert_eq!(stamp_text(t).chars().count(), STAMP_COLS as usize);
         }
+    }
+
+    #[test]
+    fn kernel_stamps_reach_the_margin_as_text() {
+        // 写时刻 → 快照带出 → 真画一帧：三跳一条断言钉住，任何一跳断了都红。
+        let mut vt = term_core::vt::Terminal::new(20, 4, 100);
+        vt.stamp_row(3_723);
+        vt.process(b"first\r\n");
+        vt.stamp_row(3_724);
+        vt.process(b"second\r\n");
+        let snap = vt.snapshot(1);
+        assert_eq!(snap.row_times, vec![(0, 3_723), (1, 3_724)]);
+
+        let image = snap.to_screen_image();
+        let m = MarginState::default();
+        let met = MarginMetrics::new(&m, 10.0, snap.rows as i64 - 1);
+        let font = egui::FontId::proportional(14.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx_run_margin(&image, &snap, &m, &met, &font, raw);
+        let stamps: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) => {
+                    let text = t.galley.text().to_string();
+                    text.starts_with('[').then_some(text)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stamps, vec!["[01:02:03]", "[01:02:04]"]);
+        // 空行只画行号，绝不出现时间戳（未来时间）。
+        let nums: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) => {
+                    let text = t.galley.text().to_string();
+                    text.chars().all(|c| c.is_ascii_digit()).then_some(text)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(nums, vec!["1", "2", "3", "4"]);
+    }
+
+    /// 跑一帧真实 `paint`，把这一帧的图元交回断言（与 `marks_tests::drawn` 同型）。
+    fn ctx_run_margin(
+        image: &ScreenImage,
+        snap: &GridSnapshot,
+        m: &MarginState,
+        met: &MarginMetrics,
+        font: &egui::FontId,
+        raw: egui::RawInput,
+    ) -> egui::FullOutput {
+        let ctx = egui::Context::default();
+        ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let r = ui.available_rect_before_wrap();
+                paint(
+                    ui.painter(),
+                    m,
+                    met,
+                    r,
+                    r.min.y,
+                    20.0,
+                    image,
+                    snap,
+                    &Folds::new(),
+                    font,
+                    None,
+                    term_app::wrap::WrapConfig::char_default(false),
+                );
+            });
+        })
     }
 
     #[test]
