@@ -96,4 +96,4 @@ pub use term_core::contract::Surface;
 pub use term_core::surface_error::{ErrorKind, SurfaceError};
 pub use jsonrpc::{dispatch, ErrorObject, Id, Notification, Payload, Request, Response};
 pub use stub::{python_api_shim, python_stub};
-pub use transport::serve_stdio;
+pub use transport::{serve_stdio, serve_stdio_cancellable, DisconnectHook};

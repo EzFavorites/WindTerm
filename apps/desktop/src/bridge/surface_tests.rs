@@ -164,6 +164,78 @@ fn cancelling_a_connection_ends_a_pending_read_before_its_timeout() {
     assert!(pool.close(id));
 }
 
+/// stdio 端「断连即取消」的整条链：reader EOF → 传输层钩子 → 真 CancelToken
+/// → DeskSurface 的 wait 登记被取消。wait 远早于 5000ms 上限返回 `cancelled`，
+/// 且回包仍是纯 JSON 三元组（stdout 不写日志）。
+#[test]
+fn stdio_eof_cancels_a_real_blocked_wait_long_before_its_timeout() {
+    use std::io::{BufReader, Read};
+    use std::time::Instant;
+
+    /// 先吐一条 wait 请求，再故意晚 150ms 才 EOF，确保派发线程已经登记并卡住。
+    struct DelayedEofReader {
+        first: Vec<u8>,
+        offset: usize,
+        waited: bool,
+    }
+    impl Read for DelayedEofReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.offset < self.first.len() {
+                let n = (self.first.len() - self.offset).min(buf.len());
+                buf[..n].copy_from_slice(&self.first[self.offset..self.offset + n]);
+                self.offset += n;
+                return Ok(n);
+            }
+            if !self.waited {
+                self.waited = true;
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Ok(0)
+        }
+    }
+
+    let pool = Arc::new(SessionPool::new());
+    let id = pool.open_exec("sleep 5", 80, 24).expect("不输出的会话");
+    let name = pool.name(id).expect("会话名");
+    let cancel = CancelToken::new();
+    let surface = DeskSurface::with_cancel(
+        Arc::clone(&pool),
+        ScriptSessions::new(),
+        cancel.clone(),
+    );
+    let request = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"wait\",\"params\":{{\"session\":\"{name}\",\"pattern\":\"NEVER\",\"timeout_ms\":5000}}}}\n"
+    );
+    let reader = BufReader::new(DelayedEofReader {
+        first: request.into_bytes(),
+        offset: 0,
+        waited: false,
+    });
+    let on_disconnect = {
+        let token = cancel.clone();
+        move || token.cancel()
+    };
+
+    let started = Instant::now();
+    let mut out = Vec::new();
+    term_bridge::serve_stdio_cancellable(&surface, reader, &mut out, on_disconnect)
+        .expect("EOF 后桥接应正常收场");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "断连取消必须远早于 5000ms 的 wait 上限：{:?}",
+        started.elapsed()
+    );
+
+    let text = String::from_utf8(out).expect("回包是 UTF-8");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "stdout 只有一行 JSON：{text}");
+    let value: Value = serde_json::from_str(lines[0]).expect("合法 JSON");
+    assert_eq!(value["id"], 3, "id 必须回显");
+    assert_eq!(value["error"]["kind"], "cancelled", "断连是取消而非超时：{value}");
+    assert_eq!(value["error"]["code"], -32004);
+    assert!(pool.close(id));
+}
+
 #[test]
 fn describe_lists_the_same_methods_as_the_protocol_table() {
     let value = surface().call("describe", &json!({})).expect("describe");
