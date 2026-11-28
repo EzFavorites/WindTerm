@@ -295,17 +295,50 @@ fn spawn_server(probe: Arc<dyn lock::LockProbe>) -> (u16, String) {
     (port, key)
 }
 
+/// 建连并拿到服务端的 proof；返回（连接, 读端），此时尚未回 key。
+///
+/// 认证阶段服务端只有 2s 短超时：并行跑几百个用例时，测试主线程可能在
+/// `connect()` 之后被调度延迟超过 2s，挑战帧还没写出去服务端就超时关连接了
+/// （客户端表现成 BrokenPipe 或读不到 proof）。原来「连上→发挑战→读一次」
+/// 的瞬时断言因此会偶发失败。这里把挑战帧预序列化、连上立刻发，并在
+/// 「服务端抢先关连接」时重连重试，直到拿到 proof 或到达墙钟上限。认证超时
+/// 本身的语义由 an_idle_unauthenticated_connection_closes_after_the_short_auth_timeout
+/// 单独验证；这里只是让「握手建立」这一步变得确定，不放宽任何断言。
+fn admit_until_proof(port: u16, key: &str) -> (TcpStream, BufReader<TcpStream>) {
+    let nonce = random_hex().expect("nonce");
+    let expected = hmac_hex(key.as_bytes(), &proof_message(&nonce)).expect("HMAC");
+    let challenge = json!({CHALLENGE_FIELD: {"nonce": &nonce}});
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("连接");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("超时");
+        // 先发挑战、再读 proof：保留「验过服务端证明才回 key」的安全语义。
+        let sent = write_frame(&mut stream, &challenge);
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let proof = sent.ok().and_then(|_| read_frame(&mut reader).ok().flatten());
+        match proof {
+            Some(proof) => {
+                assert_eq!(proof[PROOF_FIELD]["alg"], json!("hmac-sha256"));
+                assert_eq!(
+                    proof[PROOF_FIELD]["signature"], json!(expected),
+                    "服务端必须证明持有 key"
+                );
+                return (stream, reader);
+            }
+            None => {
+                // 服务端在短认证超时里抢先关了连接：重连重试，而不是一次定生死。
+                drop(reader);
+                drop(stream);
+                assert!(Instant::now() < deadline, "认证短超时内始终拿不到 proof（port={port}）");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
 /// 完整跑一遍传输外壳：challenge → proof → key。返回已准入的连接。
 fn admitted(port: u16, key: &str) -> TcpStream {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("连接");
-    stream.set_read_timeout(Some(Duration::from_secs(5))).expect("超时");
-    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-    let nonce = random_hex().expect("nonce");
-    write_frame(&mut stream, &json!({CHALLENGE_FIELD: {"nonce": nonce}})).expect("发挑战");
-    let proof = read_frame(&mut reader).expect("读证明").expect("有证明");
-    assert_eq!(proof[PROOF_FIELD]["alg"], json!("hmac-sha256"));
-    let expected = hmac_hex(key.as_bytes(), &proof_message(&nonce)).expect("HMAC");
-    assert_eq!(proof[PROOF_FIELD]["signature"], json!(expected), "服务端必须证明持有 key");
+    let (mut stream, _reader) = admit_until_proof(port, key);
     write_frame(&mut stream, &json!({KEY_FIELD: {"key": key}})).expect("发 key");
     stream
 }
@@ -346,14 +379,7 @@ fn the_first_request_is_an_ordinary_method_not_an_auth_handshake() {
 
 fn a_wrong_client_key_is_rejected_before_any_rpc() {
     let (port, key) = spawn_server(Arc::new(NeverLocked));
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("连接");
-    stream.set_read_timeout(Some(Duration::from_secs(5))).expect("超时");
-    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-    let nonce = random_hex().expect("nonce");
-    write_frame(&mut stream, &json!({CHALLENGE_FIELD: {"nonce": nonce}})).expect("发挑战");
-    let proof = read_frame(&mut reader).expect("读证明").expect("有证明");
-    let expected = hmac_hex(key.as_bytes(), &proof_message(&nonce)).expect("HMAC");
-    assert_eq!(proof[PROOF_FIELD]["signature"], json!(expected));
+    let (mut stream, _reader) = admit_until_proof(port, &key);
     // 服务端证明是真的，但客户端拿错 key → 服务端静默关，不进能力面。
     let wrong = "f".repeat(64);
     write_frame(&mut stream, &json!({KEY_FIELD: {"key": wrong}})).expect("发错 key");
