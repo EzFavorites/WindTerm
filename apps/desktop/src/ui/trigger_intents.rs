@@ -268,13 +268,51 @@ pub(in crate::ui) fn credential_value(
     }
 }
 
-/// 凭据意图 → 带仲裁许可的 write。明文只在窗口层出现，之后不再跨层传递。
+/// 凭据意图 → 带**命中时算好的**仲裁许可的 write。明文只在窗口层出现，之后不再跨层传递。
+///
+/// `dispatch_effect` 已经用同一 `source` / P3Rule 申请过许可并放进 `ctx.grant`。
+/// 这里绝不再 `request` 一次：同一会话同一 owner 的二次申请必然得到
+/// `Denied::Suppressed`（自己压自己），密码就会被静默丢弃。落地闸门由
+/// `DeskSurface::send_granted` 在同一把锁里做 `is_valid` + `pool.send`。
 fn resolve_credential(
-    win: &mut TerminalWindow,
-    ctx: &mut DispatchCtx,
+    win: &TerminalWindow,
+    ctx: &DispatchCtx,
     cred: &CredentialIntent,
     note: &mut Option<String>,
 ) -> Option<SurfaceIntent> {
+    let Some(grant) = ctx.grant else {
+        if note.is_none() {
+            *note = Some(format!("规则 {} 的凭据写入被拒绝（无仲裁许可）", ctx.source));
+        }
+        return None;
+    };
+    // 只复核，不重新申请。真正的 TOCTOU 闸门锁在 `send_granted` 里；这里的
+    // 早退只是为了不在许可已经失效时白取一遍明文。
+    {
+        let arbiter = shared_arbiter().lock().unwrap_or_else(|e| e.into_inner());
+        if !arbiter.is_valid(ctx.session, &grant) {
+            if note.is_none() {
+                *note = Some(format!("规则 {} 的凭据写入被拒绝（许可已失效）", ctx.source));
+            }
+            return None;
+        }
+    }
+    // 命中所在会话的仲裁键随意图一路带到 `ctx.session`：后台标签命中时不能
+    // 按 `active_slot()` 把密码写到前台会话去。
+    let Some(session) = win
+        .tabs
+        .iter()
+        .chain(win.shell_tabs.iter())
+        .find_map(|tab| {
+            let id = tab.session.unwrap_or(tab.identity);
+            (arbiter_session(&win.pool, id) == ctx.session).then(|| tab.config.name.clone())
+        })
+    else {
+        if note.is_none() {
+            *note = Some(format!("规则 {} 的凭据写入找不到会话（本次未写入）", ctx.source));
+        }
+        return None;
+    };
     let secret = match credential_value(win, cred) {
         Ok(value) => value,
         Err(reason) => {
@@ -284,34 +322,11 @@ fn resolve_credential(
             return None;
         }
     };
-    let session = win
-        .tabs
-        .get(win.active_slot())
-        .map(|tab| tab.session.unwrap_or(tab.identity));
-    let Some(id) = session else {
-        if note.is_none() {
-            *note = Some("凭据写入需要一个活会话".to_owned());
-        }
-        return None;
-    };
-    let key = arbiter_session(&win.pool, id);
-    let grant = {
-        let mut arbiter = shared_arbiter().lock().unwrap_or_else(|e| e.into_inner());
-        arbiter.request(key, &ctx.source, ctx.priority, false)
-    };
-    let grant = match grant {
-        Ok(grant) => grant,
-        Err(denied) => {
-            if note.is_none() {
-                *note = Some(denied.as_message());
-            }
-            return None;
-        }
-    };
-    ctx.grant = Some(grant);
+    // 显式会话名：`invoke_surface` 的 "current" 兜底会改成本标签，那条路径
+    // 只适用于普通写意图，凭据必须写回命中时的会话。
     Some(SurfaceIntent {
         method: "write".into(),
-        params: serde_json::json!({ "session": "current", "text": secret }),
+        params: serde_json::json!({ "session": session, "text": secret }),
     })
 }
 
@@ -373,13 +388,23 @@ pub(in crate::ui) fn drain(
                 continue;
             };
             let cred = cred.clone();
-            if let Some(call) = resolve_credential(win, &mut intent.ctx, &cred, note) {
+            if let Some(call) = resolve_credential(win, &intent.ctx, &cred, note) {
                 intent.kind = IntentKind::Surface(call);
                 // 明文已经到窗口层，不再受规则里的发送门控。
                 intent.release = Release::Immediate;
                 intent.since = Ticks::ZERO;
             } else {
-                intent.kind = IntentKind::App(AppIntent::Tooltip(String::new()));
+                // 失败绝不退化成空 Tooltip：那会让「密码没写进去」看起来像
+                // 「成功但没什么要说的」。具体原因已由 resolve_credential
+                // 记进 note；这里兜底给一条显式错误。
+                let error = format!(
+                    "规则 {} 的凭据写入被拒绝 / 会话找不到（本次未写入）",
+                    intent.ctx.source
+                );
+                if note.is_none() {
+                    *note = Some(error.clone());
+                }
+                intent.kind = IntentKind::App(AppIntent::Tooltip(error));
             }
         }
     }
