@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use russh::client::{self, Handle};
 use russh::Channel;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{Receiver, Sender, channel};
 
 use crate::error::SshError;
 use crate::handler::HostKeyHandler;
@@ -29,10 +29,17 @@ pub struct Forwarded {
     pub originator_port: u32,
 }
 
+/// 服务端推来的 `forwarded-tcpip` 队列深度。
+///
+/// 服务端可以不停开通道，而本地的 `serve_remote` 每条都要连一次目标 TCP；
+/// 无界队列等于把「服务端发得多快」直接变成「本机内存涨多快」。有界之后
+/// 溢出会在 handler 里变成 `ConnectFailed`，把背压回传给服务端。
+pub(crate) const FORWARD_QUEUE_CAP: usize = 64;
+
 /// 一条「连上了、但还没开会话」的 SSH 连接。
 pub struct Authenticated {
     opener: ChannelOpener,
-    forwarded: UnboundedReceiver<Forwarded>,
+    forwarded: Receiver<Forwarded>,
 }
 
 /// 开通道的手柄。可以 `clone()` 到多个任务里并发开通道——
@@ -49,7 +56,7 @@ impl Authenticated {
     /// 调用方拿到的句柄和「直连」时一模一样。
     pub async fn connect(opts: &SshOptions) -> Result<Self, SshError> {
         opts.validate()?;
-        let (tx, rx) = unbounded_channel();
+        let (tx, rx) = channel(FORWARD_QUEUE_CAP);
         let handle = crate::proxy::connect(opts, Some(tx)).await?;
         Ok(Self {
             opener: ChannelOpener {
@@ -70,7 +77,7 @@ impl Authenticated {
     }
 
     /// 交出「服务端推来的转发连接」队列。开通道手柄仍可用（它自己持有连接）。
-    pub fn into_forwarded(self) -> UnboundedReceiver<Forwarded> {
+    pub fn into_forwarded(self) -> Receiver<Forwarded> {
         self.forwarded
     }
 
@@ -205,8 +212,17 @@ impl ChannelOpener {
     }
 }
 
-/// `UnboundedSender<Forwarded>` 的类型别名，`handler.rs` 用它接住服务端推来的通道。
-pub(crate) type ForwardSink = UnboundedSender<Forwarded>;
+/// `Sender<Forwarded>` 的类型别名，`handler.rs` 用它接住服务端推来的通道。
+pub(crate) type ForwardSink = Sender<Forwarded>;
+
+/// 往有界队列投一条，满了/关了就把东西原样退回给调用方。
+///
+/// handler 的回调跑在 SSH 会话事件循环里，**不能 `send().await`**——那会把
+/// 这一条连接上的所有通道一起堵住。退回的值让调用方回 `ConnectFailed`，
+/// 服务端立刻知道这条转发没接住，背压就这样穿回对端。
+pub(crate) fn try_offer<T>(sink: &Sender<T>, value: T) -> Result<(), T> {
+    sink.try_send(value).map_err(|e| e.into_inner())
+}
 
 #[cfg(test)]
 mod tests {
@@ -232,5 +248,20 @@ mod tests {
             Err(e) => e,
         };
         assert!(matches!(e, SshError::Config(_)), "{e:?}");
+    }
+
+    /// 队列有界 + 溢出被退回：handler 收到 `Err` 就会回 `ConnectFailed`，
+    /// 服务端因此拿到背压，而不是让我们这边无限堆积通道。
+    #[tokio::test]
+    async fn the_forward_queue_is_bounded_and_reports_overflow() {
+        let (tx, mut rx) = channel::<i32>(FORWARD_QUEUE_CAP);
+        for i in 0..FORWARD_QUEUE_CAP as i32 {
+            assert!(try_offer(&tx, i).is_ok(), "前 {FORWARD_QUEUE_CAP} 条应当进得去");
+        }
+        assert_eq!(try_offer(&tx, -1), Err(-1), "第 {} 条必须被退回", FORWARD_QUEUE_CAP + 1);
+        for i in 0..FORWARD_QUEUE_CAP as i32 {
+            assert_eq!(rx.recv().await, Some(i));
+        }
+        assert!(try_offer(&tx, 42).is_ok(), "消费之后队列应当重新可写");
     }
 }

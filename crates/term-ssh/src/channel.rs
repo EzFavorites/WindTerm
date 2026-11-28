@@ -20,13 +20,19 @@
 //! 用 `bool` 的话，对端关连接那一下正好有数据在队列里，就会丢掉最后一行
 //! （比如 `logout` 之后那句 `Connection closed.`）。
 
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use russh::ChannelMsg;
 use russh::client::{self, Handle};
 use term_core::channel::TermChannel;
+use tokio::sync::Notify;
 
 use crate::channel_x11::x11_request_payload;
 use crate::error::SshError;
@@ -52,9 +58,13 @@ pub const HANDSHAKE_FALLBACK: Duration = Duration::from_secs(120);
 /// 真实退出码）。兜底超时保证服务端只发 EOF 不关通道时也不会把会话挂死。
 pub const EOF_GRACE: Duration = Duration::from_secs(2);
 
-/// 收尾时观察 worker 自己退出的窗口。`connect()` 的超时分支只「尽量回收」——
-/// 观察窗一过就放手（detach），绝不让自己变成第二个无限阻塞点。
+/// 收尾时观察 worker 自己退出的窗口。`connect()` 的超时分支先点亮取消位、
+/// 再只等这么久；观察窗一过就放手（detach），绝不让自己变成第二个无限阻塞点。
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
+
+/// 外层 ready 预算相对内层握手预算的余量：留给「线程还没进 runtime」这一段
+/// 内层 `tokio::time::timeout` 管不到的窗口。
+const CONNECT_SLACK: Duration = Duration::from_secs(5);
 
 /// 本次会话握手实际用的预算。0 = 不设超时，按 [`HANDSHAKE_FALLBACK`] 兜底。
 fn handshake_budget(opts: &SshOptions) -> Duration {
@@ -62,6 +72,88 @@ fn handshake_budget(opts: &SshOptions) -> Duration {
         HANDSHAKE_FALLBACK
     } else {
         opts.connect_timeout
+    }
+}
+
+/// Supervisor → worker 的取消位。
+///
+/// 光靠 `Command::Close` 不够：握手期间 worker 根本不读 `cmd_rx`，要等内层
+/// 120 秒兜底才醒，外面 2 秒的 `bounded_join` 于是只能 detach，留下一个
+/// 攥着明文密码的线程。这个信号在握手/搬字节的每一层 await 上都被 select 到，
+/// 超时分支点亮它，worker 立刻收摊并清凭据。
+#[derive(Clone)]
+struct Cancel {
+    fired: Arc<AtomicBool>,
+    wake: Arc<Notify>,
+}
+
+impl Cancel {
+    fn new() -> Self {
+        Self {
+            fired: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new(Notify::new()),
+        }
+    }
+
+    fn fire(&self) {
+        self.fired.store(true, Ordering::Release);
+        // notify_one 在没有 waiter 时会存一个 permit，因此「点亮」发生在
+        // worker 进入 wait() 之前也不会丢。
+        self.wake.notify_one();
+    }
+
+    fn is_fired(&self) -> bool {
+        self.fired.load(Ordering::Acquire)
+    }
+
+    async fn wait(&self) {
+        loop {
+            if self.is_fired() {
+                return;
+            }
+            self.wake.notified().await;
+        }
+    }
+}
+
+#[cfg(test)]
+static SCRUB_CALLS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+impl SshOptions {
+    /// worker 的 async future 会攥着 `SshOptions` 走完整条会话。任何退出路径
+    /// （成功 / Err / 超时 / 取消）都要清掉凭据：失败路径上的线程同样可能
+    /// 多活几秒，不能只清成功那一条。
+    ///
+    /// 作为 `SshOptions` 的固有方法，`term-tunnel` 的 worker 也能在取消时调它。
+    pub fn scrub_credentials(&mut self) {
+        #[cfg(test)]
+        SCRUB_CALLS.fetch_add(1, Ordering::Relaxed);
+        fn clear(method: &mut crate::options::AuthMethod) {
+            match method {
+                crate::options::AuthMethod::Password { password } => password.clear(),
+                crate::options::AuthMethod::PrivateKey { passphrase, .. } => {
+                    // 连「给没给过口令」这一位一起丢掉，不留下空壳。
+                    passphrase.take();
+                }
+                crate::options::AuthMethod::Agent => {}
+                crate::options::AuthMethod::KeyboardInteractive { answers } => {
+                    for answer in answers {
+                        answer.clear();
+                    }
+                }
+            }
+        }
+        clear(&mut self.auth);
+        for method in &mut self.auth_chain {
+            clear(method);
+        }
+        if let Some(proxy) = self.outbound_proxy.as_mut() {
+            if let Some(auth) = proxy.auth.as_mut() {
+                auth.password.clear();
+            }
+        }
     }
 }
 
@@ -88,6 +180,8 @@ pub struct SshChannel {
     description: String,
     /// 线程句柄只用来「别在收尾时丢掉它」；连接靠 drop 关闭（见 `Drop`）。
     _worker: Option<JoinHandle<()>>,
+    /// 关标签页时点亮它，worker 即使在握手/搬字节中也能立刻醒来退出。
+    _cancel: Cancel,
 }
 
 impl SshChannel {
@@ -117,6 +211,14 @@ impl std::fmt::Debug for SshChannel {
 /// 会把这一步变成「先返回一句『连接中』」，然后所有错误都得排队再来一次。
 /// 耗时的部分在内部线程里跑，`connect` 只是在等一个 `Result`。
 pub fn connect(opts: SshOptions) -> Result<SshChannel, SshError> {
+    connect_inner(opts, None)
+}
+
+/// `ready_deadline` 只给测试用：把外层预算压到内层之前，才能稳定走到超时分支。
+fn connect_inner(
+    opts: SshOptions,
+    ready_deadline: Option<Duration>,
+) -> Result<SshChannel, SshError> {
     opts.validate()?;
     // DNS 解析**不在这里做**：`ToSocketAddrs` 是阻塞调用且没有内建超时，
     // 在 UI 线程上直接调用它，等于把「名字解析不出来」变成永久转圈。
@@ -129,14 +231,20 @@ pub fn connect(opts: SshOptions) -> Result<SshChannel, SshError> {
     // worker 真正退出的信号。裸 `join()` 在线程卡死时会把 UI 一起钉住，
     // 有这个信号才能做「有界 join」。
     let (done_tx, done_rx) = channel::<()>();
+    let cancel = Cancel::new();
 
-    let budget = handshake_budget(&opts) + Duration::from_secs(5);
+    let budget = ready_deadline.unwrap_or(handshake_budget(&opts) + CONNECT_SLACK);
     let name = format!("term-ssh-{}", opts.host);
+    let worker_cancel = cancel.clone();
     let worker = std::thread::Builder::new()
         .name(name)
         .spawn(move || {
-            run_worker(opts, cmd_rx, emit_tx, ready_tx);
+            #[cfg(test)]
+            ACTIVE_WORKERS.fetch_add(1, Ordering::Relaxed);
+            run_worker(opts, cmd_rx, emit_tx, ready_tx, worker_cancel);
             let _ = done_tx.send(());
+            #[cfg(test)]
+            ACTIVE_WORKERS.fetch_sub(1, Ordering::Relaxed);
         })
         .map_err(|e| SshError::Local(format!("无法启动 SSH 线程：{e}")))?;
 
@@ -151,6 +259,7 @@ pub fn connect(opts: SshOptions) -> Result<SshChannel, SshError> {
             ended: false,
             description,
             _worker: Some(worker),
+            _cancel: cancel,
         }),
         Ok(Err(e)) => {
             bounded_join(worker, done_rx, CLOSE_GRACE);
@@ -163,9 +272,10 @@ pub fn connect(opts: SshOptions) -> Result<SshChannel, SshError> {
                 "SSH 线程在握手完成前退出（可能是平台不支持或内存不足）".to_string(),
             ))
         }
-        // 二次兜底：先发取消信号，再有界回收。裸 join 会重新变成无限阻塞，
-        // 那正是这条分支要消灭的故障。
+        // 二次兜底：点亮取消位，让 worker 在握手里立刻醒来（而不是等内层
+        // 120 秒兜底），再有界回收。裸 join 会重新变成无限阻塞。
         Err(RecvTimeoutError::Timeout) => {
+            cancel.fire();
             let _ = cmd_tx.send(Command::Close);
             bounded_join(worker, done_rx, CLOSE_GRACE);
             Err(SshError::Channel(format!(
@@ -177,40 +287,14 @@ pub fn connect(opts: SshOptions) -> Result<SshChannel, SshError> {
 
 /// 等 worker 在 `bound` 内自己退出：收到完成信号才 `join()` 回收线程句柄，
 /// 等不到就丢掉句柄让它继续收摊。调用方**不会**因为一个卡死的 worker 卡住。
-fn bounded_join(worker: JoinHandle<()>, done: Receiver<()>, bound: Duration) {
+/// 返回是否真的回收了（测试用它钉住「不残留线程」）。
+fn bounded_join(worker: JoinHandle<()>, done: Receiver<()>, bound: Duration) -> bool {
     if done.recv_timeout(bound).is_ok() {
         let _ = worker.join();
+        true
     } else {
         drop(worker);
-    }
-}
-
-/// `SshOptions` 会被 worker 的 async future 持有整条会话。握手一结束就把
-/// 凭据清掉：此后留在内存里的只有 host / 端口 / 超时这些非敏感事实。
-fn scrub_credentials(opts: &mut SshOptions) {
-    fn clear(method: &mut crate::options::AuthMethod) {
-        match method {
-            crate::options::AuthMethod::Password { password } => password.clear(),
-            crate::options::AuthMethod::PrivateKey { passphrase, .. } => {
-                // 连「给没给过口令」这一位一起丢掉，不留下空壳。
-                passphrase.take();
-            }
-            crate::options::AuthMethod::Agent => {}
-            crate::options::AuthMethod::KeyboardInteractive { answers } => {
-                for answer in answers {
-                    answer.clear();
-                }
-            }
-        }
-    }
-    clear(&mut opts.auth);
-    for method in &mut opts.auth_chain {
-        clear(method);
-    }
-    if let Some(proxy) = opts.outbound_proxy.as_mut() {
-        if let Some(auth) = proxy.auth.as_mut() {
-            auth.password.clear();
-        }
+        false
     }
 }
 
@@ -219,6 +303,7 @@ fn run_worker(
     cmd_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     emit: Sender<Emit>,
     ready: Sender<Result<(), SshError>>,
+    cancel: Cancel,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -227,45 +312,76 @@ fn run_worker(
         Ok(rt) => rt,
         Err(e) => {
             let _ = ready.send(Err(SshError::Local(format!("无法创建异步运行时：{e}"))));
+            let mut opts = opts;
+            opts.scrub_credentials();
             return;
         }
     };
-    runtime.block_on(async move { session(opts, cmd_rx, emit, ready).await });
+    runtime.block_on(session(opts, cmd_rx, emit, ready, cancel));
 }
 
+/// 所有退出路径都经过这里：先跑会话，再统一清凭据，最后只在失败时补一条 ready。
 async fn session(
     mut opts: SshOptions,
-    mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    cmd_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     emit: Sender<Emit>,
     ready: Sender<Result<(), SshError>>,
+    cancel: Cancel,
 ) {
-    let budget = handshake_budget(&opts);
-    let (handle, mut channel) = match tokio::time::timeout(budget, handshake(&opts)).await {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(e)) => {
-            let _ = ready.send(Err(e));
-            return;
-        }
-        // 服务端在认证之后对 open_session / pty / shell 一直不回时，russh 的
-        // 回复等待没有内建超时——这一层必须自己收口，否则 `connect()` 永久阻塞。
-        Err(_) => {
-            let _ = ready.send(Err(SshError::Channel(format!(
-                "{budget:?} 内没有完成会话握手（服务端不回应通道请求）"
-            ))));
-            return;
-        }
-    };
-    // 握手已经把凭据用完了；在 bona fide 连接上也不让密码多留一分钟。
-    scrub_credentials(&mut opts);
+    let result = session_inner(&mut opts, cmd_rx, &emit, &ready, cancel).await;
+    opts.scrub_credentials();
+    if let Err(e) = result {
+        let _ = ready.send(Err(e));
+    }
+}
+
+async fn session_inner(
+    opts: &mut SshOptions,
+    cmd_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    emit: &Sender<Emit>,
+    ready: &Sender<Result<(), SshError>>,
+    cancel: Cancel,
+) -> Result<(), SshError> {
+    let budget = handshake_budget(opts);
+    // 取消优先于握手：超时点亮信号后，不再傻等内层 120 秒兜底。
+    let (handle, mut channel) = await_handshake(budget, handshake(opts), &cancel).await?;
+    // 成功路径也别把密码留到会话结束（那可能是一整天）；失败/取消的路径
+    // 由 `session()` 兜底清。两处都调同一把函数，重复清是幂等的。
+    opts.scrub_credentials();
     // 到这里「连上了」才是事实：之前所有失败都得回给 `connect()`。
     let _ = ready.send(Ok(()));
 
-    let text = pump(&mut channel, &mut cmd_rx, &emit).await;
+    let text = pump(&mut channel, cmd_rx, emit, &cancel).await;
     let _ = emit.send(Emit::Ended(text));
     // 主动挂断：不发这一下，服务端会留一个半死的会话直到超时。
     let _ = handle
         .disconnect(russh::Disconnect::ByApplication, "", "en")
         .await;
+    Ok(())
+}
+
+/// 握手与取消赛跑。超时与取消都收口到这里，失败由调用方统一回报并清凭据。
+async fn await_handshake<T, Fut>(
+    budget: Duration,
+    handshake: Fut,
+    cancel: &Cancel,
+) -> Result<T, SshError>
+where
+    Fut: Future<Output = Result<T, SshError>>,
+{
+    tokio::select! {
+        biased;
+        _ = cancel.wait() => Err(SshError::Channel("连接已被取消".to_string())),
+        outcome = tokio::time::timeout(budget, handshake) => match outcome {
+            Ok(Ok(pair)) => Ok(pair),
+            Ok(Err(e)) => Err(e),
+            // 服务端在认证之后对 open_session / pty / shell 一直不回时，russh 的
+            // 回复等待没有内建超时——这一层必须自己收口，否则 `connect()` 永久阻塞。
+            Err(_) => Err(SshError::Channel(format!(
+                "{budget:?} 内没有完成会话握手（服务端不回应通道请求）"
+            ))),
+        },
+    }
 }
 
 /// 连上、认证，然后开一个挂着 PTY 的 shell 通道。
@@ -313,8 +429,9 @@ async fn handshake(
 /// 双向搬运，直到对端关闭或本端要求关闭。返回状态栏文本。
 async fn pump(
     channel: &mut russh::Channel<client::Msg>,
-    cmd_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     emit: &Sender<Emit>,
+    cancel: &Cancel,
 ) -> String {
     // 服务器报上来的退出码。有它就用它，没有（连接被砍）就是另一种措辞。
     let mut exit_status: Option<u32> = None;
@@ -324,6 +441,13 @@ async fn pump(
 
     loop {
         tokio::select! {
+            biased;
+            // 关标签页 / 连接超时：立刻主动收摊，不等对端回话。
+            _ = cancel.wait() => {
+                let _ = channel.eof().await;
+                let _ = channel.close().await;
+                break;
+            }
             msg = async {
                 let waiting = channel.wait();
                 if eof {
@@ -456,8 +580,9 @@ impl TermChannel for SshChannel {
 
 impl Drop for SshChannel {
     fn drop(&mut self) {
-        // 关标签页 = 挂断。丢一个 Close 进去，工作线程会走 `eof → close → disconnect`；
-        // 不等它（join 会把 UI 卡住几十毫秒），线程自己收尾后结束。
+        // 关标签页 = 挂断。两个信号一起给：Close 走正常 eof→close，
+        // Cancel 保证 worker 即使正在握手/搬字节也能立刻醒来退出。
+        self._cancel.fire();
         let _ = self.cmd.send(Command::Close);
     }
 }
@@ -466,164 +591,5 @@ impl Drop for SshChannel {
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = crate::options::DEFAULT_CONNECT_TIMEOUT;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_clean_remote_exit_has_no_code_in_the_text() {
-        assert_eq!(finish(Some(0), false), " exited");
-        assert_eq!(finish(Some(0), true), " exited");
-    }
-
-    #[test]
-    fn a_failing_remote_exit_carries_its_number() {
-        assert_eq!(finish(Some(3), false), " exited with code 3");
-    }
-
-    #[test]
-    fn a_signal_is_not_reported_as_an_exit_code() {
-        assert_eq!(finish(None, true), " stopped");
-    }
-
-    #[test]
-    fn a_plain_close_without_status_says_so() {
-        assert_eq!(finish(None, false), " connection closed");
-    }
-
-    #[test]
-    fn a_dropped_connection_is_never_worded_like_a_finished_command() {
-        assert_eq!(finish_lost(None), " connection lost");
-        // 已知退出码时，仍然报那个码：命令真的跑完了，只是连接随后断了。
-        assert_eq!(finish_lost(Some(7)), " exited with code 7");
-        assert!(!finish_lost(None).contains("exited"));
-    }
-
-    #[test]
-    fn a_closed_port_is_reported_as_a_connect_failure() {
-        // 先占一个端口再放掉：这个端口此刻一定没人监听，连接会被立刻拒绝。
-        // 不用伪造域名——那要靠 DNS 不解析，而 DNS 在 CI 里是最不可靠的一环。
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .expect("bind")
-            .local_addr()
-            .expect("addr")
-            .port();
-        let mut opts = SshOptions::new(
-            "127.0.0.1",
-            "root",
-            crate::options::AuthMethod::Password {
-                password: "x".to_string(),
-            },
-        );
-        opts.port = port;
-        opts.connect_timeout = Duration::from_secs(5);
-        let e = connect(opts).unwrap_err();
-        assert!(matches!(e, SshError::Connect(_)), "{e:?}");
-        assert!(e.to_string().contains("无法连接"), "{e}");
-    }
-
-    #[test]
-    fn an_incomplete_option_fails_before_any_thread_starts() {
-        let mut opts = SshOptions::new(
-            "",
-            "root",
-            crate::options::AuthMethod::Password {
-                password: "x".to_string(),
-            },
-        );
-        opts.host.clear();
-        let e = connect(opts).unwrap_err();
-        assert!(matches!(e, SshError::Config(_)), "{e:?}");
-    }
-
-    #[test]
-    fn a_zero_connect_timeout_uses_the_handshake_fallback() {
-        let mut opts = SshOptions::new(
-            "h",
-            "u",
-            crate::options::AuthMethod::Password {
-                password: "x".into(),
-            },
-        );
-        opts.connect_timeout = Duration::ZERO;
-        assert_eq!(handshake_budget(&opts), HANDSHAKE_FALLBACK);
-        opts.connect_timeout = Duration::from_secs(7);
-        assert_eq!(handshake_budget(&opts), Duration::from_secs(7));
-    }
-
-    #[test]
-    fn credentials_are_wiped_after_the_handshake() {
-        use crate::options::{AuthMethod, OutboundProxy, ProxyAuth, ProxyKind};
-        let mut opts = SshOptions::new(
-            "h",
-            "u",
-            AuthMethod::Password {
-                password: "secret".into(),
-            },
-        );
-        opts.auth_chain = vec![
-            AuthMethod::PrivateKey {
-                path: "/tmp/key".into(),
-                passphrase: Some("phrase".into()),
-            },
-            AuthMethod::KeyboardInteractive {
-                answers: vec!["answer".into()],
-            },
-        ];
-        opts.outbound_proxy = Some(OutboundProxy {
-            kind: ProxyKind::Http,
-            host: "proxy".into(),
-            port: 8080,
-            auth: Some(ProxyAuth {
-                username: "p".into(),
-                password: "proxy-secret".into(),
-            }),
-            dns_over_proxy: true,
-        });
-
-        scrub_credentials(&mut opts);
-
-        assert!(matches!(&opts.auth, AuthMethod::Password { password } if password.is_empty()));
-        assert!(matches!(
-            &opts.auth_chain[0],
-            AuthMethod::PrivateKey { passphrase: None, .. }
-        ));
-        assert!(matches!(
-            &opts.auth_chain[1],
-            AuthMethod::KeyboardInteractive { answers } if answers.iter().all(String::is_empty)
-        ));
-        assert!(opts
-            .outbound_proxy
-            .as_ref()
-            .and_then(|p| p.auth.as_ref())
-            .is_some_and(|a| a.password.is_empty()));
-        // 非凭据字段不能被顺手清掉：worker 之后还要用 timeout / 尺寸这些。
-        assert_eq!(opts.host, "h");
-        assert_eq!(opts.port, 22);
-    }
-
-    #[test]
-    fn bounded_join_detaches_a_worker_that_never_signals_done() {
-        // 模拟卡在内核里、永远不发完成信号的 worker。
-        let (release_tx, release_rx) = channel::<()>();
-        let worker = std::thread::spawn(move || {
-            let _ = release_rx.recv();
-        });
-        let (_keep_done_alive, done_rx) = channel::<()>();
-        let started = std::time::Instant::now();
-        bounded_join(worker, done_rx, Duration::from_millis(30));
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "有界 join 不能把调用方钉住"
-        );
-        let _ = release_tx.send(());
-    }
-
-    #[test]
-    fn bounded_join_reaps_a_worker_that_finishes() {
-        let (done_tx, done_rx) = channel::<()>();
-        let worker = std::thread::spawn(move || {
-            let _ = done_tx.send(());
-        });
-        bounded_join(worker, done_rx, Duration::from_secs(1));
-    }
-}
+#[path = "tests/channel.rs"]
+mod tests;

@@ -26,18 +26,65 @@ pub use error::TunnelError;
 pub use forward::{Forward, Kind, Target};
 
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use term_ssh::{Authenticated, ChannelOpener, Forwarded, SshOptions};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
+
+/// 建链阶段的取消信号。原子位给同步检查点用（`connect` 前后、每条监听前后），
+/// `Notify` 让 worker 在 `Authenticated::connect` 的 await 里也能被立刻叫醒——
+/// 只有同步检查的话，超时分支仍可能被一个慢 connect 拖过有界 join。
+#[derive(Clone)]
+struct Cancel {
+    fired: Arc<AtomicBool>,
+    wake: Arc<Notify>,
+}
+
+impl Cancel {
+    fn new() -> Self {
+        Self {
+            fired: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new(Notify::new()),
+        }
+    }
+
+    fn fire(&self) {
+        self.fired.store(true, Ordering::Release);
+        self.wake.notify_one();
+    }
+
+    fn is_fired(&self) -> bool {
+        self.fired.load(Ordering::Acquire)
+    }
+
+    async fn wait(&self) {
+        loop {
+            if self.is_fired() {
+                return;
+            }
+            self.wake.notified().await;
+        }
+    }
+}
 
 use tunnel_serve::{serve_local, serve_remote, serve_socks5};
 #[cfg(test)]
 use tokio::io::AsyncRead;
 #[cfg(test)]
 use tunnel_serve::{listener_gone, pick_target, read_complete};
+
+/// `start()` 超时后留给 worker 收摊的窗口。取消位点亮的情形下它应当很快
+/// 自己退出，这里只做有界回收，绝不把调用方重新钉在 `join()` 上。
+const START_JOIN_GRACE: Duration = Duration::from_secs(2);
+
+#[cfg(test)]
+static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
 /// 「隧道还活着吗」拆成两件事：SSH 那条连接，以及每条规则的监听。
 ///
@@ -80,6 +127,9 @@ impl Liveness {
 /// 一条在跑着的隧道。
 pub struct Tunnel {
     stop: Arc<Notify>,
+    /// `start()` 超时 / `close()` 时点亮：worker 在建链前与每条监听前后检查它，
+    /// 超时不再「notify 一下就走人」，而是让 worker 立刻收摊再被有界 join。
+    cancel: Cancel,
     alive: Liveness,
     /// 每条规则实际落在哪个端口（`-R` 让服务器挑端口时，这里才有意义）。
     ports: Arc<Mutex<Vec<u16>>>,
@@ -101,6 +151,15 @@ impl std::fmt::Debug for Tunnel {
 impl Tunnel {
     /// 起隧道。返回时**所有监听都已就绪**（或已明确失败）。
     pub fn start(opts: SshOptions, forwards: Vec<Forward>) -> Result<Self, TunnelError> {
+        Self::start_inner(opts, forwards, error::START_TIMEOUT)
+    }
+
+    /// `budget` 只给测试用：把 15 秒的线上预算压短，才能稳定走到超时分支。
+    fn start_inner(
+        opts: SshOptions,
+        forwards: Vec<Forward>,
+        budget: Duration,
+    ) -> Result<Self, TunnelError> {
         if forwards.is_empty() {
             return Err(TunnelError::Config("没有任何转发规则".into()));
         }
@@ -109,28 +168,39 @@ impl Tunnel {
         }
 
         let stop = Arc::new(Notify::new());
+        let cancel = Cancel::new();
         let alive = Liveness::new(forwards.len());
         let ports = Arc::new(Mutex::new(Vec::new()));
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Vec<u16>, TunnelError>>();
+        let (ready_tx, ready_rx) = channel::<Result<Vec<u16>, TunnelError>>();
+        let (done_tx, done_rx) = channel::<()>();
 
         let worker = {
             let stop = Arc::clone(&stop);
+            let cancel = cancel.clone();
             let alive = alive.clone();
             let ports = Arc::clone(&ports);
             let rules = forwards.clone();
             std::thread::Builder::new()
                 .name(format!("term-tunnel-{}", opts.host))
-                .spawn(move || run(opts, rules, stop, alive, ports, ready_tx))
+                .spawn(move || {
+                    #[cfg(test)]
+                    ACTIVE_WORKERS.fetch_add(1, Ordering::Relaxed);
+                    run(opts, rules, stop, alive, ports, ready_tx, cancel);
+                    let _ = done_tx.send(());
+                    #[cfg(test)]
+                    ACTIVE_WORKERS.fetch_sub(1, Ordering::Relaxed);
+                })
                 .map_err(error::thread_failed)?
         };
 
-        match ready_rx.recv_timeout(error::START_TIMEOUT) {
+        match ready_rx.recv_timeout(budget) {
             Ok(Ok(found)) => {
                 if let Ok(mut slot) = ports.lock() {
                     *slot = found;
                 }
                 Ok(Self {
                     stop,
+                    cancel,
                     alive,
                     ports,
                     rules: forwards,
@@ -138,15 +208,25 @@ impl Tunnel {
                 })
             }
             Ok(Err(e)) => {
-                let _ = worker.join();
+                bounded_join(worker, done_rx);
                 Err(e)
             }
-            Err(_) => {
-                // 超时：线程可能还在握手。让它自己收尾（stop 一下），这里不等了。
+            Err(RecvTimeoutError::Disconnected) => {
+                bounded_join(worker, done_rx);
+                Err(TunnelError::Local(
+                    "隧道线程在建好监听前退出（可能是平台不支持或内存不足）".to_string(),
+                ))
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                // 不能只 notify 就走：worker 可能正卡在 connect 或 bind 上，
+                // notify 那时根本没有 waiter。点亮取消位 + 叫醒 + 有界回收，
+                // 让已经 bind 的监听 fd 随 worker 退出一起被关掉。
+                cancel.fire();
                 stop.notify_one();
+                bounded_join(worker, done_rx);
                 Err(TunnelError::Config(format!(
                     "{} 秒内没有把隧道建起来（对端不响应？）",
-                    error::START_TIMEOUT.as_secs()
+                    budget.as_secs()
                 )))
             }
         }
@@ -169,11 +249,38 @@ impl Tunnel {
 
     /// 收摊：停监听、撤 `-R`、挂断连接。重复调用安全。
     pub fn close(&mut self) {
+        self.cancel.fire();
         self.stop.notify_one();
         self.alive.close();
         // 不等线程：join 会把调用方（UI）卡住几十毫秒。线程自己收尾后退出。
         self.worker.take();
     }
+}
+
+/// 有界回收：done 到了才 `join()`，否则丢句柄不钉住调用方。
+fn bounded_join(worker: JoinHandle<()>, done: Receiver<()>) -> bool {
+    if done.recv_timeout(START_JOIN_GRACE).is_ok() {
+        let _ = worker.join();
+        true
+    } else {
+        drop(worker);
+        false
+    }
+}
+
+/// 建链/建监听阶段的统一收摊。所有 abort 都走这里：先回报 ready，
+/// 再主动挂断 SSH（带超时，避免对端不回包又把退出路径钉住），最后记死活性。
+async fn abort_setup(
+    ready: &Sender<Result<Vec<u16>, TunnelError>>,
+    alive: &Liveness,
+    opener: Option<&ChannelOpener>,
+    why: &str,
+) {
+    let _ = ready.send(Err(TunnelError::Config(why.to_string())));
+    if let Some(opener) = opener {
+        let _ = tokio::time::timeout(Duration::from_secs(1), opener.disconnect()).await;
+    }
+    alive.close();
 }
 
 impl Drop for Tunnel {
@@ -183,12 +290,13 @@ impl Drop for Tunnel {
 }
 
 fn run(
-    opts: SshOptions,
+    mut opts: SshOptions,
     rules: Vec<Forward>,
     stop: Arc<Notify>,
     alive: Liveness,
     ports: Arc<Mutex<Vec<u16>>>,
-    ready: std::sync::mpsc::Sender<Result<Vec<u16>, TunnelError>>,
+    ready: Sender<Result<Vec<u16>, TunnelError>>,
+    cancel: Cancel,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -197,29 +305,62 @@ fn run(
         Ok(rt) => rt,
         Err(e) => {
             let _ = ready.send(Err(TunnelError::Config(format!("无法创建异步运行时：{e}"))));
+            opts.scrub_credentials();
             alive.close();
             return;
         }
     };
 
     runtime.block_on(async move {
-        let auth = match Authenticated::connect(&opts).await {
+        // connect 之前：外层 ready 超时可能先把取消位点亮，worker 不能连上去再说。
+        let auth = if cancel.is_fired() {
+            Err(TunnelError::Config("隧道启动被取消（对端不响应？）".to_string()))
+        } else {
+            // 连 cancel 的 await 一起选：建链卡住时也能立刻被叫醒，而不是
+            // 等外层 2 秒 join 窗过去后被 detach。
+            tokio::select! {
+                biased;
+                _ = cancel.wait() => Err(TunnelError::Config(
+                    "隧道启动被取消（对端不响应？）".to_string()
+                )),
+                result = Authenticated::connect(&opts) => result.map_err(|e| e.into()),
+            }
+        };
+        // 成功 / 失败 / 取消统一清凭据：退出路径上的线程不该继续攥着密码。
+        opts.scrub_credentials();
+        let auth = match auth {
             Ok(a) => a,
             Err(e) => {
-                let _ = ready.send(Err(e.into()));
+                let _ = ready.send(Err(e));
                 alive.close();
                 return;
             }
         };
         let (opener, forwarded) = split(auth);
+        // connect 之后：刚拿到句柄再看一次，取消就不再去建任何监听。
+        if cancel.is_fired() {
+            abort_setup(&ready, &alive, Some(&opener), "隧道启动被取消（对端不响应？）").await;
+            return;
+        }
 
         // 先把所有监听 / 服务器侧监听建起来，再回报「就绪」。
         let mut bound: Vec<u16> = Vec::with_capacity(rules.len());
         let mut remote: Vec<(String, u16, Target)> = Vec::new();
         for (i, rule) in rules.iter().enumerate() {
+            // 每条监听建立前都检查：超时路径不能继续 bind 新的 fd。
+            if cancel.is_fired() {
+                abort_setup(&ready, &alive, Some(&opener), "隧道启动被取消（对端不响应？）").await;
+                return;
+            }
             match rule {
                 Forward::Local { bind, target } => match TcpListener::bind(bind).await {
                     Ok(listener) => {
+                        // bind 与取消撞在一起时直接丢 fd，不交给 spawn 的任务。
+                        if cancel.is_fired() {
+                            drop(listener);
+                            abort_setup(&ready, &alive, Some(&opener), "隧道启动被取消（对端不响应？）").await;
+                            return;
+                        }
                         let actual = listener.local_addr().map(|a| a.port()).unwrap_or(0);
                         bound.push(actual);
                         let opener = opener.clone();
@@ -236,13 +377,19 @@ fn run(
                             addr: bind.clone(),
                             source: e,
                         }));
-                        opener.disconnect().await;
+                        let _ =
+                            tokio::time::timeout(Duration::from_secs(1), opener.disconnect()).await;
                         alive.close();
                         return;
                     }
                 },
                 Forward::Socks5 { bind } => match TcpListener::bind(bind).await {
                     Ok(listener) => {
+                        if cancel.is_fired() {
+                            drop(listener);
+                            abort_setup(&ready, &alive, Some(&opener), "隧道启动被取消（对端不响应？）").await;
+                            return;
+                        }
                         let actual = listener.local_addr().map(|a| a.port()).unwrap_or(0);
                         bound.push(actual);
                         let opener = opener.clone();
@@ -257,7 +404,8 @@ fn run(
                             addr: bind.clone(),
                             source: e,
                         }));
-                        opener.disconnect().await;
+                        let _ =
+                            tokio::time::timeout(Duration::from_secs(1), opener.disconnect()).await;
                         alive.close();
                         return;
                     }
@@ -268,12 +416,23 @@ fn run(
                     target,
                 } => match opener.remote_forward(bind_addr, *bind_port).await {
                     Ok(actual) => {
+                        if cancel.is_fired() {
+                            // 服务端已经开了监听：撤销它再收摊，不留远端残留。
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(1),
+                                opener.cancel_remote_forward(bind_addr, actual),
+                            )
+                            .await;
+                            abort_setup(&ready, &alive, Some(&opener), "隧道启动被取消（对端不响应？）")
+                                .await;
+                            return;
+                        }
                         bound.push(actual);
                         remote.push((bind_addr.clone(), actual, target.clone()));
                     }
                     Err(e) => {
                         let _ = ready.send(Err(TunnelError::Forward(e.to_string())));
-                        opener.disconnect().await;
+                        let _ = tokio::time::timeout(Duration::from_secs(1), opener.disconnect()).await;
                         alive.close();
                         return;
                     }
@@ -281,6 +440,11 @@ fn run(
             }
         }
 
+        // 全部监听就绪后再看一次：取消就不再起 serve_remote / watcher。
+        if cancel.is_fired() {
+            abort_setup(&ready, &alive, Some(&opener), "隧道启动被取消（对端不响应？）").await;
+            return;
+        }
         if !remote.is_empty() {
             let opener = opener.clone();
             let alive = Arc::clone(&alive.ssh);
@@ -314,165 +478,24 @@ fn run(
         // 置 false 再 notify——过去只置旗不叫醒，主任务就抱着 SSH 连接永远等下去。
         stop.notified().await;
         for (addr, port, _) in &remote {
-            opener.cancel_remote_forward(addr, *port).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1),
+                opener.cancel_remote_forward(addr, *port),
+            )
+            .await;
         }
-        opener.disconnect().await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), opener.disconnect()).await;
         alive.close();
     });
 }
 
-/// 把 `Authenticated` 拆成「开通道手柄」+「远端推来的连接队列」。
-fn split(auth: Authenticated) -> (ChannelOpener, tokio::sync::mpsc::UnboundedReceiver<Forwarded>) {
+/// 把 `Authenticated` 拆成「开通道手柄」+「远端推来的连接队列」（有界）。
+fn split(auth: Authenticated) -> (ChannelOpener, tokio::sync::mpsc::Receiver<Forwarded>) {
     let opener = auth.opener();
     (opener, auth.into_forwarded())
 }
 
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn opts() -> SshOptions {
-        SshOptions::new(
-            "127.0.0.1",
-            "root",
-            term_ssh::AuthMethod::Password {
-                password: "x".into(),
-            },
-        )
-    }
-
-    /// 活性由「SSH 连接 + 每条规则监听」共同决定：单独一条监听挂掉不能
-    /// 冒充 SSH 断了，SSH 断了也不能靠「监听还在 accept」被判成活着。
-    #[test]
-    fn liveness_combines_ssh_connection_and_each_rule_listener() {
-        let live = Liveness::new(2);
-        assert!(live.is_alive());
-        live.rules[0].store(false, Ordering::Relaxed);
-        assert!(!live.is_alive(), "一条规则挂了整条隧道就不算活着");
-        // 其它规则不受影响：把那条恢复，SSH 仍然好着。
-        live.rules[0].store(true, Ordering::Relaxed);
-        assert!(live.is_alive());
-        live.ssh.store(false, Ordering::Relaxed);
-        assert!(!live.is_alive(), "SSH 关了才算真的断了");
-        // close() 把两类旗一起收，重复调用安全。
-        live.close();
-        assert!(!live.is_alive());
-    }
-
-    #[test]
-    fn a_tunnel_needs_at_least_one_rule() {
-        let e = Tunnel::start(opts(), Vec::new()).unwrap_err();
-        assert!(matches!(e, TunnelError::Config(_)), "{e:?}");
-    }
-
-    #[test]
-    fn a_bad_rule_is_refused_before_any_thread_starts() {
-        // 端口 0 的本地监听：规则本身就错，连不上网络就该被挡下。
-        let e = Tunnel::start(opts(), vec![Forward::local("127.0.0.1:0", "db", 5432)]).unwrap_err();
-        assert!(matches!(e, TunnelError::Config(_)), "{e:?}");
-    }
-
-    #[test]
-    fn a_remote_connection_without_a_matching_rule_goes_nowhere() {
-        let rules = vec![("127.0.0.1".to_string(), 9000u16, Target::new("localhost", 3000))];
-        assert_eq!(pick_target(&rules, 1234), None);
-    }
-
-    #[test]
-    fn a_single_remote_rule_is_used_even_when_the_server_reports_port_zero() {
-        let rules = vec![("127.0.0.1".to_string(), 0u16, Target::new("localhost", 3000))];
-        assert_eq!(pick_target(&rules, 0), Some(Target::new("localhost", 3000)));
-    }
-
-    #[test]
-    fn the_port_is_what_decides_between_two_remote_rules() {
-        let rules = vec![
-            ("127.0.0.1".to_string(), 9000u16, Target::new("localhost", 3000)),
-            ("127.0.0.1".to_string(), 9001u16, Target::new("db.internal", 5432)),
-        ];
-        assert_eq!(pick_target(&rules, 9001), Some(Target::new("db.internal", 5432)));
-        assert_eq!(pick_target(&rules, 9000), Some(Target::new("localhost", 3000)));
-    }
-
-    /// 监听任务死掉必须**同时**记死和叫醒主任务；少 notify 那一下，SSH 连接
-    /// 会被主任务一直抱着（这正是 P2-2 的故障形状）。
-    #[tokio::test]
-    async fn a_dead_listener_wakes_the_worker_after_marking_itself_dead() {
-        let alive = Arc::new(AtomicBool::new(true));
-        let stop = Arc::new(Notify::new());
-        let notified = stop.notified();
-        tokio::pin!(notified);
-        listener_gone(&alive, &stop);
-        tokio::time::timeout(std::time::Duration::from_secs(1), notified)
-            .await
-            .expect("监听任务退出必须叫醒主任务");
-        assert!(!alive.load(Ordering::Relaxed), "叫醒之前旗已经该是 false");
-    }
-
-    /// 可控分片的模拟流：chunk=1 是逐字节到达，chunk 很大则整段一起到达。
-    struct ChunkedReader {
-        bytes: Vec<u8>,
-        pos: usize,
-        chunk: usize,
-    }
-
-    impl AsyncRead for ChunkedReader {
-        fn poll_read(
-            mut self: std::pin::Pin<&mut Self>,
-            _cx: &mut std::task::Context<'_>,
-            buf: &mut tokio::io::ReadBuf<'_>,
-        ) -> std::task::Poll<std::io::Result<()>> {
-            if self.pos >= self.bytes.len() {
-                return std::task::Poll::Ready(Ok(()));
-            }
-            let n = self.chunk.min(self.bytes.len() - self.pos);
-            buf.put_slice(&self.bytes[self.pos..self.pos + n]);
-            self.pos += n;
-            std::task::Poll::Ready(Ok(()))
-        }
-    }
-
-    #[tokio::test]
-    async fn a_greeting_fed_one_byte_at_a_time_is_read_in_full() {
-        // VER / NMETHODS=3 / 三个方法，无认证在第 2 个：拆成 5 次 read。
-        let mut src = ChunkedReader {
-            bytes: vec![5, 3, 2, 0, 1],
-            pos: 0,
-            chunk: 1,
-        };
-        let mut buf = [0u8; 512];
-        let mut filled = 0usize;
-        let (no_auth, used) = read_complete(&mut src, &mut buf, &mut filled, socks5::read_greeting)
-            .await
-            .expect("半包 greeting 不该被当成协议错误");
-        assert!(no_auth);
-        assert_eq!(used, 5);
-        assert_eq!(filled, 5, "整条 greeting 都在缓冲里");
-    }
-
-    #[tokio::test]
-    async fn greeting_and_request_in_one_segment_leaves_the_request_bytes_for_phase_two() {
-        let mut wire = vec![5, 1, 0]; // greeting
-        wire.extend_from_slice(&[5, 1, 0, 1, 10, 0, 0, 7, 0x1F, 0x90]); // request
-        let mut src = ChunkedReader {
-            bytes: wire,
-            pos: 0,
-            chunk: 512,
-        };
-        let mut buf = [0u8; 512];
-        let mut filled = 0usize;
-        let (no_auth, used) = read_complete(&mut src, &mut buf, &mut filled, socks5::read_greeting)
-            .await
-            .expect("greeting");
-        assert!(no_auth);
-        buf.copy_within(used..filled, 0);
-        filled -= used;
-        assert_eq!(filled, 10, "greeting 之后的请求字节不能被吞掉");
-        let (req, _) = read_complete(&mut src, &mut buf, &mut filled, socks5::read_request)
-            .await
-            .expect("请求应当直接从未消费字节里解析出来");
-        assert_eq!(req.host, "10.0.0.7");
-        assert_eq!(req.port, 8080);
-    }
-}
+#[path = "tests/lib.rs"]
+mod tests;
