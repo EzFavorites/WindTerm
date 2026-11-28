@@ -7,13 +7,20 @@
 //!
 //! | 触发 | 目标文件 | 用户意图 |
 //! |---|---|---|
-//! | 传完（`Completed`） | 留着 | 这就是结果 |
-//! | 网络中断 / IO 错误（`Failed`） | **留分片**，标 `paused`，可续传 | 「没传完」 |
-//! | 用户主动取消（`Cancelled`），目标原先不存在 | **删掉**分片 | 「不要了」 |
-//! | 用户主动取消，目标原先就存在 | **一个字节都不动** | 那是用户既有数据 |
+//! | 传完（`Completed`） | 临时文件 rename 覆盖，留着 | 这就是结果 |
+//! | 网络中断 / IO 错误（`Failed`） | **一个字节都不动**；临时分片删掉 | 「没传完」 |
+//! | 用户主动取消（`Cancelled`），目标原先不存在 | 目标处什么都没有；临时分片删掉 | 「不要了」 |
+//! | 用户主动取消，目标原先就存在 | **一个字节都不动**；临时分片删掉 | 那是用户既有数据 |
 //!
 //! 最后一行是最容易写错的一行：把「用户传了一半的文件」当成「我们造的垃圾」删掉，
 //! 等于替用户做了删除决定。所以判据是**传输开始前目标是否已存在**，不是传了多少。
+//!
+//! 自传输路径改成「同目录临时文件 + 完成后 rename」后，分片从来不落在目标路径上：
+//! [`disposition`] 只回答**目标文件**最终是留是删、上报给 UI 的 `kept` 该说什么；
+//! 临时分片无论目标原先是否存在，在取消 / 失败 / panic 时一律删除（见
+//! `transfer::StagedLocal` 的 `Drop`）。早期实现直接 `File::create` 截断目标，
+//! 于是「一个字节都不动」这句话只在取消时成立、在断网与 kill 时是假的——这正是
+//! 临时文件方案要根除的静默损坏。
 //!
 //! 表在 [`disposition`] 里，是纯函数，单测不需要连服务端；旗子在
 //! [`CancelToken`] 里，可克隆（句柄一份、传输循环一份，看到的是同一个 `AtomicBool`）。
@@ -78,16 +85,20 @@ pub enum Stop {
 /// 停下之后对目标文件的处置。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Disposition {
-    /// 原地留着，一个字节都不动。
+    /// 目标文件原地留着，一个字节都不动（用户既有数据）。
     Keep,
-    /// 删掉（这是本次传输造出来的半成品）。
+    /// 目标位置本该什么都没有：上报给 UI 说清「没有留下分片」。
+    ///
+    /// 注意这不是「去删目标文件」的指令——原子传输里临时分片在别处，取消时由
+    /// `transfer` 自己的 `Drop` 清掉；这里只描述目标文件的状态。
     Delete,
 }
 
 /// §2.1 的处置表。`target_preexisted` 是**传输开始前**目标是否已存在。
 ///
 /// 注意 `Failed` 与 `Cancelled { preexisted }` 的分野：同样是「传了一半」，
-/// 前者留着等续传，后者在目标原本不存在时要删干净——因为用户的意图不同。
+/// 前者让 UI 说「没传完、目标还在」，后者在目标原本不存在时说「什么都没留下」——
+/// 因为用户的意图不同。原子传输下两者都不会往目标路径写一个部分文件。
 pub fn disposition(stop: Stop, target_preexisted: bool) -> Disposition {
     match stop {
         Stop::Cancelled if !target_preexisted => Disposition::Delete,
@@ -139,11 +150,11 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_transfer_keeps_the_partial_file_for_resume() {
+    fn a_failed_transfer_keeps_the_target_file() {
         assert_eq!(
             disposition(Stop::Failed, false),
             Disposition::Keep,
-            "网络中断要留分片，否则 `--resume` 是句假话"
+            "网络中断要留住目标文件，不能把用户数据写成半截"
         );
         assert_eq!(disposition(Stop::Failed, true), Disposition::Keep);
     }

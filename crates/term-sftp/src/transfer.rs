@@ -13,11 +13,17 @@
 //! 机器，接着写只会拼出一个看起来完整、内容却是垃圾的文件。校验失败时明确
 //! 报错并让用户删除重传；绝不静默覆盖，也不让 `--resume` 变成一句假话。
 //! 默认（不带 `--resume`）才是覆盖。
+//!
+//! **下载一律先写同目录临时文件，再 `rename` 覆盖目标**：取消 / 断网 / kill 时
+//! 目标文件一个字节都不会被碰（临时分片由 [`StagedLocal`] 的 `Drop` 清掉）。
+//! 直接在目标上 `File::create` 再写，哪怕最后一步才失败，也会留下一个「大小对、
+//! 内容是半截」的静默损坏文件——那正是这一层要根除的事。
 
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
@@ -44,9 +50,9 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 #[derive(Debug)]
 pub enum TransferError {
     /// 用户按了取消。`pre_existing` 是传输开始前目标是否已存在，供上报层
-    /// 说清「分片留在原地」还是「已删除」。
+    /// 说清目标是「原样保留」还是「本来就没有」；临时分片一律已删除。
     Cancelled { pre_existing: bool },
-    /// 真的失败了（网络、权限、磁盘）。分片一律保留，等续传。
+    /// 真的失败了（网络、权限、磁盘）。临时分片删掉，目标文件原样不动。
     Failed(String),
 }
 
@@ -56,9 +62,9 @@ impl fmt::Display for TransferError {
             Self::Cancelled { pre_existing } => {
                 f.write_str("传输已取消")?;
                 if *pre_existing {
-                    f.write_str("（目标原已存在，分片保留）")
+                    f.write_str("（目标原已存在，原样保留；临时分片已删除）")
                 } else {
-                    f.write_str("（未完成的分片已删除）")
+                    f.write_str("（目标原本不存在，未完成的分片已删除）")
                 }
             }
             Self::Failed(message) => f.write_str(message),
@@ -353,15 +359,145 @@ impl Throttle {
     }
 }
 
+/// 与目标同目录的临时文件路径。`rename` 只有同一目录内才是原子的（跨卷会退化
+/// 成复制 + 删，中途失败两头不落），所以绝不能用 `std::env::temp_dir()`。
+/// 名字带 pid + 单调序号，避免同目录两条传输（或两个进程）撞到同一个临时文件。
+fn staging_path(target: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "download".to_string());
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".{name}.{}.{nanos}.{seq}.tmp", std::process::id()))
+}
+
+/// 让目录项本身也落盘。`rename` 只保证改了目录里的名字；不 sync 目录，断电后
+/// 可能留下「旧名字还在 / 新名字丢了」的状态。Windows 上目录句柄不一定能打开，
+/// 所以这里只记诊断：内容已经正确落盘，不该因为平台差异把传输判成失败。
+fn sync_parent_dir(target: &Path) {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    match std::fs::File::open(parent) {
+        Ok(dir) => {
+            if let Err(err) = dir.sync_all() {
+                eprintln!("· 同步目录 {} 失败：{err}", parent.display());
+            }
+        }
+        Err(err) => eprintln!("· 打开目录 {} 以同步失败：{err}", parent.display()),
+    }
+}
+
+/// 一个「尚未生效」的本地目标：所有字节先写进临时文件，只有 [`Self::commit`]
+/// 会 `rename` 到目标。取消 / 失败 / panic 走 `Drop`，临时分片删掉，目标文件
+/// 从被打开到被覆盖之间一个字节都不碰。
+struct StagedLocal {
+    temp: PathBuf,
+    file: Option<std::fs::File>,
+    committed: bool,
+}
+
+impl StagedLocal {
+    fn create(target: &Path) -> Result<Self, String> {
+        let temp = staging_path(target);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| format!("建临时文件 {} 失败：{e}", temp.display()))?;
+        Ok(Self {
+            temp,
+            file: Some(file),
+            committed: false,
+        })
+    }
+
+    /// 把目标文件的前 `len` 字节原样搬进临时文件，续传才有可接的前缀。
+    /// 长度不够时明确报错——旧实现会 `set_len` 补零，制造静默的数据错位。
+    fn copy_prefix(&mut self, target: &Path, len: u64) -> Result<(), String> {
+        if len == 0 {
+            return Ok(());
+        }
+        let source = std::fs::File::open(target)
+            .map_err(|e| format!("打开续传前缀 {} 失败：{e}", target.display()))?;
+        let actual = source
+            .metadata()
+            .map_err(|e| format!("读续传前缀长度 {} 失败：{e}", target.display()))?
+            .len();
+        if actual < len {
+            return Err(format!(
+                "续传偏移 {len} 超过本地文件 {} 的实际长度 {actual}：拒绝补零造成数据错位",
+                target.display()
+            ));
+        }
+        let temp = &self.temp;
+        let file = self.file.as_mut().expect("commit 前临时句柄必然在");
+        let mut prefix = source.take(len);
+        let copied = std::io::copy(&mut prefix, file)
+            .map_err(|e| format!("复制续传前缀到 {} 失败：{e}", temp.display()))?;
+        if copied != len {
+            return Err(format!("续传前缀只读到 {copied} / {len} 字节，拒绝接错位的内容"));
+        }
+        Ok(())
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let temp = &self.temp;
+        let file = self.file.as_mut().expect("commit 前临时句柄必然在");
+        file.write_all(bytes)
+            .map_err(|e| format!("写临时文件 {} 失败：{e}", temp.display()))
+    }
+
+    /// 整份内容就绪后才让目标生效：sync 临时文件 → rename 覆盖 → sync 目录。
+    fn commit(&mut self, target: &Path) -> Result<(), String> {
+        let file = self
+            .file
+            .take()
+            .ok_or_else(|| "临时文件已关闭，无法提交".to_string())?;
+        file.sync_all()
+            .map_err(|e| format!("同步临时文件 {} 失败：{e}", self.temp.display()))?;
+        drop(file); // Windows 上句柄占着时 rename 会失败
+        std::fs::rename(&self.temp, target).map_err(|e| {
+            format!(
+                "把临时文件 {} 覆盖到 {} 失败：{e}",
+                self.temp.display(),
+                target.display()
+            )
+        })?;
+        self.committed = true;
+        sync_parent_dir(target);
+        Ok(())
+    }
+}
+
+impl Drop for StagedLocal {
+    fn drop(&mut self) {
+        // 先放手再删：Windows 上文件被自己占着是删不掉的。
+        self.file = None;
+        if !self.committed {
+            let _ = std::fs::remove_file(&self.temp);
+        }
+    }
+}
+
 /// 下载一个远端文件到本地。返回最终大小（字节）。
 ///
 /// `progress` 被调用的次数由 [`Throttle`] 控制；开头一定先报一次（续传时是
 /// 「从哪儿接上」），结尾再报一次（收尾的 100%）。
 ///
-/// `cancel`：每个分片之前问一次（最坏延迟一个 `CHUNK`）。置位时不当作失败：按
-/// [`crate::cancel::disposition`] 收尾（目标原本不存在的半成品删掉，原本存在的
-/// 一个字节都不动），返回 [`TransferError::Cancelled`]，由上报层发出
-/// `Cancelled` 而不是 `Failed`。
+/// `cancel`：每个分片之前问一次（最坏延迟一个 `CHUNK`）。置位时不当作失败：
+/// 临时分片删掉，目标文件（无论传输前是否存在）一个字节都不动，返回
+/// [`TransferError::Cancelled`]，由上报层发出 `Cancelled` 而不是 `Failed`。
 ///
 /// `preserve`：传完之后要不要把源文件的 mtime 写到目标上。
 ///
@@ -440,7 +576,9 @@ pub async fn download(
         }
     }
 
-    let mut out = open_local_for_write(local_path, offset)?;
+    // 所有字节先落到同目录临时文件：`commit` 之前绝不打开目标写入。
+    let mut staged = StagedLocal::create(local_path)?;
+    staged.copy_prefix(local_path, offset)?;
     let mut src = sftp
         .open(remote)
         .await
@@ -457,9 +595,7 @@ pub async fn download(
     progress(transferred, total);
     loop {
         if cancel.is_cancelled() {
-            // 先放手再删：Windows 上文件被自己占着是删不掉的。
-            drop(out);
-            discard_partial(disposition(Stop::Cancelled, preexisted), local_path);
+            // `staged` 的 Drop 删临时分片；目标文件一个字节都没被碰过。
             return Err(TransferError::Cancelled {
                 pre_existing: preexisted,
             });
@@ -471,14 +607,14 @@ pub async fn download(
         if n == 0 {
             break;
         }
-        out.write_all(&buf[..n])
-            .map_err(|e| format!("写本地文件失败：{e}"))?;
+        staged.write_all(&buf[..n])?;
         transferred += n as u64;
         if throttle.should_report(transferred, Instant::now()) {
             progress(transferred, total);
         }
     }
-    out.flush().map_err(|e| format!("写本地文件失败：{e}"))?;
+    // 只有整份写完才让目标生效；sync 临时文件 + rename + sync 目录都在 commit 里。
+    staged.commit(local_path)?;
     progress(transferred, total);
 
     if preserve {
@@ -491,8 +627,8 @@ pub async fn download(
 
 /// 上传一个本地文件到远端。返回最终大小（字节）。
 ///
-/// `cancel`：语义与 [`download`] 完全一致——处置表按「传输前远端是否存在」判，
-/// 删除走 `remove_file`。
+/// `cancel`：按「传输前远端是否存在」的处置表收尾，删除走 `remove_file`。
+/// 这里没有本地目标可暂存（远端写入由服务端直接落地），原子落地只覆盖下载方向。
 ///
 /// `preserve`：传完之后要不要把源文件的 mtime 写到目标上。
 ///
@@ -674,52 +810,106 @@ pub async fn upload(
     Ok(transferred)
 }
 
-/// 按处置表收尾本地目标：`Delete` 才动手，`Keep` 连 `remove_file` 都不试。
-///
-/// 删除失败**不上报**：此刻真正的结论是「用户取消了」，再叠一条「删除失败」
-/// 只会盖掉原因、让 UI 同时弹两个错。留下的半成品下次照样能被 `--resume` 接上，
-/// 不比「删了一半」更糟。
-fn discard_partial(how: Disposition, local: &Path) {
-    if how == Disposition::Delete {
-        let _ = std::fs::remove_file(local);
-    }
-}
-
-/// `offset == 0` 截断重写；`offset > 0` 只追加（不 seek：append 模式本身就在末尾）。
-fn open_local_for_write(path: &Path, offset: u64) -> Result<std::fs::File, String> {
-    let file = if offset == 0 {
-        std::fs::File::create(path)
-    } else {
-        std::fs::OpenOptions::new().append(true).open(path)
-    };
-    file.map_err(|e| format!("打开本地文件 {} 失败：{e}", path.display()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const MB: u64 = 1024 * 1024;
 
-    /// 处置为 `Delete` 时要真删掉；为 `Keep` 时**一个字节都不动**。
-    #[test]
-    fn discard_partial_only_touches_the_file_when_it_must() {
-        let dir = std::env::temp_dir().join(format!("zterm-discard-{}", std::process::id()));
+    fn staging_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "zterm-staging-{tag}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("partial.bin");
+        dir
+    }
 
-        std::fs::write(&file, b"half").unwrap();
-        discard_partial(Disposition::Delete, &file);
-        assert!(!file.exists(), "Delete 必须真的删掉半成品");
+    fn tmp_files(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+            .collect()
+    }
 
-        std::fs::write(&file, b"half").unwrap();
-        discard_partial(Disposition::Keep, &file);
-        assert_eq!(
-            std::fs::read(&file).unwrap(),
-            b"half",
-            "Keep 不许碰用户的既有文件"
-        );
+    /// 取消 / 失败：未 commit 的 staged 离开作用域时临时分片必须消失，
+    /// 而目标文件（哪怕传输前已经存在）**逐字不动**。
+    #[test]
+    fn dropping_an_uncommitted_stage_keeps_the_existing_target_byte_for_byte() {
+        let dir = staging_dir("cancel");
+        let target = dir.join("data.bin");
+        std::fs::write(&target, b"ORIGINAL").unwrap();
+        {
+            let mut staged = StagedLocal::create(&target).unwrap();
+            assert_eq!(
+                tmp_files(&dir).len(),
+                1,
+                "临时文件必须和目标同目录（rename 才能原子覆盖）"
+            );
+            staged.write_all(b"HALF").unwrap();
+            // 不调用 commit：这就是取消 / 断网 / 失败时的收尾路径。
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL");
+        assert!(tmp_files(&dir).is_empty(), "临时分片必须删干净");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
+    /// 正常完成：sync + rename 之后目标内容正确，且不残留 `.tmp`。
+    #[test]
+    fn committing_a_stage_replaces_the_target_and_leaves_no_tmp() {
+        let dir = staging_dir("commit");
+        let target = dir.join("data.bin");
+        std::fs::write(&target, b"ORIGINAL").unwrap();
+        {
+            let mut staged = StagedLocal::create(&target).unwrap();
+            staged.write_all(b"COMPLETE").unwrap();
+            staged.commit(&target).unwrap();
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"COMPLETE");
+        assert!(tmp_files(&dir).is_empty(), "rename 之后不该残留 .tmp");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 续传前缀只搬进临时文件；commit 之前目标依旧逐字不动。
+    #[test]
+    fn a_resume_prefix_is_copied_into_the_stage_not_appended_in_place() {
+        let dir = staging_dir("prefix");
+        let target = dir.join("data.bin");
+        std::fs::write(&target, b"abcdef").unwrap();
+        {
+            let mut staged = StagedLocal::create(&target).unwrap();
+            staged.copy_prefix(&target, 3).unwrap();
+            staged.write_all(b"XYZ").unwrap();
+            assert_eq!(
+                std::fs::read(&target).unwrap(),
+                b"abcdef",
+                "commit 前目标不许被改"
+            );
+            staged.commit(&target).unwrap();
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"abcXYZ");
+        assert!(tmp_files(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 前缀比声明的偏移短：明确失败、不补零，目标不变、临时分片清掉。
+    #[test]
+    fn a_prefix_shorter_than_the_offset_fails_without_touching_the_target() {
+        let dir = staging_dir("short-prefix");
+        let target = dir.join("data.bin");
+        std::fs::write(&target, b"abc").unwrap();
+        {
+            let mut staged = StagedLocal::create(&target).unwrap();
+            let err = staged.copy_prefix(&target, 5).unwrap_err();
+            assert!(err.contains("实际长度"), "{err}");
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"abc");
+        assert!(tmp_files(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

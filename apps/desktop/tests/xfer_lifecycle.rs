@@ -189,7 +189,7 @@ fn send_with_a_silent_peer_never_leaves_running_state() {
     pool.close(id);
 }
 
-// ── 2. 写盘阻塞时 progress()/cancel() 会不会冻住 UI ──────────────────────
+// ── 2. 目标是 FIFO 时写盘不再阻塞 UI ────────────────────────────────────
 
 /// 观察 `window` 时间，判断 `progress()` 是否**已经**卡住。
 ///
@@ -257,7 +257,7 @@ fn the_blockage_probe_tells_a_returning_call_from_a_blocked_one() {
 }
 
 #[test]
-fn a_blocking_open_freezes_progress_and_cancel() {
+fn a_fifo_target_does_not_block_progress_or_cancel() {
     let dir = unique_dir("fifo");
     let fifo = dir.join("fifo.bin");
     let st = std::process::Command::new("mkfifo")
@@ -279,7 +279,8 @@ fn a_blocking_open_freezes_progress_and_cancel() {
         .expect("开始接收"),
     );
     std::thread::sleep(Duration::from_millis(50));
-    // 只喂头块：驱动会在 Sink::open 上打开 FIFO 写端（没有读者 → 永久阻塞）。
+    // 旧实现会在这里直接打开 FIFO 写端（没有读者 → 永久阻塞）。
+    // 现在字节先进同目录 .tmp，目标是什么类型都跟开文件是否阻塞无关。
     let head = (3 + 128 + 2).min(wire.len());
     assert!(pool.send(id, &wire[..head]), "写不进会话");
     std::thread::sleep(Duration::from_millis(300));
@@ -297,7 +298,8 @@ fn a_blocking_open_freezes_progress_and_cancel() {
         });
     }
     let progress_blocked =
-        converges_to_blocked(&rx, Duration::from_secs(8), Duration::from_millis(600));
+        converges_to_blocked(&rx, Duration::from_secs(2), Duration::from_millis(600));
+    drop(rx); // 让探测线程在 send 失败后退出，别在后台无限刷消息
     println!("[2] progress() 收敛到卡住？{progress_blocked}");
 
     // 再测 cancel（Drop 走同一条路：engine.lock() 之后拿 progress 锁）。
@@ -313,11 +315,20 @@ fn a_blocking_open_freezes_progress_and_cancel() {
     println!("[2] cancel() 1.5s 内返回？{}", !cancel_blocked);
 
     assert!(
-        progress_blocked && cancel_blocked,
-        "如果返回了，说明写盘不会冻 UI（现状与预期不同）"
+        !progress_blocked && !cancel_blocked,
+        "写临时文件不该冻住 UI：progress_blocked={progress_blocked} cancel_blocked={cancel_blocked}"
     );
-    // 阻塞线程永久留在 open() 上；测试进程退出即回收。
-    std::mem::forget(handle);
+    // 取消后 FIFO 目标仍在、临时分片清干净。
+    wait_until("取消生效", 5, || handle.progress().phase == "已中止");
+    assert!(fifo.exists(), "取消不能替换目标 FIFO");
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "取消后不留 .tmp：{leftovers:?}");
+    drop(handle);
+    pool.close(id);
 }
 
 // ── 3. 只读目标目录：失败要现出来，不许说成功 ────────────────────────────
@@ -359,8 +370,8 @@ fn a_readonly_target_directory_fails_loudly_not_done() {
     println!("[3] error={:?} finished={}", p.error, p.finished);
     assert!(!p.finished, "只读目录不能说成功：{p:?}");
     assert!(
-        p.error.as_deref().is_some_and(|e| e.contains("建不了文件")),
-        "{:?}",
+        p.error.as_deref().is_some_and(|e| e.contains("建临时文件")),
+        "只读目录应该在建临时文件时失败，且不能说成功：{:?}",
         p.error
     );
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
