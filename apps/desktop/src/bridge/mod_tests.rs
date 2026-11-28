@@ -219,13 +219,17 @@ fn an_idle_unauthenticated_connection_closes_after_the_short_auth_timeout() {
 #[test]
 fn connections_over_the_cap_are_closed_without_occupying_a_worker() {
     let limit = 3; // 小上限，避免开几十条连接拖慢测试
-    let (port, _key, gate) = spawn_limited_server(limit);
-    // 占满名额：这些连接不认证、不发数据 → 停在 admit 的短超时窗口内持 permit。
-    let held: Vec<TcpStream> = (0..limit)
-        .map(|_| TcpStream::connect(("127.0.0.1", port)).expect("连接"))
-        .collect();
+    let (port, key, gate) = spawn_limited_server(limit);
+    // 占满名额：用完成挑战证明握手的真实连接，而不是靠未认证连接的 2s 短超时。
+    // `admitted()` 只有在服务端发回 proof 之后才返回，而 proof 是在 accept 循环
+    // 拿到 permit、spawn 连接线程之后才可能发出的——所以握手本身就是显式同步点：
+    // 它返回时这条连接的 permit 必然已经计入 `active()`。认证后的连接不再受
+    // 2s 认证超时约束，名额一直持有到我们主动关闭，彻底消除原先用「2s 内
+    // 恰好数到 limit」造成的竞态（慢机器上 accept / 主线程被调度延迟时，
+    // permit 可能在轮询窗口内被取到又释放，断言读到 0）。
+    let held: Vec<TcpStream> = (0..limit).map(|_| admitted(port, &key)).collect();
     assert!(
-        wait_until(|| gate.active() == limit, Duration::from_secs(2)),
+        wait_until(|| gate.active() == limit, Duration::from_secs(5)),
         "名额应被占满：{}",
         gate.active()
     );
@@ -237,13 +241,13 @@ fn connections_over_the_cap_are_closed_without_occupying_a_worker() {
     assert_eq!(extra.read(&mut buf).expect("超限连接应立刻关闭"), 0, "超限连接不能回一个字节");
     assert_eq!(gate.active(), limit, "被拒连接不能占用 worker 名额");
 
-    // 占满的连接在短认证超时后归还全部名额。
+    // 连接关闭后 permit 覆盖的整个生命周期结束，名额应全部归还。
+    drop(held);
     assert!(
         wait_until(|| gate.active() == 0, Duration::from_secs(6)),
-        "短超时应释放名额，当前 {}",
+        "连接结束应归还全部名额，当前 {}",
         gate.active()
     );
-    drop(held);
 }
 
 // ---- 锁屏门（能力面） ----
