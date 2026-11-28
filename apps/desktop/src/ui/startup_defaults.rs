@@ -1,10 +1,14 @@
 //! 窗口的默认会话列表：纯函数拆分，便于证明「已有会话库时绝不探测」。
 //!
-//! `TerminalWindow::new` 只在 `persist::load()` 失败（首次启动 / 库坏了）时
-//! 走这里。输入里的 `loaded` 是「要么原样交回、要么完全不碰」的那一份用户
-//! 数据；`detect` / `login` 都是闭包，测试可以传一个会 panic 的闭包来证明
-//! 读库成功时一行探测都没执行。真正的宿主读取在 `term_io::host_shells`，
-//! 这里只把结果投影成会话配置。
+//! `TerminalWindow::new` 只在 `persist::load()` 返回 `None` 时走这里：那可能是
+//! 首次启动（文件不存在），也可能是库坏了。后者**不是静默回退**——`persist`
+//! 在读盘失败时已把坏文件按字节另存、留下诊断上屏（见 `main.rs` 的首帧取数），
+//! 这里仍用默认会话把窗口开起来，只是用户看得见报错、找得到副本。
+//!
+//! 输入里的 `loaded` 是「要么原样交回、要么完全不碰」的那一份用户数据；
+//! `detect` / `login` 都是闭包，测试可以传一个会 panic 的闭包来证明读库成功时
+//! 一行探测都没执行。真正的宿主读取在 `term_io::host_shells`，这里只把结果
+//! 投影成会话配置。
 
 use term_core::config::DEFAULT_GROUP;
 use term_core::session::SessionConfig;

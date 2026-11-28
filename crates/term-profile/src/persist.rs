@@ -52,13 +52,38 @@
 //!
 //! Windows 没有 Unix mode：profile 目录在当前用户目录（`%APPDATA%`）下，隔离由
 //! 系统目录 ACL 承担，标准库也没有可移植的 ACL API，故此处不另做 ACL 操作。
+//!
+//! # 落盘必须 fsync 两处
+//!
+//! 只把字节写进临时文件再 rename，断电仍可能丢掉最后这次改动：文件内容还在页
+//! 缓存里没刷盘，或者目录项（rename 本身）没刷盘——后者表现为文件变成空文件或
+//! 干脆不存在。所以 [`write_tmp_private`] 在 close 前 `sync_all`，[`write_atomic`]
+//! 在 rename 后再对**父目录** `sync_all`。会话库那一路用 `PRAGMA synchronous=FULL`
+//! 达到同样的效果（见 `term-store`）。
+//!
+//! # 坏文件：区分「不存在」与「存在但读不出」
+//!
+//! `load()` 的 `None` 过去把「第一次运行」「文件损坏」「被别的进程占用」混成一件
+//! 事，随后一次保存就把坏文件（用户唯一那份内容）盖掉。现在读盘失败会先把原
+//! 文件按字节另存为 `<名字>.bad-<秒>`（内容相同则复用已有备份），再通过
+//! [`take_diagnostics`] 上屏 + stderr 留痕；保全失败时**拒绝写**。读本身仍然不
+//! 拦启动——用户看到的是一条明确报错，不是一个「什么都没发生过」的空窗口。
+//!
+//! # 会话库全量重写：带基线，冲突显式报
+//!
+//! 两个进程都 `load()` 了同一份会话列表再各自保存，后写者会静默覆盖先写者。
+//! `load_from` 记下 `meta.revision` 作为基线（与路径绑在一起），`save_to_checked`
+//! 把它交给 `term_store::Store::save_checked`：版本不符就返回
+//! [`SessionSaveError::Conflict`]，一个字节都不写。
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 use term_core::session::SessionConfig;
 
@@ -108,10 +133,13 @@ pub(crate) fn unique_tmp(path: &Path) -> PathBuf {
     ))
 }
 
-/// 把 `bytes` 原子地写进 `path`：先写唯一临时文件，再 `rename`。
+/// 把 `bytes` 原子地写进 `path`：先写唯一临时文件（含 fsync），再 `rename`，
+/// 最后对父目录 fsync。
 ///
 /// 两条失败路径都 `remove_file` 清理：`write` 失败可能已经留下半截文件，
 /// `rename` 失败（例如 Windows 上目标已存在）更不能把临时文件丢在目录里。
+/// 目录 fsync 失败时 rename 已经发生、新内容其实在盘上，但「这次写有没有
+/// 真正落盘」无法保证，所以照样返回 `false`（失败不崩，但也不谎报成功）。
 /// 返回 `bool` 与这一层既有的「尽力而为、失败不崩」口径一致。
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool {
     let tmp = unique_tmp(path);
@@ -123,10 +151,35 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool {
         let _ = std::fs::remove_file(&tmp);
         return false;
     }
+    if !sync_parent_dir(path) {
+        return false;
+    }
     true
 }
 
-/// 写临时文件，并在 Unix 上把权限收紧到 `0600`。
+/// 已写好的文件刷到稳定存储。只 `write_all` 不 `sync_all` 时，断电会丢掉最后
+/// 一次改动；原子写少了这一步，rename 的只是一份还在页缓存里的字节。
+fn sync_file(file: &std::fs::File) -> std::io::Result<()> {
+    file.sync_all()
+}
+
+/// `rename` 只在目录里改了一个目录项；不把目录本身刷盘，断电后可能留下空文件
+/// 或旧文件。Unix 的目录可以只读打开并 `sync_all`；Windows 没有可移植的目录
+/// fsync（profile 在 `%APPDATA%`，靠系统自身的元数据语义），故按成功处理。
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) -> bool {
+    path.parent()
+        .and_then(|parent| std::fs::File::open(parent).ok())
+        .and_then(|dir| sync_file(&dir).ok())
+        .is_some()
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_path: &Path) -> bool {
+    true
+}
+
+/// 写临时文件，并在 Unix 上把权限收紧到 `0600`，最后 fsync。
 ///
 /// `rename` 继承临时文件的权限，所以收紧临时文件即收紧最终文件。两条失败路径
 /// 仍由 [`write_atomic`] 统一清理临时文件。
@@ -153,14 +206,17 @@ fn write_tmp_private(tmp: &Path, bytes: &[u8]) -> bool {
                 .open(tmp)?;
             file.write_all(bytes)?;
             // mode 只管新建；已存在的同名文件或更严的 umask 都要靠这一步兜底。
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            sync_file(&file)
         })();
         written.is_ok()
     }
     #[cfg(not(unix))]
     {
         // Windows 无 Unix mode，隔离靠 profile 目录的用户 ACL（见模块头）。
-        std::fs::write(tmp, bytes).is_ok()
+        std::fs::write(tmp, bytes)
+            .and_then(|_| std::fs::File::open(tmp).and_then(|f| sync_file(&f)))
+            .is_ok()
     }
 }
 
@@ -251,10 +307,111 @@ pub(crate) fn tmp_leftovers(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+// --- 坏文件：按字节保全 + 诊断上屏 ---
+//
+// 与 `prefs` 同一套口径：读不出来不等于可以覆盖。原文件是用户唯一那份内容，
+// 先原样另存再谈重写；保全失败就拒写。这一层不认识 egui，只留一条进程级记录，
+// 由 `main.rs` 每帧取走抬到前景错误条（同时 stderr 留痕，便于事后排查）。
+
+static DIAGNOSTICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// 记一条诊断：同一句话不重复入槽（每帧取一次，不能让同一条坏文件反复弹）。
+fn record_diagnostic(message: String) {
+    eprintln!("{message}");
+    if let Ok(mut notes) = DIAGNOSTICS.lock() {
+        if !notes.contains(&message) {
+            notes.push(message);
+        }
+    }
+}
+
+/// 取走所有尚未上屏的持久化诊断（取走即清空）。`main.rs` 每帧首调用一次。
+pub fn take_diagnostics() -> Vec<String> {
+    DIAGNOSTICS
+        .lock()
+        .map(|mut notes| std::mem::take(&mut *notes))
+        .unwrap_or_default()
+}
+
+/// 把读不出来的用户文件按字节另存为 `<名字>.bad-<Unix 秒>`。
+///
+// 三条实现要点与 `prefs::preserve_broken` 一致：按字节 `copy`（坏文件可能连
+// UTF-8 都不是）；**不 rename**（原文件留在原地，后续原子写失败就退化成
+// 「什么都没发生」）；同一份内容只留一份（按内容比对已有备份，避免设置页每
+// 点一下就多一份）。
+fn preserve_broken_at(path: &Path) -> Option<PathBuf> {
+    const ATTEMPTS: u32 = 8;
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let parent = path.parent()?;
+    let prefix = format!("{name}.bad-");
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        let mut existing: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+            })
+            .collect();
+        existing.sort();
+        if let Some(found) = existing.into_iter().find(|backup| same_bytes(path, backup)) {
+            return Some(found);
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    for attempt in 0..ATTEMPTS {
+        let candidate = parent.join(if attempt == 0 {
+            format!("{prefix}{stamp}")
+        } else {
+            format!("{prefix}{stamp}-{attempt}")
+        });
+        if !candidate.exists() && std::fs::copy(path, &candidate).is_ok() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// 一次会话库保存失败的原因。`bool` 只够说「没写成」，UI 要按原因给不同提示。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionSaveError {
+    /// 拿不到 profile 目录。
+    NoProfileDir,
+    /// 旧库读不出来又备份不下：按规矩拒写，不覆盖用户那份内容。
+    PreserveFailed,
+    /// load 之后盘上的库被别的进程改过，这次改动需要重做。
+    Conflict { found: u64, expected: u64 },
+    /// 库被另一个进程占用，本次没写。
+    Busy,
+    /// 打开 / 写入失败。
+    Io,
+}
+
+impl SessionSaveError {
+    /// 给用户看的一句话。不猜对方改了哪一条——我们只知道版本号变了。
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NoProfileDir => "拿不到配置目录，会话没有保存",
+            Self::PreserveFailed => "旧会话库读不出来且备份失败，为避免丢数据本次没有写入",
+            Self::Conflict { .. } => "会话库已被其它进程改过，请重做这次会话修改",
+            Self::Busy => "会话库正被另一个进程使用，本次没有保存",
+            Self::Io => "会话库写盘失败，会话没有保存",
+        }
+    }
+}
+
 /// 读会话列表与分组。
 ///
-/// `None` = 还没有库（第一次运行）或库读不出来——两种情况调用方的动作一样：
-/// 用出厂默认值开一个窗口，等用户真的保存时才建库。
+/// `None` = 还没有库（第一次运行）或库读不出来。后者会在读盘时另存坏文件、
+/// 记一条诊断（见 [`take_diagnostics`]），但**不拦启动**：窗口用出厂默认会话
+/// 开起来，用户看得见报错，也找得到那份被保全的原文件。
 pub fn load() -> Option<(Vec<String>, Vec<SessionConfig>)> {
     load_from(&sessions_path()?)
 }
@@ -262,10 +419,32 @@ pub fn load() -> Option<(Vec<String>, Vec<SessionConfig>)> {
 /// 保存会话列表与分组。
 ///
 /// 失败**不**让窗口崩：会话列表是可用性资产，不是数据资产（真丢了重新加两条）。
-/// 但也不装作成功——错误打到 stderr，便于用户报障时看见。
+/// 但也不装作成功——错误进 [`take_diagnostics`]（上屏）并打到 stderr。
 pub fn save(groups: &[String], sessions: &[SessionConfig]) {
     let Some(path) = sessions_path() else { return };
     save_to(&path, groups, sessions);
+}
+
+/// 与会话库路径绑在一起的 load 基线：按路径存，不能只留一个槽——别的路径
+/// （单测里的临时库、将来可能的第二 profile）一次 load 就把前一份基线挤掉的话，
+/// 那次本该报的冲突会被当成「没有基线」放过去。
+///
+/// `save` 没有别的入口可传参（侧栏 / 脚本宿主 / 覆盖层都是 `save(&groups, …)`），
+/// 所以基线跟着路径走；真正的比对由 `term_store::Store::save_checked` 在事务里做。
+static LOADED_REVISIONS: LazyLock<Mutex<HashMap<PathBuf, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn loaded_revision(path: &Path) -> Option<u64> {
+    LOADED_REVISIONS
+        .lock()
+        .ok()
+        .and_then(|map| map.get(path).copied())
+}
+
+fn record_revision(path: &Path, rev: u64) {
+    if let Ok(mut map) = LOADED_REVISIONS.lock() {
+        map.insert(path.to_path_buf(), rev);
+    }
 }
 
 /// 这条会话的密码存在保险库的哪一条里（`None` = 没存，连接时现问）。
@@ -322,7 +501,7 @@ fn save_vault_to(path: &Path, bytes: &[u8]) -> bool {
     write_atomic(path, bytes)
 }
 
-// --- 路径无关的实现（测试直接调这两个，不用改全局环境变量）---
+// --- 路径无关的实现（测试直接调这几个，不用改全局环境变量）---
 
 fn load_from(path: &Path) -> Option<(Vec<String>, Vec<SessionConfig>)> {
     // 先看文件在不在：`Store::open` 会顺手建库，那会让「第一次运行」
@@ -330,22 +509,98 @@ fn load_from(path: &Path) -> Option<(Vec<String>, Vec<SessionConfig>)> {
     if !path.is_file() {
         return None;
     }
-    let store = term_store::Store::open(path).ok()?;
-    let snapshot = store.load().ok()?;
-    Some(normalize(snapshot.groups, snapshot.sessions))
+    match term_store::Store::open(path) {
+        Ok(store) => match store.load() {
+            Ok(snapshot) => {
+                // 基线只记版本号，不记内容摘要：SQLite 的 WAL 让主库字节指纹
+                // 不能可靠反映「有没有新提交」，meta.revision 才是权威。
+                if let Ok(rev) = store.revision() {
+                    record_revision(path, rev);
+                }
+                Some(normalize(snapshot.groups, snapshot.sessions))
+            }
+            Err(e) => {
+                report_store_failure(path, &e, "会话库读不出来");
+                None
+            }
+        },
+        Err(e) => {
+            report_store_failure(path, &e, "会话库打不开");
+            None
+        }
+    }
+}
+
+/// 库读不出来时的处置：被占用只报占用（那份字节没坏，别急着另存再覆盖）；
+/// 其余按损坏处理——先另存一份原文件，再上屏告诉用户备份在哪。
+fn report_store_failure(path: &Path, err: &term_store::StoreError, what: &str) {
+    if term_store::is_busy(err) {
+        record_diagnostic(format!("{what}（正被另一个进程占用）：{err}"));
+        return;
+    }
+    match preserve_broken_at(path) {
+        Some(backup) => record_diagnostic(format!(
+            "{what}，原文件已另存为 {}（本次会话未写入）",
+            backup.display()
+        )),
+        None => record_diagnostic(format!("{what}，且备份失败：{err}")),
+    }
 }
 
 fn save_to(path: &Path, groups: &[String], sessions: &[SessionConfig]) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if let Err(e) = save_to_checked(path, groups, sessions, loaded_revision(path)) {
+        record_diagnostic(format!("保存会话库失败：{}", e.message()));
     }
-    match term_store::Store::open(path) {
-        Ok(mut store) => {
-            if let Err(e) = store.save(groups, sessions) {
-                eprintln!("保存会话库失败：{e}");
+}
+
+/// `save_to` 的显式错误版：给单测钉住「冲突时一个字节都不写」。
+fn save_to_checked(
+    path: &Path,
+    groups: &[String],
+    sessions: &[SessionConfig],
+    expected: Option<u64>,
+) -> Result<u64, SessionSaveError> {
+    // 覆盖之前先看旧库读不读得出来：读不出来又备份不下就拒写（与 prefs 同规矩）。
+    // 这一步只读，不建库——文件不存在时 `Store::open` 会建库，那要放到真正写的时候。
+    if path.is_file() {
+        let unreadable = match term_store::Store::open(path) {
+            Err(e) => {
+                if term_store::is_busy(&e) {
+                    return Err(SessionSaveError::Busy);
+                }
+                true
             }
+            Ok(store) => match store.load() {
+                Ok(_) => false,
+                Err(e) if term_store::is_busy(&e) => return Err(SessionSaveError::Busy),
+                Err(_) => true,
+            },
+        };
+        if unreadable && preserve_broken_at(path).is_none() {
+            return Err(SessionSaveError::PreserveFailed);
         }
-        Err(e) => eprintln!("打开会话库失败：{e}"),
+    }
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return Err(SessionSaveError::Io);
+        }
+    }
+    let mut store = term_store::Store::open(path).map_err(|_| SessionSaveError::Io)?;
+    match store.save_checked(groups, sessions, expected) {
+        Ok(rev) => {
+            record_revision(path, rev);
+            Ok(rev)
+        }
+        Err(term_store::SaveCheckedError::Conflict { found, expected }) => {
+            Err(SessionSaveError::Conflict { found, expected })
+        }
+        Err(term_store::SaveCheckedError::Store(e)) if term_store::is_busy(&e) => {
+            Err(SessionSaveError::Busy)
+        }
+        Err(term_store::SaveCheckedError::Store(e)) => {
+            eprintln!("会话库写盘失败：{e}");
+            Err(SessionSaveError::Io)
+        }
     }
 }
 
@@ -400,21 +655,67 @@ fn save_command_history_to(
             return false;
         }
     }
+    // 即使这次运行没走过 load（例如只被退出路径调用），也不许把坏文件直接盖掉。
+    // 正常启动时 load 已经保全过一份，这里按内容比对复用那一份。
+    if path.is_file() {
+        match std::fs::read(path) {
+            Ok(raw) if parse_history(&raw).is_none() => {
+                if preserve_broken_at(path).is_none() {
+                    record_diagnostic(format!(
+                        "命令行历史文件读不出来且备份失败，本次没有写入：{}",
+                        path.display()
+                    ));
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
     write_atomic(path, history.to_json().as_bytes())
 }
 
-/// 读命令行历史。文件不存在 / 坏 / 解析失败都返回 `None`（调用方用出厂空历史），
-/// 与 `load` 的「读不出来也不该拦住启动」同一条规矩。
+/// 读命令行历史。文件不存在 = 还没写过（无损）；文件在但读不出 / 解析失败 =
+/// 用户那份内容还在盘上，先按字节另存、上屏报错，再返回 `None` 让启动继续。
 pub fn load_command_history() -> Option<term_core::command_history::CommandHistory> {
     command_history_path().and_then(|p| load_command_history_from(&p))
+}
+
+fn parse_history(raw: &[u8]) -> Option<term_core::command_history::CommandHistory> {
+    std::str::from_utf8(raw)
+        .ok()
+        .and_then(term_core::command_history::CommandHistory::from_json)
 }
 
 fn load_command_history_from(path: &Path) -> Option<term_core::command_history::CommandHistory> {
     if !path.is_file() {
         return None;
     }
-    let raw = std::fs::read_to_string(path).ok()?;
-    term_core::command_history::CommandHistory::from_json(&raw)
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(e) => {
+            record_diagnostic(format!(
+                "命令行历史文件读不出来（{e}），原文件保留在 {}",
+                path.display()
+            ));
+            return None;
+        }
+    };
+    match parse_history(&raw) {
+        Some(history) => Some(history),
+        None => {
+            match preserve_broken_at(path) {
+                Some(backup) => record_diagnostic(format!(
+                    "命令行历史文件损坏，原文件已另存为 {}",
+                    backup.display()
+                )),
+                None => record_diagnostic(format!(
+                    "命令行历史文件损坏，且备份失败：{}",
+                    path.display()
+                )),
+            }
+            None
+        }
+    }
 }
 
 /// 历史迁进保险库后删掉明文文件（迁移是一次性的；文件不存在也算成功）。
@@ -429,276 +730,7 @@ fn delete_history_file_at(path: &Path) -> bool {
     std::fs::remove_file(path).is_ok()
 }
 
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use term_core::session::{AuthMethod, Protocol};
-
-    /// 每个测试一个独立目录：不碰真实配置，也不会互相看到对方的库。
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-    fn tmp_file() -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "windterm-persist-{}-{}-{}",
-            std::process::id(),
-            nanos,
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::create_dir_all(&dir);
-        dir.join(SESSIONS_FILE)
-    }
-
-    fn sample() -> (Vec<String>, Vec<SessionConfig>) {
-        let groups = vec!["Servers".to_string(), "Home".to_string()];
-        let mut s = SessionConfig::new(Protocol::Ssh);
-        s.name = "prod".to_string();
-        s.host = "10.0.0.1".to_string();
-        s.port = 2222;
-        s.username = "admin".to_string();
-        s.auth = AuthMethod::PublicKey;
-        s.group = "Servers".to_string();
-        s.forwards = vec!["L 8080:db.internal:5432".to_string()];
-        (groups, vec![s])
-    }
-
-    #[test]
-    fn round_trip_save_and_load() {
-        let path = tmp_file();
-        let (groups, sessions) = sample();
-        assert!(load_from(&path).is_none(), "还没保存过就该是 None");
-        save_to(&path, &groups, &sessions);
-        assert!(path.is_file(), "sessions.db 没被建出来");
-        let (g2, s2) = load_from(&path).expect("load 失败");
-        assert_eq!(g2, groups);
-        assert_eq!(s2.len(), 1);
-        assert_eq!(s2[0].name, "prod");
-        assert_eq!(s2[0].host, "10.0.0.1");
-        assert_eq!(s2[0].port, 2222);
-        assert_eq!(s2[0].auth, AuthMethod::PublicKey);
-        // 转发规则跟着会话一起活下来。
-        assert_eq!(s2[0].forwards, vec!["L 8080:db.internal:5432".to_string()]);
-    }
-
-    #[test]
-    fn a_missing_store_is_none_not_an_empty_list() {
-        let path = tmp_file();
-        assert!(load_from(&path).is_none());
-        assert!(!path.exists(), "读一次不该把库建出来");
-    }
-
-    #[test]
-    fn a_corrupt_store_falls_back_instead_of_panicking() {
-        let path = tmp_file();
-        std::fs::write(&path, "this is not a sqlite file").unwrap();
-        assert!(load_from(&path).is_none());
-    }
-
-    #[test]
-    fn an_empty_store_gets_one_local_shell_so_a_fresh_window_opens_running() {
-        let (groups, sessions) = normalize(Vec::new(), Vec::new());
-        assert!(groups.is_empty());
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].protocol, Protocol::Shell);
-    }
-
-    #[test]
-    fn a_group_only_referenced_by_a_session_is_filled_in() {
-        let mut s = SessionConfig::new(Protocol::Ssh);
-        s.group = "Gone".to_string();
-        let (groups, _) = normalize(vec!["Default".to_string()], vec![s]);
-        assert_eq!(groups, vec!["Default".to_string(), "Gone".to_string()]);
-    }
-
-    #[test]
-    fn the_credential_reference_is_kept_across_a_list_save() {
-        let path = tmp_file();
-        let (groups, sessions) = sample();
-        save_to(&path, &groups, &sessions);
-        {
-            let mut store = term_store::Store::open(&path).unwrap();
-            assert!(store.set_vault_entry("prod", Some("prod")).unwrap());
-        }
-        // 再存一次列表（用户改了个分组名）：引用必须还在。
-        save_to(&path, &groups, &sessions);
-        let store = term_store::Store::open(&path).unwrap();
-        assert_eq!(store.vault_entry("prod").unwrap().as_deref(), Some("prod"));
-    }
-
-    #[test]
-    fn the_vault_file_is_written_atomically_and_read_back() {
-        // 走**生产**写路径（`save_vault` 只认全局 `vault_path()`，重定向不了，
-        // 所以调它的路径无关形态）。断言不再绑死某个固定的 `.tmp` 名，而是扫
-        // 目录里有没有残留的临时文件——原来那条测试手工模拟了一遍
-        // `write` + `rename`，测的是测试自己，不是产品代码。
-        let dir = tmp_file();
-        let vault = dir.parent().unwrap().join(VAULT_FILE);
-        assert!(save_vault_to(&vault, b"sealed"));
-        assert!(vault.is_file());
-        assert!(tmp_leftovers(vault.parent().unwrap()).is_empty(), "临时文件不该留下");
-        assert_eq!(std::fs::read(&vault).unwrap(), b"sealed");
-
-        // 写第二次也不许留下临时文件，且内容是最后一次（rename 没被抢走）。
-        assert!(save_vault_to(&vault, b"sealed-again"));
-        assert!(tmp_leftovers(vault.parent().unwrap()).is_empty());
-        assert_eq!(std::fs::read(&vault).unwrap(), b"sealed-again");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_vault_file_and_its_directory_are_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let path = tmp_file();
-        let parent = path.parent().unwrap();
-        // 故意先把目录放开，确认保存路径会把它收紧（不只是新建时才 0700）。
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let vault = parent.join(VAULT_FILE);
-        assert!(save_vault_to(&vault, b"sealed"));
-        let mode = std::fs::metadata(&vault).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "vault 文件只能属主读写");
-        let dir_mode = std::fs::metadata(parent).unwrap().permissions().mode();
-        assert_eq!(dir_mode & 0o777, 0o700, "profile 目录只能属主进入");
-        assert!(tmp_leftovers(parent).is_empty(), "临时文件不该留下");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_preexisting_loose_tmp_file_is_tightened_to_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let path = tmp_file();
-        let tmp = unique_tmp(&path);
-        std::fs::write(&tmp, b"old").unwrap();
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(write_tmp_private(&tmp, b"new"), "显式 chmod 不能失败");
-        let mode = std::fs::metadata(&tmp).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "预置的宽松临时文件也必须收紧到 0600");
-        assert_eq!(std::fs::read(&tmp).unwrap(), b"new");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_symlink_tmp_file_is_refused_instead_of_followed() {
-        let path = tmp_file();
-        let tmp = unique_tmp(&path);
-        let victim = path.with_file_name("victim.txt");
-        std::fs::write(&victim, b"keep").unwrap();
-        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
-        assert!(!write_tmp_private(&tmp, b"overwrite"));
-        assert_eq!(
-            std::fs::read(&victim).unwrap(),
-            b"keep",
-            "不得穿透符号链接写别处"
-        );
-    }
-
-    /// 命名规则本身的钉子：同一进程里连着两次取临时名，必须**不同**且**同目录**。
-    /// 下面那条并发用例是概率性的（固定名偶尔也能碰巧跑绿），这条是确定性的——
-    /// 把 `unique_tmp` 退回固定名，或删掉 `TMP_SEQ`，它立刻红。
-    #[test]
-    fn unique_tmp_differs_for_two_writers_in_one_process() {
-        let path = tmp_file();
-        let a = unique_tmp(&path);
-        let b = unique_tmp(&path);
-        assert_ne!(a, b, "两个写者不能抢同一个临时文件");
-        assert_eq!(a.parent(), path.parent(), "必须与目标同目录，rename 才原子");
-        assert!(a.file_name().unwrap().to_string_lossy().contains(".tmp-"));
-        assert!(b.file_name().unwrap().to_string_lossy().contains(".tmp-"));
-    }
-
-    /// 共享 profile 目录下的**并发写**：两个线程对同一路径写不同内容，
-    /// 最终文件必须是其中一份完整可解析的内容，目录里不许有 tmp 残留。
-    ///
-    /// 这是「固定 .tmp 名 → 唯一名」这条口径唯一真正被测试覆盖的地方：
-    /// 固定名时 A 的 rename 会改名掉 B 刚写的临时文件，于是最终文件可能是
-    /// 半截的、或干脆是另一份内容；唯一名让两次 rename 互不相干。
-    #[test]
-    fn deleting_the_plaintext_history_is_idempotent() {
-        let dir = tmp_file();
-        let path = dir.parent().unwrap().join(COMMAND_HISTORY_FILE);
-        // 文件不存在也算成功（迁移可能重复触发）。
-        assert!(delete_history_file_at(&path));
-        std::fs::write(&path, b"[]").unwrap();
-        assert!(path.is_file());
-        assert!(delete_history_file_at(&path));
-        assert!(!path.is_file());
-    }
-
-    #[test]
-    fn two_writers_to_one_history_file_leave_one_complete_file() {
-        let dir = tmp_file();
-        let path = dir.parent().unwrap().join(COMMAND_HISTORY_FILE);
-        let mut alpha = term_core::command_history::CommandHistory::new(100, 0);
-        alpha.push("alpha", 1);
-        let mut beta = term_core::command_history::CommandHistory::new(100, 0);
-        beta.push("beta", 2);
-        let json_alpha = alpha.to_json();
-        let json_beta = beta.to_json();
-        let (path_a, path_b) = (path.clone(), path.clone());
-        let a = std::thread::spawn(move || write_atomic(&path_a, json_alpha.as_bytes()));
-        let b = std::thread::spawn(move || write_atomic(&path_b, json_beta.as_bytes()));
-        a.join().unwrap();
-        b.join().unwrap();
-
-        let back = load_command_history_from(&path).expect("并发写之后文件必须完整可解析");
-        let recent = back.recent(10);
-        assert!(
-            recent == vec!["alpha"] || recent == vec!["beta"],
-            "最终文件必须是两份之一，不能是拼坏的混合体：{recent:?}"
-        );
-        assert!(
-            tmp_leftovers(path.parent().unwrap()).is_empty(),
-            "并发写不许留下临时文件"
-        );
-    }
-
-    #[test]
-    fn command_history_round_trips_through_a_file() {
-        let path = tmp_file().with_file_name(COMMAND_HISTORY_FILE);
-        let mut h = term_core::command_history::CommandHistory::new(100, 0);
-        h.push("ls", 1);
-        h.push("pwd", 2);
-        assert!(save_command_history_to(&path, &h));
-        let back = load_command_history_from(&path).expect("应可读回");
-        assert_eq!(back.recent(10), vec!["pwd", "ls"]);
-    }
-
-    #[test]
-    fn a_broken_command_history_file_is_none() {
-        let path = tmp_file().with_file_name(COMMAND_HISTORY_FILE);
-        std::fs::write(&path, "not json").unwrap();
-        assert!(load_command_history_from(&path).is_none());
-    }
-
-    #[test]
-    fn a_best_effort_conflict_check_refuses_an_overwritten_baseline() {
-        let path = tmp_file().with_file_name("prefs.json");
-        let first = write_atomic_if_unchanged(&path, None, b"{\"language\":\"en\"}").unwrap();
-        assert_eq!(Some(first), file_fingerprint(&path), "指纹必须对应刚写下的字节");
-
-        // 基线吻合：正常推进。
-        let second =
-            write_atomic_if_unchanged(&path, Some(first), b"{\"language\":\"zh-CN\"}").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"{\"language\":\"zh-CN\"}");
-        assert_ne!(second, first);
-
-        // 基线过期（别人已经写进新内容）：拒写，且原文件内容一字不动。
-        assert_eq!(
-            write_atomic_if_unchanged(&path, Some(first), b"{\"font_size\":20.0}"),
-            Err(AtomicWriteError::Conflict)
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), b"{\"language\":\"zh-CN\"}");
-        assert!(tmp_leftovers(path.parent().unwrap()).is_empty(), "拒写不许留下临时文件");
-
-        // 文件被删掉也算基线过期（`Some` 期望的是那份内容，不是「不存在」）。
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(
-            write_atomic_if_unchanged(&path, Some(second), b"{}"),
-            Err(AtomicWriteError::Conflict)
-        );
-        assert!(!path.exists());
-    }
-}
+#[path = "persist/tests.rs"]
+mod tests;

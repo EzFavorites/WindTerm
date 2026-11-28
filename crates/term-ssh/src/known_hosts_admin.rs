@@ -260,7 +260,8 @@ fn read_optional(path: &Path) -> Result<Option<String>, SshError> {
     }
 }
 
-/// 同目录写临时文件再 `rename`：崩溃时旧文件完好，不会留下半截账本。
+/// 同目录写临时文件、fsync、再 `rename`、最后 fsync 目录：崩溃时旧文件完好，
+/// 不会留下半截账本，也不会因为目录项没落盘而在断电后变回空文件。
 fn write_atomic(path: &Path, text: &str) -> Result<(), SshError> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| {
@@ -283,13 +284,39 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), SshError> {
             temp.display()
         )))
     })?;
+    if let Err(e) = std::fs::File::open(&temp).and_then(|f| f.sync_all()) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(SshError::HostKey(crate::error::HostKeyProblem::Unreadable(
+            format!("临时文件刷盘失败 {}：{e}", temp.display()),
+        )));
+    }
     if let Err(e) = std::fs::rename(&temp, path) {
         let _ = std::fs::remove_file(&temp);
         return Err(SshError::HostKey(crate::error::HostKeyProblem::Unreadable(
             format!("替换 {} 失败：{e}", path.display()),
         )));
     }
+    if !sync_parent_dir(path) {
+        return Err(SshError::HostKey(crate::error::HostKeyProblem::Unreadable(
+            format!("{} 的目录刷盘失败，本次换钥可能未落盘", path.display()),
+        )));
+    }
     Ok(())
+}
+
+/// Unix 上目录也能只读打开并 `sync_all`；Windows 靠 `%USERPROFILE%/.ssh` 的
+/// 用户 ACL 与系统元数据语义，没有可移植的目录 fsync。
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) -> bool {
+    path.parent()
+        .and_then(|parent| std::fs::File::open(parent).ok())
+        .and_then(|dir| dir.sync_all().ok())
+        .is_some()
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_path: &Path) -> bool {
+    true
 }
 
 #[cfg(test)]

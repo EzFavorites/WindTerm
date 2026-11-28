@@ -44,10 +44,12 @@ impl TerminalWindow {
                 q.push(on);
             }
         })));
-        // 会话从 SQLite 会话库读（`persist::load`）。库不存在 / 读不出来
-        // 才是首次启动：探测本机可用 shell，按原版 `Shell sessions` 分组造
-        // 一条一条本地 Shell 会话。已有会话库时 `startup_defaults` 会原样
-        // 交回，探测闭包连调用都不会发生（用户数据绝不被动）。
+        // 会话从 SQLite 会话库读（`persist::load`）。**文件不存在**才是首次启动：
+        // 探测本机可用 shell，按原版 `Shell sessions` 分组造一条一条本地 Shell
+        // 会话。文件在但读不出来时同样用默认会话把窗口开起来（不拦启动），但
+        // `persist` 已经把坏库另存成 `.bad-<秒>` 并留下诊断，由 `main.rs` 首帧
+        // 抬到前景错误条——不再是「静默降默认，下次保存把用户那份盖掉」。
+        // 已有会话库时 `startup_defaults` 会原样交回，探测闭包连调用都不会发生。
         // 登录名同样由宿主注入：`term-core` 不读 `$USER`，读环境落在 `term-io`。
         let (groups, sessions) = startup_defaults(
             term_runtime::persist::load(),
