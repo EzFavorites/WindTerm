@@ -8,16 +8,17 @@
 use super::*;
 use std::io::{BufReader, Cursor, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use term_bridge::error::ErrorKind;
 
 use super::control::{
     constant_time_eq, hmac_hex, ip_is_loopback, key_path, parse_port, proof_message, random_hex,
-    read_capped_line, read_frame, read_key, serve_lines, write_frame, write_key_file, LineRead,
-    RequestLine, CHALLENGE_FIELD, DEFAULT_CONTROL_PORT, FIRST_REQUEST_TIMEOUT, KEY_FIELD,
-    KEY_FILE_PREFIX, LINE_LIMIT, PROOF_FIELD,
+    read_capped_line, read_frame, read_key, serve_bound_with_gate, serve_lines, write_frame,
+    write_key_file, ConnectionGate, LineRead, RequestLine, AUTH_TIMEOUT, CHALLENGE_FIELD,
+    DEFAULT_CONTROL_PORT, FIRST_REQUEST_TIMEOUT, KEY_FIELD, KEY_FILE_PREFIX, LINE_LIMIT,
+    MAX_CONCURRENT_CONNECTIONS, PROOF_FIELD,
 };
 
 struct NeverLocked;
@@ -132,6 +133,117 @@ fn a_normal_line_still_reads_to_the_newline() {
     assert_eq!(line, b"{\"id\":1}\n");
     line.clear();
     assert_eq!(read_capped_line(&mut reader, &mut line).expect("读"), LineRead::Eof);
+}
+
+// ---- 并发上限与短认证超时（P1-1 DoS） ----
+
+#[test]
+fn the_auth_timeout_is_short_and_below_the_first_request_timeout() {
+    assert_eq!(FIRST_REQUEST_TIMEOUT, Duration::from_secs(30));
+    assert!(
+        AUTH_TIMEOUT >= Duration::from_secs(1) && AUTH_TIMEOUT <= Duration::from_secs(2),
+        "认证超时必须在 1–2s 之间：{AUTH_TIMEOUT:?}"
+    );
+    assert!(AUTH_TIMEOUT < FIRST_REQUEST_TIMEOUT, "认证超时必须远短于首请求上限");
+    assert!(
+        (32..=64).contains(&MAX_CONCURRENT_CONNECTIONS),
+        "并发上限应落在建议区间：{MAX_CONCURRENT_CONNECTIONS}"
+    );
+}
+
+#[test]
+fn the_connection_gate_refuses_beyond_the_cap_and_recycles_permits() {
+    let gate = Arc::new(ConnectionGate::new(2));
+    let first = gate.try_acquire().expect("第一格");
+    let second = gate.try_acquire().expect("第二格");
+    assert!(gate.try_acquire().is_none(), "满额后必须立刻拒绝，不能排队");
+    assert_eq!(gate.active(), 2);
+    drop(first);
+    assert_eq!(gate.active(), 1, "permit drop 必须归还名额");
+    let third = gate.try_acquire().expect("归还后应能再拿");
+    assert_eq!(gate.active(), 2);
+    drop(second);
+    drop(third);
+    assert_eq!(gate.active(), 0);
+}
+
+fn wait_until<F: Fn() -> bool>(condition: F, deadline: Duration) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    condition()
+}
+
+/// 带自定义并发上限的真 loopback 服务：返回（端口、key、共享闸门）。
+fn spawn_limited_server(max: usize) -> (u16, String, Arc<ConnectionGate>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("绑定临时端口");
+    let port = listener.local_addr().expect("地址").port();
+    let key = random_hex().expect("随机 key");
+    let key_path = scratch_dir().join(format!("{KEY_FILE_PREFIX}{port}"));
+    write_key_file(&key_path, &key).expect("写 key");
+    let bound = Bound::from_parts(listener, key.clone(), key_path);
+    let gate = Arc::new(ConnectionGate::new(max));
+    let server_gate = Arc::clone(&gate);
+    std::thread::spawn(move || {
+        let _ = serve_bound_with_gate(
+            bound,
+            Arc::new(NeverLocked),
+            Arc::new(SessionPool::new()),
+            term_script::ScriptSessions::new(),
+            server_gate,
+        );
+    });
+    (port, key, gate)
+}
+
+#[test]
+fn an_idle_unauthenticated_connection_closes_after_the_short_auth_timeout() {
+    let (port, _key) = spawn_server(Arc::new(NeverLocked));
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("连接");
+    // 客户端超时远小于首请求 30s：服务端若仍用 30s 就会超时报错而非读到 EOF。
+    stream.set_read_timeout(Some(Duration::from_secs(10))).expect("超时");
+    let start = Instant::now();
+    let mut buf = [0u8; 8];
+    assert_eq!(stream.read(&mut buf).expect("未认证连接应在短超时后静默关闭"), 0);
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "认证阶段必须走短超时：{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn connections_over_the_cap_are_closed_without_occupying_a_worker() {
+    let limit = 3; // 小上限，避免开几十条连接拖慢测试
+    let (port, _key, gate) = spawn_limited_server(limit);
+    // 占满名额：这些连接不认证、不发数据 → 停在 admit 的短超时窗口内持 permit。
+    let held: Vec<TcpStream> = (0..limit)
+        .map(|_| TcpStream::connect(("127.0.0.1", port)).expect("连接"))
+        .collect();
+    assert!(
+        wait_until(|| gate.active() == limit, Duration::from_secs(2)),
+        "名额应被占满：{}",
+        gate.active()
+    );
+
+    // 超限连接必须被 accept 循环直接 drop：立刻 EOF，且不增加在册 worker。
+    let mut extra = TcpStream::connect(("127.0.0.1", port)).expect("连接");
+    extra.set_read_timeout(Some(Duration::from_secs(2))).expect("超时");
+    let mut buf = [0u8; 1];
+    assert_eq!(extra.read(&mut buf).expect("超限连接应立刻关闭"), 0, "超限连接不能回一个字节");
+    assert_eq!(gate.active(), limit, "被拒连接不能占用 worker 名额");
+
+    // 占满的连接在短认证超时后归还全部名额。
+    assert!(
+        wait_until(|| gate.active() == 0, Duration::from_secs(6)),
+        "短超时应释放名额，当前 {}",
+        gate.active()
+    );
+    drop(held);
 }
 
 // ---- 锁屏门（能力面） ----

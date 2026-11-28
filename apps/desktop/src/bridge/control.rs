@@ -27,6 +27,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,8 +52,15 @@ pub const LOOPBACK_IP: &str = "127.0.0.1";
 
 /// 单行上限 1 MiB；超限回一条解析错误并**关连接**（与 stdio 的「丢行继续」不同）。
 pub const LINE_LIMIT: usize = 1024 * 1024;
-/// 首请求（含三帧准入）的墙钟上限。读到第一条 RPC 请求行后即解除。
+/// 准入三帧（未认证连接）的墙钟上限。认证通过前不能让任意本地进程用
+/// 一条挂着的连接长期占住一个 worker 和 1 MiB 行缓冲，所以远短于首请求上限。
+pub const AUTH_TIMEOUT: Duration = Duration::from_secs(2);
+/// 认证通过后的首请求墙钟上限。读到第一条 RPC 请求行后即解除。
 pub const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// accept 阶段允许的并发连接上限。本机任意进程可瞬间建立成千上万条 TCP
+/// 连接；超限连接直接关闭，**不 spawn 任何线程**（既不留读线程也不留工作线程）。
+/// 48 足以覆盖正常使用，同时把最坏线程数钉在 ~2×48（每条连接读线程 + 工作线程）。
+pub const MAX_CONCURRENT_CONNECTIONS: usize = 48;
 
 /// 传输外壳的三个字段名。刻意带点号且没有 `jsonrpc` / `id`，不会混进能力面。
 pub const CHALLENGE_FIELD: &str = "auth.challenge";
@@ -310,6 +318,70 @@ fn peer_is_loopback(stream: &TcpStream) -> bool {
     ip_is_loopback(peer.ip()) && ip_is_loopback(local.ip())
 }
 
+// ---- 并发闸门（accept 面的 DoS 上限） ----
+
+/// accept 面的并发连接闸门：一个原子计数 + 上限。
+///
+/// 这里刻意不用有界线程池：`serve_connection` 在认证后还会再 spawn 一个工作
+/// 线程做读行/派发分离（ADR §4「断连即取消」），把它塞进池里需要重排整条
+/// 取消链，成本远高于收益。计数 + 短认证超时 + 超限立即关连接已经把攻击面
+/// （未认证连接占线程/内存）钉死：permit 覆盖连接从 accept 到结束的整个
+/// 生命周期，包括认证阶段和认证后的工作线程，提前失败也会在 Drop 时归还。
+#[derive(Debug)]
+pub(crate) struct ConnectionGate {
+    active: AtomicUsize,
+    max: usize,
+}
+
+impl ConnectionGate {
+    pub(crate) fn new(max: usize) -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+            max,
+        }
+    }
+
+    /// 拿到一格名额；已满则立刻返回 `None`，调用方应直接关连接、不 spawn。
+    pub(crate) fn try_acquire(self: &Arc<Self>) -> Option<ConnectionPermit> {
+        let mut current = self.active.load(Ordering::Relaxed);
+        loop {
+            if current >= self.max {
+                return None;
+            }
+            match self.active.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return Some(ConnectionPermit {
+                        gate: Arc::clone(self),
+                    })
+                }
+                Err(seen) => current = seen,
+            }
+        }
+    }
+
+    /// 当前在册连接数（每个 permit 一条连接）。测试用它钉住「被拒连接不占 worker」。
+    pub(crate) fn active(&self) -> usize {
+        self.active.load(Ordering::Relaxed)
+    }
+}
+
+/// 一格连接名额。连接线程（含 `serve_connection` 内部的工作线程）结束时归还。
+pub(crate) struct ConnectionPermit {
+    gate: Arc<ConnectionGate>,
+}
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        // fetch_sub 不会下溢：permit 只由 try_acquire 成功路径构造，且只 drop 一次。
+        self.gate.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 // ---- 绑定与 accept ----
 
 /// 已绑定的端点。Drop 时尽力删掉自己写的 key 文件（进程异常退出则由下次绑定覆盖）。
@@ -348,12 +420,25 @@ pub fn bind(cfg: &Config) -> Result<Bound, ServeError> {
 /// 连续 accept 失败多少次就认定监听器废了（不计数会 100% CPU 空转）。
 pub(crate) const MAX_CONSECUTIVE_ACCEPT_ERRORS: u32 = 128;
 
-/// accept 循环：一条连接一个线程，某个客户端卡住不会挡住别人。
+/// accept 循环：一条连接一个线程，某个客户端卡住不会挡住别人；但并发连接
+/// 数受 [`MAX_CONCURRENT_CONNECTIONS`] 限制，超限的直接关、不 spawn 线程。
 pub fn serve_bound(
     bound: Bound,
     probe: Arc<dyn lock::LockProbe>,
     pool: Arc<SessionPool>,
     sessions: ScriptSessions,
+) -> Result<(), ServeError> {
+    let gate = Arc::new(ConnectionGate::new(MAX_CONCURRENT_CONNECTIONS));
+    serve_bound_with_gate(bound, probe, pool, sessions, gate)
+}
+
+/// 带可注入闸门的 accept 循环。生产路径用默认上限；测试用小上限构造并发场景。
+pub(crate) fn serve_bound_with_gate(
+    bound: Bound,
+    probe: Arc<dyn lock::LockProbe>,
+    pool: Arc<SessionPool>,
+    sessions: ScriptSessions,
+    gate: Arc<ConnectionGate>,
 ) -> Result<(), ServeError> {
     let listener = Arc::clone(&bound.listener);
     let key = Arc::clone(&bound.key);
@@ -375,6 +460,11 @@ pub fn serve_bound(
         if !peer_is_loopback(&stream) {
             continue;
         }
+        // 闸门必须在 spawn 之前拿：超限连接在这里随 stream 一起 drop，
+        // 一个 worker 线程都不会创建（真正的「超限立即关闭」）。
+        let Some(permit) = gate.try_acquire() else {
+            continue;
+        };
         let key = Arc::clone(&key);
         let probe = Arc::clone(&probe);
         let pool = Arc::clone(&pool);
@@ -382,6 +472,9 @@ pub fn serve_bound(
         // 这样每条连接注入的 CancelToken 才会真正落到自己的 ScriptSession。
         let _ = sessions;
         std::thread::spawn(move || {
+            // permit 覆盖整条连接的生命周期（含认证阶段与内部工作线程），
+            // 任何提前返回 / IO 错误都会自动归还名额。
+            let _permit = permit;
             let _ = serve_connection(stream, key.as_bytes(), probe, pool);
         });
     }
@@ -401,12 +494,15 @@ fn serve_connection(
     probe: Arc<dyn lock::LockProbe>,
     pool: Arc<SessionPool>,
 ) -> io::Result<()> {
-    stream.set_read_timeout(Some(FIRST_REQUEST_TIMEOUT))?;
+    // 认证前只用短超时：挂着的未认证连接最多占 worker AUTH_TIMEOUT 秒。
+    stream.set_read_timeout(Some(AUTH_TIMEOUT))?;
     let mut writer = BufWriter::new(stream.try_clone()?);
     let mut reader = BufReader::new(stream.try_clone()?);
     if !admit(&mut reader, &mut writer, key, probe.as_ref())? {
         return Ok(());
     }
+    // 认证通过才恢复正常首请求上限；真正的 wait 可以等很久（见下方解除点）。
+    stream.set_read_timeout(Some(FIRST_REQUEST_TIMEOUT))?;
 
     let cancel = CancelToken::new();
     let _cancel_on_return = CancelOnDrop(cancel.clone());
