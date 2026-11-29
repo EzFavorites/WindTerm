@@ -144,6 +144,16 @@ fn counts_report_visible_and_hidden() {
 
 #[test]
 fn reduce_resets_on_open_and_closes_cleanly() {
+    // 菜单 / 右键 / 脚本共用的命令 ID 必须落到同一个 Open，不另造入口。
+    assert_eq!(
+        Action::parse("Text.Filter"),
+        Some(Action::Filter(FilterAction::Open))
+    );
+    assert_eq!(
+        crate::parse::filter_parse("Text.Filter"),
+        Some(FilterAction::Open)
+    );
+    assert_eq!(crate::parse::filter_parse("Text.Find"), None);
     let mut s = state("old", FilterMode::DropMatching);
     s.regex = true;
     reduce(&mut s, FilterAction::Open);

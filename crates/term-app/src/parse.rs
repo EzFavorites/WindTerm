@@ -179,6 +179,16 @@ pub(crate) fn find_parse(id: &str) -> Option<FindAction> {
     Some(action)
 }
 
+/// 行过滤器的字符串入口。与 Find 同一档「一等菜单命令」：菜单 / 右键 / 脚本
+/// `app_command` 都经这一个 ID 进来，复用 `FilterAction::Open` 的复位语义，
+/// 不在投影层另造一套入口。
+pub(crate) fn filter_parse(id: &str) -> Option<FilterAction> {
+    match id {
+        "Text.Filter" => Some(FilterAction::Open),
+        _ => None,
+    }
+}
+
 pub(crate) fn clipboard_parse(id: &str) -> Option<ClipboardAction> {
     match id {
         "Text.Copy" => Some(ClipboardAction::Copy),
@@ -526,6 +536,9 @@ impl Action {
         }
         if let Some(a) = find_parse(id) {
             return Some(Action::Find(a));
+        }
+        if let Some(a) = filter_parse(id) {
+            return Some(Action::Filter(a));
         }
         if let Some(a) = clipboard_parse(id) {
             return Some(Action::Clipboard(a));
