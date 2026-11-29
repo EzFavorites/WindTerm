@@ -48,6 +48,7 @@ use term_app::address::{
     AddressState, Candidate, Target,
 };
 use term_app::i18n::Lang;
+use term_core::session_runtime::SessionId;
 use term_core::theme::CHROME_SCALE;
 
 use plan::Activation;
@@ -59,7 +60,7 @@ const MIN_W: f32 = 320.0;
 /// 下拉一屏最多画几行，超出的靠 `window_start` 滚动。
 const VISIBLE_ROWS: usize = 10;
 /// 输入框的稳定 id：单测按它读 `TextEditState`，验证「点一下即全选」。
-const ADDRESS_INPUT_ID: &str = "address_bar_input";
+pub(in crate::ui) const ADDRESS_INPUT_ID: &str = "address_bar_input";
 
 /// 地址栏的投影态。
 ///
@@ -171,6 +172,19 @@ struct Outcome {
 }
 
 impl TerminalWindow {
+    /// 工具行那一行地址输入框默认显示的文字：当前会话的完整地址。
+    ///
+    /// 原版那一行本身就是输入框（`ⓘ | shell:///…`），不是面包屑 + 下面另一个
+    /// 空框。所以没在编辑时也要拿当前标签的配置拼出这一串。
+    pub(in crate::ui) fn address_display_text(&self, session: SessionId) -> String {
+        self.tabs
+            .iter()
+            .find(|tab| tab.identity == session)
+            .or_else(|| self.tabs.first())
+            .map(|tab| plan::config_target(&tab.config))
+            .unwrap_or_default()
+    }
+
     /// 打开地址栏。`prefill` 为空 = 打开即览全部候选（点工具栏那一下就该这样）。
     pub(in crate::ui) fn open_address_bar(&mut self, prefill: &str, anchor: Option<egui::Rect>) {
         // 所有入口的统一门：dispatch 的 Alt+D 与工具栏那一下都走这里，
@@ -312,7 +326,6 @@ impl TerminalWindow {
         draw_popup(
             ctx,
             lang,
-            &mut self.address.state,
             &mut self.address.problem,
             DrawInput {
                 list: &list,
@@ -481,8 +494,9 @@ struct DrawInput<'a> {
     candidates_open: bool,
 }
 
-/// 浮层：单独的带边框输入框 + 按需展开的候选列表 + 错误行。
+/// 浮层：按需展开的候选列表 + 错误行。
 ///
+/// 输入框本体在工具行那一行里（`shell/tool_bar.rs`），这里只在它下方弹出候选。
 /// 是个自由函数而不是 `TerminalWindow` 的方法：它只需要一个
 /// `&mut AddressState`、一条待显示的报错与一份候选表，拿到整个窗口反而会
 /// 诱使后来的人在这里顺手改领域状态（守住边界）。
@@ -492,7 +506,6 @@ struct DrawInput<'a> {
 fn draw_popup(
     ctx: &egui::Context,
     lang: Lang,
-    state: &mut AddressState,
     problem: &mut Option<String>,
     input: DrawInput<'_>,
     out: &mut Outcome,
@@ -504,6 +517,9 @@ fn draw_popup(
         pos,
         candidates_open,
     } = input;
+    if !candidates_open && problem.is_none() {
+        return;
+    }
     egui::Area::new(egui::Id::new("address_bar"))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
@@ -521,11 +537,8 @@ fn draw_popup(
                 .show(ui, |ui| {
                     // `Area` 里的 `available_width` 是整屏宽，必须钉死。
                     ui.set_width(width);
-                    // 第二行：横跨整条工具栏、带边框的独立输入框。
-                    draw_input_row(ui, lang, state, problem);
-                    // 候选列表默认收起：点工具栏面包屑右端那颗 `▾` 才展开。
+                    // 输入框是工具行那一行本身；这里只画它下面的候选浮层。
                     if candidates_open {
-                        ui.add_space(3.0);
                         draw_list(ui, lang, list, selected, out);
                     }
                     if let Some(text) = problem.as_deref() {
@@ -534,60 +547,6 @@ fn draw_popup(
                         ui.colored_label(egui::Color32::from_rgb(0xE0, 0x60, 0x60), text);
                     }
                 });
-        });
-}
-
-/// 第二行：单独的输入框，横跨工具栏宽度、有边框。
-///
-/// 原版交互：点输入框是「聚焦并全选现有文字」，**不是**展开下拉；敲字直接改写
-/// 整串并过滤候选。候选的展开归工具栏那颗 `▾`，落地归工具栏那颗 `>`，两者
-/// 都不在这一行里——所以浮层里不再画任何按钮。
-fn draw_input_row(
-    ui: &mut egui::Ui,
-    lang: Lang,
-    state: &mut AddressState,
-    problem: &mut Option<String>,
-) {
-    let border = crate::theme::chrome(CHROME_SCALE.border);
-    egui::Frame::none()
-        .fill(crate::theme::chrome(CHROME_SCALE.field))
-        .stroke(egui::Stroke::new(1.0, border))
-        .inner_margin(egui::Margin::symmetric(6.0, 4.0))
-        .show(ui, |ui| {
-            // 用 `show` 而不是 `ui.add`：要拿到 `TextEditOutput.state` 才能把
-            // 选区写进真正的控件状态（自己画一个高亮框是假全选）。
-            let mut output = egui::TextEdit::singleline(&mut state.input)
-                .id(egui::Id::new(ADDRESS_INPUT_ID))
-                .frame(false)
-                .font(egui::TextStyle::Monospace.resolve(ui.style()))
-                .hint_text(t(lang, "Host, user@host, or pick a session"))
-                .desired_width(ui.available_width())
-                .show(ui);
-            let response = output.response.clone();
-            // 点一下 / 刚拿到焦点 → 全选。`CCursorRange::two(0, len)` 的
-            // primary 在末尾（于是光标在末尾），secondary 在开头（整段高亮）。
-            if response.clicked() || response.gained_focus() {
-                let len = state.input.chars().count();
-                let all = egui::text::CCursorRange::two(
-                    egui::text::CCursor::new(0),
-                    egui::text::CCursor::new(len),
-                );
-                output.state.cursor.set_char_range(Some(all));
-                output.state.store(ui.ctx(), response.id);
-                response.request_focus();
-            }
-            // 打开期间输入框始终持有焦点（照 `palette.rs` 的写法）：敲字即
-            // 过滤，下拉跟着变。焦点已经是它时不会触发重绘。
-            if !response.has_focus() {
-                response.request_focus();
-            }
-            if response.changed() {
-                // 输入变了：选中下标归零。候选集是输入的纯函数值，改一个字
-                // 就可能换一批，留着旧下标就是「回车连到了别的机器」。
-                // 同时擦掉上一帧的报错（它说的是改之前那半截地址）。
-                state.selected = 0;
-                *problem = None;
-            }
         });
 }
 
@@ -627,14 +586,7 @@ fn draw_list(
     }
     let start = window_start(list.len(), Some(selected), VISIBLE_ROWS);
     for (index, candidate) in list.iter().enumerate().skip(start).take(VISIBLE_ROWS) {
-        // 位置快捷键只给 `Opened` / `Session` 两段（视觉基线里是 Alt+1 / Alt+2）；
-        // `Host` 是裸地址，没有「第 n 个标签」这种位置语义。
-        let shortcut = if candidate.kind == AddressKind::Host {
-            String::new()
-        } else {
-            format!("Alt+{}", index + 1)
-        };
-        if rows::draw_candidate_row(ui, lang, candidate, index == selected, &shortcut).clicked() {
+        if rows::draw_candidate_row(ui, lang, candidate, index == selected).clicked() {
             out.row = Some(index);
         }
     }

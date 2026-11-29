@@ -328,50 +328,35 @@ fn an_open_address_bar_paints_input_and_rows() {
         egui::vec2(520.0, 26.0),
     ));
     win.address.recent = vec!["ssh://1.2.3.4:22".to_string()];
+    win.address.candidates_open = true;
     assert!(
         frames_of_address_bar(&mut win, 2) > 0,
-        "地址栏开着，两帧之后一个形状都没画——输入框与候选行都没出来"
+        "候选展开后两帧一个形状都没画——候选行没出来"
     );
 
-    // 点输入框：聚焦 + **全选**，不是展开下拉。光标停在末尾（primary），
-    // 选区从 0 起（secondary）——这样敲第一个字就整串改写。
+    // 地址行本身就是输入框：点文字区聚焦 + **全选**，不展开下拉。
     let prefilled = "shell:///shell sessions/csh";
     win.address.state.input = prefilled.to_string();
-    frames_of_address_bar(&mut win, 2);
+    win.address.candidates_open = false;
+    warm_tool_row(&ctx, &mut win);
     let input_id = egui::Id::new(super::ADDRESS_INPUT_ID);
     let full_selection = |ctx: &egui::Context| -> bool {
         let len = prefilled.chars().count();
         egui::TextEdit::load_state(ctx, input_id)
-            .and_then(|state| state.cursor.char_range())
-            .map(|range| {
-                range.primary.index == len
-                    && range.secondary.index == 0
-                    && range.primary.index != range.secondary.index
-            })
-            .unwrap_or(false)
+            .and_then(|s| s.cursor.char_range())
+            .map(|r| r.primary.index == len && r.secondary.index == 0
+                && r.primary.index != r.secondary.index).unwrap_or(false)
     };
     let layers_before = ctx.memory(|m| m.areas().visible_layer_ids().len());
     let mut clicked_input = false;
-    'input: for yi in 0..10 {
-        for xi in 0..20 {
-            let pos = egui::pos2(40.0 + xi as f32 * 20.0, 152.0 + yi as f32 * 2.0);
-            click_at(&ctx, &mut win, pos);
-            if full_selection(&ctx) {
-                clicked_input = true;
-                break 'input;
-            }
-        }
+    'input: for xi in 0..40 {
+        click_tool(&ctx, &mut win, egui::pos2(160.0 + xi as f32 * 10.0, 10.0));
+        if full_selection(&ctx) { clicked_input = true; break 'input; }
     }
-    assert!(clicked_input, "点输入框没有全选现有文字（TextEdit 状态里没有整段选区）");
-    assert_eq!(
-        ctx.memory(|m| m.areas().visible_layer_ids().len()),
-        layers_before,
-        "点输入框不该展开任何下拉/菜单"
-    );
-    assert!(
-        !win.address.candidates_open,
-        "点输入框把候选列表也展开了——展开权归工具栏那颗 ▾"
-    );
+    assert!(clicked_input, "点地址行没有全选现有文字");
+    assert_eq!(ctx.memory(|m| m.areas().visible_layer_ids().len()),
+        layers_before, "点地址行不该展开任何下拉/菜单");
+    assert!(!win.address.candidates_open, "点地址行不该展开候选列表");
 
     // 工具栏右端 `▾`：候选列表的**唯一**开关。
     warm_tool_row(&ctx, &mut win);
@@ -388,13 +373,15 @@ fn an_open_address_bar_paints_input_and_rows() {
     assert!(clicked_candidates, "工具栏右端 ▾ 没有展开候选列表");
     assert!(
         frames_of_address_bar(&mut win, 2) > shapes_closed,
-        "展开后没有画出候选行（彩色图标 / switch to tab / connect / Alt+n 都没出现）"
+        "展开后没有画出候选行（彩色图标 / switch to tab / connect 都没出现）"
     );
     let rows_src = include_str!("rows.rs");
     assert!(rows_src.contains("draw_session_glyph"), "候选行的彩色 shell 图标丢了");
     assert!(rows_src.contains("hint_text"), "候选行的动作提示丢了");
-    let mod_src = include_str!("mod.rs");
-    assert!(mod_src.contains("Alt+{}"), "候选行的 Alt+n 位置提示丢了");
+    assert!(
+        !rows_src.contains("Alt+{}") && !rows_src.contains("shortcut"),
+        "本仓没有 Alt+n 绑定，候选行不该画假快捷键"
+    );
 
     // 工具栏右端 `>`：与 Enter 共用落地路径——输入能解析就连接并关掉浮层。
     win.address.recent.clear();
@@ -504,9 +491,10 @@ fn pointer(pos: egui::Pos2, pressed: Option<bool>) -> egui::Event {
     }
 }
 
-/// 面板段里一个「既不在抓手、也不在右端三颗菜单上」的点。
+/// 面板段里一个「既不在抓手/左端四控件、也不在右端三颗、还避开了输入框」
+/// 的点：地址行整块都是 TextEdit，点文字区会抢走拖动。
 fn panel_point() -> egui::Pos2 {
-    egui::pos2(420.0, 13.0)
+    egui::pos2(132.0, 13.0)
 }
 
 #[test]
@@ -529,6 +517,30 @@ fn clicking_the_panel_segment_opens_the_address_bar_anchored_on_it() {
         anchor.top() > 0.0 || anchor.left() > 0.0,
         "锚点看起来是零矩形：{anchor:?}"
     );
+
+    // `+` / 紧贴的 `▾` / `×` 也在这条真渲染链路上各点一次。折进本用例是为了
+    // 守住 tool_bar.rs 的 4j 代码行门禁——没有新增独立用例。
+    click_tool(&ctx, &mut win, egui::pos2(28.0, 10.0));
+    assert!(win.view.show_new_session, "+ 没有打开新建会话弹窗");
+    win.view.show_new_session = false;
+    click_tool(&ctx, &mut win, egui::pos2(43.0, 10.0));
+    assert!(win.view.show_new_session, "紧贴 + 的 ▾ 没有打开新建会话弹窗");
+    win.view.show_new_session = false;
+
+    // 两条标签：× 必须让 tab 数真的少一条。只开一条时 `close_tab` 的
+    // `ensure_tab` 会按旧约定补一条 Local Shell，掩盖「关没关掉」的判定。
+    for name in ["x", "y"] {
+        let mut cfg = term_core::session::SessionConfig::new(term_core::session::Protocol::Shell);
+        cfg.name = name.to_string();
+        win.sessions.push(cfg);
+        win.selected_session = win.sessions.len() - 1;
+        win.connect_selected_session();
+    }
+    assert_eq!(win.tabs.len(), 2, "夹具前提：要两条活动 view");
+    win.confirm.suppress_session = true; // 免除确认弹窗，验真关
+    click_tool(&ctx, &mut win, egui::pos2(66.0, 10.0));
+    assert_eq!(win.tabs.len(), 1, "× 没关掉当前 view（只走了 Disconnect）");
+    assert!(!win.tabs[0].auto_reconnect_blocked, "× 不该只断 PTY 留重连提示");
 }
 
 #[test]

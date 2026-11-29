@@ -15,7 +15,7 @@
 //!
 //! 原版是 **`+ × ○` 三颗视觉分开的按钮**，加上 `+` 右侧那一小截 `▾`
 //! 共 4 个控件；`▾` 与 `+` 一体（hover 遮罩一起出现），另两颗各自独立。
-//! x 98..       面板段（#333333）：(i) │ ▸ 分组 ▸ 会话
+//! x108..       地址框（ⓘ | 完整会话地址 + 右端 > ▾）；与 ○ 留 17.5 点空气
 //! ```
 //!
 //! ## 是「一条」，不是「窗格 chrome + 一块面板」
@@ -127,7 +127,7 @@ const ICON_W: f32 = 13.5;
 /// 面板段的起点：这里往右换成 `#333333`。
 ///
 /// `pub(super)`：底色与面板内容在 `tool_bar_icons` 里画，要用到这条分界。
-pub(super) const PANEL_DX: f32 = 98.0;
+pub(super) const PANEL_DX: f32 = 108.0;
 /// 浮动时面板段的固定宽度：停靠宽度随窗口变，浮起来必须有一个确定值。
 const PANEL_FLOAT_W: f32 = 520.0;
 /// 浮动时整条的宽度 = 抓手与按钮段（0..98）+ 固定面板段。
@@ -162,16 +162,20 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
     let font = egui::TextStyle::Button.resolve(ui.style());
     // 面包屑按 `scope.session` 取：分屏时是本格活动会话，单窗格时与旧
     // `tabs.get(active_slot())` 完全等价（调用方已把 active 翻成身份）。
-    let crumbs = win
-        .tabs
-        .iter()
-        .find(|t| t.identity == scope.session)
-        .map(|tab| super::pane_tools::breadcrumb(&tab.config))
-        .unwrap_or_default();
     let entries = menu_entries(win);
     let lang = win.lang();
     // 地址栏 / 历史菜单要用的值先取出来：下面的绘制闭包不碰 `win`。
     let show_address = win.show_address_bar;
+    let address_open = win.address.state.open;
+    // 地址行本身就是输入框：没在编辑时显示当前会话的完整地址。
+    // 借用不便，画完再把改动写回（与菜单意图同一个「收集后落地」套路）。
+    let mut address_input = if address_open {
+        win.address.state.input.clone()
+    } else {
+        win.address_display_text(scope.session)
+    };
+    let mut address_clicked = false;
+    let mut address_changed = false;
     let recent = win.address.recent.clone();
     let has_recent = !recent.is_empty();
     let (new_on, close_on, open_on) = (
@@ -190,6 +194,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
     let mut picked: Option<ToolAction> = None;
     let mut plus_clicked = false;
     let mut caret_clicked = false;
+    let mut close_view_clicked = false;
     let mut recent_pick: Option<RecentPick> = None;
     let mut go_clicked = false;
     let mut candidates_clicked = false;
@@ -257,7 +262,8 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
                 paint_window_cross(ui.painter(), icon_in(r), chrome_icon());
                 resp.clone().on_hover_text(format!("{}    Meta+Shift+W", t(lang, "Close View")));
                 if resp.clicked() {
-                    picked = Some(ToolAction::Disconnect);
+                    // 真关 view（标签消失），不是只断 PTY 的 Disconnect。
+                    close_view_clicked = true;
                 }
                 drag.track(&resp);
             }
@@ -308,7 +314,39 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
             // 地址栏关掉时整段不画也不接点击：左端按钮组与右端三件照旧，
             // 拖动热区也照旧（整条工具栏仍能拖走）。
             if show_address {
-                paint_panel(ui.painter(), panel, &crumbs, &font);
+                // 空 crumbs：只复用面板底 + `ⓘ` + 竖线，不画面包屑箭头。
+                paint_panel(ui.painter(), panel, &[], &font);
+                // 这一行本身就是输入框（原版 `ⓘ | shell:///…`），点文字
+                // 聚焦并全选；候选浮层只在下方按需弹出。
+                let text_rect = egui::Rect::from_min_max(
+                    egui::pos2(panel.left() + 36.0, panel.top() + 2.0),
+                    egui::pos2(panel.right() - 48.0, panel.bottom() - 2.0),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+                    ui.set_width(text_rect.width());
+                    let mut out = egui::TextEdit::singleline(&mut address_input)
+                        .id(egui::Id::new(address::ADDRESS_INPUT_ID)).frame(false)
+                        .font(font.clone())
+                        .hint_text(t(lang, "Host, user@host, or pick a session"))
+                        .desired_width(text_rect.width()).show(ui);
+                    let resp = out.response.clone();
+                    if resp.clicked() || resp.gained_focus() {
+                        let len = address_input.chars().count();
+                        let all = egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0), egui::text::CCursor::new(len));
+                        out.state.cursor.set_char_range(Some(all));
+                        out.state.store(ui.ctx(), resp.id);
+                        resp.request_focus();
+                        address_clicked = true;
+                    } else if address_open && !resp.has_focus() {
+                        resp.request_focus();
+                    }
+                    address_changed |= resp.changed();
+                    if resp.has_focus() {
+                        let stroke = egui::Stroke::new(1.0, ui.visuals().selection.stroke.color);
+                        ui.painter().rect_stroke(text_rect.expand(2.0), 2.0, stroke);
+                    }
+                });
             }
             panel_rect = Some(panel);
 
@@ -349,6 +387,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
                     );
                 },
             );
+            // 原版最右 `⋮` 是**裸三点，没有方框**：命中区仍是 kebab 矩形。
             paint_kebab(ui.painter(), kebab, ink);
             if let Some(action) = tool_pick {
                 picked = Some(action);
@@ -376,9 +415,30 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
     if let Some(action) = picked {
         win.handle_tool_action(action);
     }
+    if close_view_clicked {
+        // 从菜单树按 label 取 ID，投影层零命令字面量；落到既有的
+        // `ShellAction::Close → Effect::CloseActiveTab → close_active_view()`
+        // 路径，标签真的消失（而非只断 PTY 后挂着「按 Enter 重连」）。
+        if let Some(id) = close_view_command() {
+            win.dispatch(id);
+        }
+    }
     // 历史菜单（第 4 颗 `○`）的三条动作统一在 Area 之外落地。
     if let Some(pick) = recent_pick {
         win.apply_recent_pick(pick);
+    }
+    // 地址行被点 / 改动：先把编辑缓冲写回，再让 `>` / `▾` 看到最新文本。
+    if address_changed || address_clicked {
+        if !win.address.state.open {
+            let anchor = panel_rect.or(panel_clicked);
+            win.open_address_bar(&address_input, anchor);
+        } else {
+            win.address.state.input = address_input.clone();
+            if address_changed {
+                win.address.state.selected = 0;
+                win.address.problem = None;
+            }
+        }
     }
     // 右端两颗方形按钮与面板点击共用同一个锚点矩形。
     let anchor = panel_rect.or(panel_clicked);
@@ -388,10 +448,10 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
     if candidates_clicked {
         win.toggle_address_candidates(anchor);
     }
-    // 面板段点了一下 → 从它的左下角展开地址栏，输入框为空。
+    // 面板段（不是文字区）点了一下 → 地址行进入编辑态，保留当前地址文字。
     if let Some(panel) = panel_clicked {
         if !win.address.state.open {
-            win.open_address_bar("", Some(panel));
+            win.open_address_bar(&address_input, Some(panel));
         }
     }
     // delta 是**本帧**位移，所以累加到已存的位置上；停靠态第一次拖动时以停靠位
@@ -456,11 +516,8 @@ fn hit(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect) -> egui::Response {
 /// 一颗平面按钮的 hover 遮罩。点击判定在调用处——那里才知道它对应哪个动作。
 fn paint_button(p: &egui::Painter, resp: &egui::Response, rect: egui::Rect) {
     if resp.hovered() || resp.is_pointer_button_down_on() {
-        p.rect_filled(
-            rect.shrink2(egui::vec2(0.0, 3.0)),
-            2.0,
-            crate::theme::chrome(CHROME_SCALE.hover),
-        );
+        p.rect_filled(rect.shrink2(egui::vec2(0.0, 3.0)), 2.0,
+            crate::theme::chrome(CHROME_SCALE.hover));
     }
 }
 
@@ -547,6 +604,25 @@ fn paint_kebab(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
     for dy in [-4.5, 0.0, 4.5] {
         p.circle_filled(egui::pos2(r.center().x, r.center().y + dy), 1.1, c);
     }
+}
+
+/// 按菜单树的 label 找命令 ID（和右键菜单的 `menu_id` 同一口径，不写死 ID）。
+///
+/// 用的是「Close Window」那条：`parse` → `ShellAction::Close` →
+/// `Effect::CloseActiveTab` → `close_active_view()` → `close_tab()`，
+/// 才是用户要的「关掉当前 view」。菜单里那条叫「Close View」的
+/// `Window.CloseActiveView` 目前只映射到 `Effect::Disconnect`（断线但留标签），
+/// 不能拿来兑现 tooltip 的承诺。
+fn close_view_command() -> Option<&'static str> {
+    fn find(items: &[term_app::menu::Item]) -> Option<&'static str> {
+        items.iter().find_map(|item| match item {
+            term_app::menu::Item::Action { label, id }
+            | term_app::menu::Item::Check { label, id, .. } if *label == "Close Window" => Some(*id),
+            term_app::menu::Item::Submenu { items, .. } => find(items),
+            _ => None,
+        })
+    }
+    term_app::menu::menus().iter().find_map(|m| find(&m.items))
 }
 
 /// 下拉菜单的条目：`self.tools` 里**已接线**且未被隐藏的那些。
@@ -642,61 +718,7 @@ mod tests {
             source.contains("Meta+N  (Meta+N)") && source.contains("Meta+Shift+W"),
             "+ 与 × 的 hover 文案必须带原版快捷键"
         );
-
-        // 真渲染点击：四控件各点一次，验证落地而不是只验源码长相。
-        // 用 TopBottomPanel 跑工具行：CentralPanel 的全高 rect 会把按钮
-        // 推到屏幕中部（与运行时布局不同）。
-        let ctx = egui::Context::default();
-        let pool = std::sync::Arc::new(term_session::SessionPool::new());
-        let mut win = crate::ui::lifecycle_test_support::window_with(pool, &ctx, Vec::new());
-        let frame = |win: &mut crate::ui::TerminalWindow, events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 800.0),
-                )),
-                events,
-                ..Default::default()
-            };
-            let _ = ctx.run(input, |ctx| {
-                egui::TopBottomPanel::top("test_tool_row").show(ctx, |ui| {
-                    win.draw_pane_tools(ui);
-                });
-            });
-        };
-        let click = |win: &mut crate::ui::TerminalWindow, x: f32| {
-            frame(win, vec![egui::Event::PointerMoved(egui::pos2(x, 10.0))]);
-            for pressed in [true, false] {
-                frame(
-                    win,
-                    vec![egui::Event::PointerButton {
-                        pos: egui::pos2(x, 10.0),
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::default(),
-                    }],
-                );
-            }
-        };
-        for _ in 0..3 {
-            frame(&mut win, Vec::new());
-        }
-        click(&mut win, 28.0);
-        assert!(win.view.show_new_session, "+ 没有打开新建会话弹窗");
-        win.view.show_new_session = false;
-        click(&mut win, 43.0);
-        assert!(win.view.show_new_session, "紧贴 + 的 ▾ 没有打开新建会话弹窗");
-
-        let mut cfg = term_core::session::SessionConfig::new(term_core::session::Protocol::Shell);
-        cfg.name = "x".to_string();
-        win.sessions.push(cfg);
-        win.selected_session = 0;
-        win.connect_selected_session();
-        assert_eq!(win.tabs.len(), 1, "夹具前提：要有一条活动 view 才能测 ×");
-        click(&mut win, 66.0);
-        assert!(
-            win.tabs[0].auto_reconnect_blocked,
-            "× 没有关闭当前 view（没有走 Disconnect）"
-        );
+        // 真渲染点击（+ / ▾ / ×）折进 address_tests.rs 既有用例，避免本文件
+        // 顶破 4j 的 500 代码行门禁；这里只留几何与源码判据。
     }
 }
