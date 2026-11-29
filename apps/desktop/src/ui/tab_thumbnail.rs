@@ -1,18 +1,19 @@
-//! 标签悬停浮层：六行会话信息 + 下方放大的字形色块预览。
+//! 标签悬停浮层：六行会话信息 + 下方放大的**文字**预览。
 //!
-//! 这不是屏幕截图（那条路要抓渲染后的像素，夹具里拿不到），而是直接用
-//! 事实窗口里每个 cell 的前景色画点：非空白格子一个小方块，空白格子不画。
-//! 预览画在**浮层内部**，不再单独起一个 Area 飘在标签下面。
+//! 这里不是屏幕截图（那条路要抓渲染后的像素，夹具里拿不到），而是直接读事实
+//! 窗口里每一行的可见字符，用等宽字体把字画出来：连续的相同前景色合成一段，
+//! 逐段交给 `painter.text`。空白格保留成空格，列位因此与原终端一致。
+//! 旧版把每个非空格画成一个 `rect_filled` 色块，结果只有几行白/绿色块、一个字
+//! 都看不出——这一版不再画任何纯色块。
 //!
 //! # 尺寸口径
 //!
-//! 旧实现把预览宽绑在标签宽上（`tab_rect.width()*pct/100`，最小 48），
-//! 标签只有一百多点时缩略图小到看不清字块。现在改成**固定尺寸**：宽按
-//! 设置档落在 320~480pt，高按屏幕宽高比算、上限 320pt；标签宽度只用来
-//! 定浮层左沿，不再决定预览大小。字形色块画法原样保留。
+//! 预览宽按设置档落在 320~480pt，高按屏幕宽高比算、上限 320pt；标签宽度只
+//! 用来定浮层左沿，不再决定预览大小。字号按「预览宽 / 列数」缩放并卡在可读
+//! 下限，超出预览框的尾部由 clip rect 裁掉——大字优先，不做马赛克。
 
 use eframe::egui;
-use term_core::grid::{Cell, Colour, ScreenImage};
+use term_core::grid::{Cell, Colour, LineSlice, ScreenImage};
 use term_core::theme::Palette;
 
 use crate::ui::Tab;
@@ -26,6 +27,14 @@ pub(in crate::ui) const PREVIEW_MAX_H: f32 = 320.0;
 const PREVIEW_MIN_H: f32 = 160.0;
 /// 设置里最大的档位（Prefs ▸ Tabs ▸ Thumbnail 的 60%）。
 const MAX_PCT: f32 = 60.0;
+/// 字号下限（pt）：再小就又变成「看不清」。
+const PREVIEW_MIN_FONT: f32 = 9.0;
+/// 字号上限（pt）：列数很少时也不该撑成一屏大字。
+const PREVIEW_MAX_FONT: f32 = 18.0;
+/// 字号 / 列宽比：等宽字一个格约 0.6 倍字宽，留一点余量给字形。
+const FONT_PER_CELL: f32 = 1.6;
+/// 行距 / 字号比。
+const LINE_HEIGHT_PER_FONT: f32 = 1.25;
 
 /// 悬停浮层的六行信息（原版顺序，逐行「标签 + 右对齐值」）。
 pub(in crate::ui) struct HoverInfo {
@@ -73,10 +82,10 @@ fn visible(cell: &Cell) -> bool {
     !cell.ch.is_whitespace() && cell.ch != '\0'
 }
 
-/// 预览的 `(宽, 高, cell 边长)`。纯函数，便于把「不再缩成小条」钉在单测里。
+/// 预览的 `(宽, 高, 列宽)`。纯函数，便于把「不再缩成小条」钉在单测里。
 ///
 /// `screen` 是窗口尺寸：高按屏幕比例 `width * screen.y / screen.x` 取，再夹在
-/// 160~320 之间；`cell` 仍按列数均分宽，字形色块的画法完全不变。
+/// 160~320 之间；列宽按列数均分，给文字排版定字号用。
 pub(in crate::ui) fn preview_metrics(pct: usize, cols: usize, screen: egui::Vec2) -> (f32, f32, f32) {
     if pct == 0 {
         return (0.0, 0.0, 0.0);
@@ -90,6 +99,43 @@ pub(in crate::ui) fn preview_metrics(pct: usize, cols: usize, screen: egui::Vec2
         .min(screen.y);
     let cell = (width / cols.max(1) as f32).max(2.0);
     (width, height, cell)
+}
+
+/// 字号：按列宽缩放，但永远卡在可读区间。
+pub(in crate::ui) fn preview_font_size(cell: f32) -> f32 {
+    (cell * FONT_PER_CELL).clamp(PREVIEW_MIN_FONT, PREVIEW_MAX_FONT)
+}
+
+/// 一行的可见字符按**连续同色**分段；空白格保留成空格，维持等宽列位。
+///
+/// 每段带起始列号：等宽字体下 `x = 左沿 + 起始列 × 单字宽`，换色后的段才不会
+/// 从头覆盖前一段（那正是「看不出字」的另一种形状）。
+/// 纯函数（只吃事实窗口的行与调色板），单测能直接核对「分段文字拼回去等于原文、
+/// 换色处确实断开」，不必靠截图看有没有字。
+fn preview_runs(line: &LineSlice, palette: &Palette) -> Vec<(String, egui::Color32, usize)> {
+    let mut runs: Vec<(String, egui::Color32, usize)> = Vec::new();
+    let mut text = String::new();
+    let mut current: Option<egui::Color32> = None;
+    let mut start = 0usize;
+    for (col, cell) in line.cells.iter().enumerate() {
+        let (ch, color) = if visible(cell) {
+            (cell.ch, colour(cell.fg, palette))
+        } else {
+            (' ', crate::theme::to_color32(palette.default_fg))
+        };
+        if current != Some(color) {
+            if !text.is_empty() {
+                runs.push((std::mem::take(&mut text), current.unwrap_or_default(), start));
+            }
+            current = Some(color);
+            start = col;
+        }
+        text.push(ch);
+    }
+    if !text.is_empty() {
+        runs.push((text, current.unwrap_or_default(), start));
+    }
+    runs
 }
 
 /// 在标签下方画悬停浮层。`pct = 0` 表示预览关闭（浮层也不画）。
@@ -106,6 +152,9 @@ pub(in crate::ui) fn paint(
     }
     let screen = ui.ctx().screen_rect();
     let (width, height, cell) = preview_metrics(pct, image.cols, screen.size());
+    let font_size = preview_font_size(cell);
+    let font = egui::FontId::monospace(font_size);
+    let line_h = font_size * LINE_HEIGHT_PER_FONT;
     // 六行信息 + 行距 + 边距：先把浮层总高估出来，再把它整个夹在屏内。
     // 只按 `tab_rect.bottom()` 摆会在窗口下沿附近的标签上把预览切掉一半。
     let popup_h = height + 6.0 * 18.0 + 24.0;
@@ -128,7 +177,7 @@ pub(in crate::ui) fn paint(
         .show(ui.ctx(), |ui| {
             ui.set_width(width);
             // 背景用弹出层专用色 + 主题边框 + 阴影，而不是终端底色——
-            // 终端恰好有很多同色字块时，浮层边界必须一眼看得出来。
+            // 终端恰好有很多同色字时，浮层边界必须一眼看得出来。
             egui::Frame::popup(ui.style())
                 .fill(crate::theme::chrome(term_core::theme::DESIGN_TOKENS.popup_bg))
                 .stroke(egui::Stroke::new(
@@ -165,7 +214,7 @@ pub(in crate::ui) fn paint(
                         egui::vec2(width, height),
                         egui::Sense::hover(),
                     );
-                    let painter = ui.painter();
+                    let painter = ui.painter().with_clip_rect(rect);
                     painter.rect_filled(rect, 0.0, crate::theme::to_color32(palette.default_bg));
                     painter.rect_stroke(
                         rect,
@@ -176,19 +225,21 @@ pub(in crate::ui) fn paint(
                         ),
                     );
                     for (row, line) in image.lines.iter().enumerate() {
-                        let y = rect.top() + row as f32 * cell;
-                        if y >= rect.bottom() {
+                        let y = rect.top() + row as f32 * line_h;
+                        if y + font_size > rect.bottom() {
                             break;
                         }
-                        for (col, cell_ref) in line.cells.iter().enumerate() {
-                            if !visible(cell_ref) {
-                                continue;
-                            }
-                            let px = egui::Rect::from_min_size(
-                                egui::pos2(rect.left() + col as f32 * cell, y),
-                                egui::vec2(cell, cell),
+                        // 真正的文字预览：按连续同色分段画字形，不再画色块。
+                        // 段首 x 由起始列决定（等宽字），空白格也占一格，列位不错。
+                        let char_w = ui.fonts(|f| f.glyph_width(&font, 'M'));
+                        for (text, color, start_col) in preview_runs(line, palette) {
+                            painter.text(
+                                egui::pos2(rect.left() + start_col as f32 * char_w, y),
+                                egui::Align2::LEFT_TOP,
+                                text,
+                                font.clone(),
+                                color,
                             );
-                            painter.rect_filled(px, 0.0, colour(cell_ref.fg, palette));
                         }
                     }
                 });
@@ -199,6 +250,18 @@ pub(in crate::ui) fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_palette() -> Palette {
+        Palette {
+            ansi: [term_core::grid::Rgb::default(); 16],
+            default_fg: term_core::grid::Rgb { r: 0xBB, g: 0xBB, b: 0xBB },
+            default_bg: term_core::grid::Rgb::default(),
+            ansi_source: String::new(),
+            theme_name: String::new(),
+            font_family: None,
+            font_weight: None,
+        }
+    }
 
     #[test]
     fn whitespace_is_not_a_visible_mark() {
@@ -213,5 +276,28 @@ mod tests {
         // 关闭档仍是零尺寸；最大档宽达到上限。
         assert_eq!(preview_metrics(0, 80, screen).0, 0.0);
         assert_eq!(preview_metrics(60, 80, screen).0, PREVIEW_MAX_W);
+        // 字号按列宽缩放但卡在可读区间：窄格不会缩成 5pt 的马赛克。
+        assert_eq!(preview_font_size(cell), PREVIEW_MIN_FONT);
+        assert_eq!(preview_font_size(40.0), PREVIEW_MAX_FONT);
+        assert!(preview_font_size(8.0) > PREVIEW_MIN_FONT);
+
+        // 文字预览不再画色块：分段后拼回去仍是原文，换色处断开、空白格保列位。
+        let palette = test_palette();
+        let cells = vec![
+            Cell { ch: 'a', fg: Colour::Indexed(1), ..Cell::default() },
+            Cell { ch: 'b', fg: Colour::Indexed(1), ..Cell::default() },
+            Cell { ch: ' ', ..Cell::default() },
+            Cell { ch: 'c', fg: Colour::Indexed(2), ..Cell::default() },
+        ];
+        let line = LineSlice { row: 0, cells };
+        let runs = preview_runs(&line, &palette);
+        // 拼回去仍是这一行的原文（空白格没被吞掉，列位保持）。
+        assert_eq!(runs.iter().map(|(t, ..)| t.as_str()).collect::<String>(), "ab c");
+        // 换色处断开：ab(列 0) / 空格(列 2) / c(列 3)，段首列号跟着走。
+        assert_eq!(runs.len(), 3, "runs={runs:?}");
+        assert_eq!(runs[0], ("ab".to_string(), colour(Colour::Indexed(1), &palette), 0));
+        assert_eq!(runs[1].0, " ");
+        assert_eq!(runs[1].2, 2);
+        assert_eq!(runs[2], ("c".to_string(), colour(Colour::Indexed(2), &palette), 3));
     }
 }

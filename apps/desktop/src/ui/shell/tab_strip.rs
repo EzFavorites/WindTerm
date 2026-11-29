@@ -173,16 +173,17 @@ impl TerminalWindow {
         self.set_active_slot(0);
     }
 
-    /// 关掉全部标签（菜单「Close All Views」）。
+    /// 关掉全部标签（菜单「Close All Views」）：**关空就是空窗口**。
     ///
-    /// 「关掉视图」在界面上要留一个能继续敲的窗格，所以关空之后补一条本地 shell；
-    /// 退出路径不需要这个补位，见 [`Self::close_all_sessions`]。
+    /// 曾在这里末尾 `ensure_tab()` 补一条本地 shell，于是「关闭所有 tab」之后
+    /// 又冒出 `1. Local Shell`——用户明确裁定这是 bug，不是「留个敲的地方」。
+    /// 退出路径同样走 [`Self::close_all_sessions`]；两条路径现在一致：只收口，
+    /// 不凭空造会话。普通关闭最后一条才需要补位（见 `close_tab` 里的 `ensure_tab`）。
     pub(in crate::ui) fn close_all_tabs(&mut self) {
         for id in self.tabs.iter().map(|t| t.identity).collect::<Vec<_>>() {
             term_app::sync_input::leave_all(&mut self.view, id);
         }
         self.close_all_sessions();
-        self.ensure_tab();
     }
 
     /// 窗口里始终留一条能用的本地 shell——标签栏、菜单关闭都遵守同一约定。

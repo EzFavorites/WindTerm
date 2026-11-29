@@ -96,14 +96,15 @@ impl DisconnectBanner {
 }
 
 /// 断开期间把 Enter 收归「重连」：终端拿不到这个键，回车不会既重连又往旧
-/// 会话打字。抽成纯函数钉在单测里，调用方负责在模态 / 输入框 / 锁屏时不抢。
+/// 会话打字。抽成纯函数钉在单测里；**调用方必须先确认提示带真的显示**，
+/// 已连接时绝不调用——否则回车会被吃掉，既没重连也没送进 PTY。
 pub(in crate::ui) fn take_reconnect_key(ctx: &egui::Context) -> bool {
     ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
 }
 
 /// × 的关掉状态按标签身份存，切到别的会话不会再被这条带跟着；重连时清掉，
 /// 失败后新一次断开仍能重新看到提示。用 egui 临时状态，不给窗口加字段。
-fn banner_dismiss_key(identity: u64) -> egui::Id {
+pub(in crate::ui) fn banner_dismiss_key(identity: u64) -> egui::Id {
     egui::Id::new(("disconnect_banner_dismissed", identity))
 }
 
@@ -290,28 +291,15 @@ impl TerminalWindow {
     }
 
     /// 画提示条（在 `draw` 的最前面调，理由见模块注释）。
+    ///
+    /// 重连的回车入口**不在这里**：它必须和提示带的显示条件共用同一份判据，
+    /// 因此挪到 `draw_disconnect_banner`（见那里），避免「带还没画出来就抢键」
+    /// 或「已连接却仍抢键」——后者会让回车既不重连也送不进 PTY。
     pub(in crate::ui) fn draw_notice(&mut self, ctx: &egui::Context) {
-        // 断开态的两个入口都走同一条重连路径：回车在这里抢（早于终端吃键），
-        // 按钮在 `draw_disconnect_banner` 里处理。模态 / 输入框 / 锁屏时不能抢，
-        // 否则对话框自己的 Enter 提交会被这行吃掉。
-        if self.active_tab_disconnected()
-            && !self.view.lock.locked
-            && !self.modal_dialog_open()
-            && !ctx.wants_keyboard_input()
-            && take_reconnect_key(ctx)
-        {
-            if let Some(id) = self.tabs.get(self.active_slot()).map(|t| t.identity) {
-                ctx.data_mut(|d| d.remove_temp::<bool>(banner_dismiss_key(id)));
-            }
-            self.reconnect_active_tab();
-        }
-        let Some(notice) = &self.notice else {
-            return;
-        };
+        let Some(notice) = &self.notice else { return };
         if draw(ctx, notice) {
             // 错误提示点 × 就别让下一帧的同名 note 又把它抬回来。
-            let clear_log = notice.kind == NoticeKind::Error
-                && self.log_note.as_deref() == Some(notice.text.as_str());
+            let clear_log = notice.kind == NoticeKind::Error && self.log_note.as_deref() == Some(notice.text.as_str());
             self.notice = None;
             if clear_log {
                 self.log_note = None;
@@ -325,22 +313,23 @@ impl TerminalWindow {
     ///
     /// 画在标签条下方的终端区顶部（见 `ui/mod.rs::draw` 的调用点），不用
     /// `Notice` 的前景浮层——那条是「一次性说明」，会被点 × 或错误提示顶掉。
+    /// 画在中央面板之前，所以在这里消费 Enter 仍早于终端吃键；已连接时这个
+    /// 函数一个输入事件都不碰，回车原样送进 PTY（`\r`）。
     pub(in crate::ui) fn draw_disconnect_banner(&mut self, ctx: &egui::Context) {
-        let Some(tab) = self.tabs.get(self.active_slot()) else { return };
-        if tab.is_live() {
-            return;
-        }
-        let key = banner_dismiss_key(tab.identity);
-        if ctx.data(|d| d.get_temp::<bool>(key).unwrap_or(false)) {
-            return;
-        }
+        let Some((connected, identity)) = self.tabs.get(self.active_slot()).map(|t| (t.session.is_some(), t.identity)) else { return };
+        let key = banner_dismiss_key(identity);
+        // 连上：带立刻消失；Dismiss 也一起作废，下一次真断开要能重新看到。
+        if connected { ctx.data_mut(|d| d.remove_temp::<bool>(key)); return }
+        let visible = self.disconnect_banner_visible(ctx);
+        // 模态 / 输入框 / 锁屏时不抢；短路保证只在带真的显示时才调用 take_reconnect_key。
+        let reconnect_by_key = visible && !self.view.lock.locked && !self.modal_dialog_open()
+            && !ctx.wants_keyboard_input() && take_reconnect_key(ctx);
+        if reconnect_by_key { ctx.data_mut(|d| d.remove_temp::<bool>(key)); self.reconnect_active_tab(); return }
+        if !visible { return }
         let banner = DisconnectBanner::new(self.lang());
         match paint_disconnect_banner(ctx, &banner) {
             Some(BannerAction::Dismiss) => ctx.data_mut(|d| d.insert_temp(key, true)),
-            Some(BannerAction::Reconnect) => {
-                ctx.data_mut(|d| d.remove_temp::<bool>(key));
-                self.reconnect_active_tab();
-            }
+            Some(BannerAction::Reconnect) => { ctx.data_mut(|d| d.remove_temp::<bool>(key)); self.reconnect_active_tab(); }
             None => {}
         }
     }
@@ -667,5 +656,22 @@ mod tests {
         assert!(!win.active_tab_disconnected());
         win.tabs[0].close();
         assert!(win.active_tab_disconnected(), "断开的活动标签要有顶部提示");
+
+        // 明确单测（与真实帧同一个入口）：连接态按 Enter 不触发 reconnect，
+        // 断开态按 Enter 才触发；连着的那一帧 Enter 必须完整留给 PTY。
+        let mut win = window_with(pool.clone(), &ctx, vec![fake_tab(&pool, &ctx, 1, &CloseCount::default())]);
+        let baseline = win.reconnect.next_gen();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0));
+        let enter = || egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let frame = |ctx: &egui::Context, win: &mut TerminalWindow| { let _ = ctx.run(
+            egui::RawInput { screen_rect: Some(screen), events: vec![enter()], ..Default::default() },
+            |c| win.draw_disconnect_banner(c)); };
+        frame(&ctx, &mut win);
+        assert!(take_reconnect_key(&ctx), "已连接时 Enter 必须原样送进 PTY（\\r）");
+        assert!(!win.reconnect.stale(baseline), "已连接时按 Enter 绝不触发 reconnect");
+        win.tabs[0].close();
+        frame(&ctx, &mut win);
+        assert!(!take_reconnect_key(&ctx), "断开态 Enter 才被重连入口消费");
+        assert!(win.reconnect.stale(baseline), "只有断开态按 Enter 才触发 reconnect");
     }
 }

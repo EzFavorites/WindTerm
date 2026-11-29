@@ -173,6 +173,21 @@ impl TerminalWindow {
         self.tabs.get(self.active_slot()).is_some_and(|t| !t.is_live())
     }
 
+    /// 这一帧断开提示带**是否真的显示**。绘制与 Enter 入口共用这一份判据，
+    /// 不让「抢键条件」和「显示条件」各写一遍然后慢慢漂移。
+    ///
+    /// 四条全为真才算断开态：有活动标签、`session.is_none()`（严格没连上）、
+    /// 没有在飞的连接 / 待激活的恢复标签、用户没按 × 关掉这条带。
+    pub(in crate::ui) fn disconnect_banner_visible(&self, ctx: &egui::Context) -> bool {
+        let Some(tab) = self.tabs.get(self.active_slot()) else { return false };
+        if tab.session.is_some() { return false }
+        if self.connector.is_some() || self.pending_activation.contains(&tab.identity) {
+            return false;
+        }
+        let key = super::super::notice::banner_dismiss_key(tab.identity);
+        !ctx.data(|d| d.get_temp::<bool>(key).unwrap_or(false))
+    }
+
     /// 把当前结构写进布局库。失败不崩（可用性资产），由 `layout_state` 报 stderr。
     ///
     /// **只有 LastSessions 档写 tabs/tree/active**。其余两档启动时并没有

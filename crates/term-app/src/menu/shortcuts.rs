@@ -105,6 +105,12 @@ pub const DEFAULT_SHORTCUTS: &[Shortcut] = &[
         id: "Terminal.TabReopenClosed",
         label: "Reopen Closed Tab",
     },
+    // 标签右键 Duplicate Session：展示与派发同弦（Ctrl 是字面主修饰键）。
+    Shortcut {
+        chord: "Ctrl+Shift+D",
+        id: "Terminal.TabDuplicate",
+        label: "Duplicate Session",
+    },
     Shortcut {
         chord: "Meta+PgUp",
         id: "Window.ActivatePreviousView",

@@ -6,6 +6,10 @@
 use crate::ui::*;
 use super::menu_style::*;
 
+// 标签右键的覆盖表（RowOverride / Overrides）定义在 `tab_menu.rs`：它是那棵
+// 树的专属元数据，放调用点旁边；本文件只消费，既有菜单栏一个字节都不变。
+use super::tab_menu::{Overrides, RowOverride};
+
 /// 一条 Action 的状态：能力台账（接没接）× 写入端状态（此刻能不能用）。
 ///
 /// 2026-11-17 放开给 `terminal::context_rows`：右键菜单 `Log ▸` 展开的命令
@@ -117,32 +121,31 @@ fn check_cell(
 ///
 /// `Action` 与 `Check` 的唯一区别是左边那个框，其余（置灰口径、快捷键、
 /// 点击派发）完全一样，所以合成一处——两处各写一遍迟早只改一边。
-fn draw_action_row(
-    win: &mut TerminalWindow,
-    ui: &mut egui::Ui,
-    label: &'static str,
-    id: &str,
-    check: CheckCell,
-    look: RowLook,
-    underline: Option<usize>,
-) {
-    let (state, why) = action_state(win, id);
+///
+/// `over` 是标签右键这类调用点带进来的覆盖：强制灰化走同一套 `draw_menu_row`
+/// 禁用态，强类型 `Action` 走同一条 `dispatch_action` 落地链，不另造渲染/派发。
+fn draw_action_row(win: &mut TerminalWindow, ui: &mut egui::Ui, label: &'static str, id: &str,
+    check: CheckCell, look: RowLook, underline: Option<usize>, over: Option<&RowOverride>, target: usize) {
+    let (state, why) = if over.is_some_and(|o| o.disabled) {
+        (MenuRowState::Disabled, "Not wired (placeholder)")
+    } else { action_state(win, id) };
+    let check = match over.and_then(|o| o.check) { Some(on) => CheckCell::Box(on), None => check };
     let text = win.tr(label);
-    let response = draw_menu_row(
-        ui,
-        text,
-        underline,
-        &win.shortcuts.display(id),
-        RowLook {
-            state,
-            check,
-            ..look
-        },
-        false,
-    )
-    .on_disabled_hover_text(win.tr(why));
+    let response = draw_menu_row(ui, text, underline, &win.shortcuts.display(id),
+        RowLook { state, check, ..look }, false).on_disabled_hover_text(win.tr(why));
+    // 色块画在文本左侧 1..7pt 的留白里（`MENU_ROW_PAD_X = 8`），不与字重叠。
+    if let Some(color) = over.and_then(|o| o.swatch) {
+        let r = egui::Rect::from_min_size(egui::pos2(response.rect.left() + 1.0, response.rect.center().y - 3.0), egui::vec2(6.0, 6.0));
+        ui.painter().rect_filled(r, egui::Rounding::ZERO, color);
+    }
     if response.clicked() {
-        win.dispatch(id);
+        match over.and_then(|o| o.run) {
+            Some(run) => run(win, target, over.and_then(|o| Some(o.payload)).unwrap_or(0)),
+            None => match over.and_then(|o| o.action.clone()) {
+                Some(action) => win.dispatch_action(action),
+                None => win.dispatch(id),
+            },
+        }
         ui.close_menu();
     }
 }
@@ -163,7 +166,19 @@ fn has_command(items: &[Item]) -> bool {
 
 /// 绘制菜单项列表。子菜单递归展开，行为与上游 WindTerm 的 `Menu::popup` 一致。
 /// 点击先入队再关闭菜单，避免在弹出层里改状态。
+///
+/// 既有菜单栏入口：不带覆盖，行为与扩展前逐字节一致。
 pub(in crate::ui) fn draw_menu_items(win: &mut TerminalWindow, ui: &mut egui::Ui, items: &[Item]) {
+    draw_menu_items_with(win, ui, items, &Overrides::default());
+}
+
+/// 与 [`draw_menu_items`] 同一套渲染 / 交互，多带一张覆盖表。
+///
+/// 标签右键需要「右键那条的下标」「每个颜色的 slot」「没能力的行灰掉」，
+/// 这些纯 `Item` 表达不了；覆盖只在这一层生效，不碰纯层菜单数据，也不改
+/// 既有调用点。子菜单递归时把同一张表带下去（颜色子菜单靠它逐行带 slot）。
+pub(in crate::ui) fn draw_menu_items_with(win: &mut TerminalWindow, ui: &mut egui::Ui,
+    items: &[Item], over: &Overrides) {
     apply_popup_style(ui);
     // 宽度**在这里钉死**，生产路径与夹具共用同一句：`ui.menu_button` 的弹层是
     // 一个 `Area`，egui 用 `spacing.menu_width`（默认 400）当它的 `default_width`，
@@ -178,16 +193,17 @@ pub(in crate::ui) fn draw_menu_items(win: &mut TerminalWindow, ui: &mut egui::Ui
         cells: widest_cells(win, items),
     };
     let mut positions = row_positions(win, items).into_iter();
+    let target = over.target_slot().unwrap_or_else(|| win.active_slot());
     for item in items {
         match item {
-            Item::Action { label, id } => {
-                draw_action_row(win, ui, label, id, CheckCell::None, look, positions.next().flatten())
-            }
+            Item::Action { label, id } => draw_action_row(win, ui, label, id,
+                CheckCell::None, look, positions.next().flatten(), over.get(label), target),
             Item::Check { label, id, checked } => {
                 // 先算勾再进 `&mut` 那一侧：`live_check` 只借 `&TerminalWindow`，
                 // 在实参位置调用会与外层的 `&mut` 撞车（E0502）。
                 let cell = check_cell(win, id, *checked);
-                draw_action_row(win, ui, label, id, cell, look, positions.next().flatten())
+                draw_action_row(win, ui, label, id, cell, look,
+                    positions.next().flatten(), over.get(label), target)
             }
             Item::Separator => menu_separator(ui),
             // 一条命令都没有的子菜单不画成能点开的样子。
@@ -254,7 +270,7 @@ pub(in crate::ui) fn draw_menu_items(win: &mut TerminalWindow, ui: &mut egui::Ui
                 let saved = ui.spacing().button_padding;
                 ui.spacing_mut().button_padding = egui::vec2(MENU_ROW_PAD_X, MENU_ROW_PAD_Y);
                 let _ = ui.menu_button(egui::WidgetText::from(title_job), |ui| {
-                    draw_menu_items(win, ui, items);
+                    draw_menu_items_with(win, ui, items, over);
                 });
                 ui.spacing_mut().button_padding = saved;
             }

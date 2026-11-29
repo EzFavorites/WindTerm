@@ -139,6 +139,74 @@ mod tests {
         assert!(!should_eat(true, true));
         assert!(!should_eat(false, false));
         assert!(!should_eat(false, true));
+
+        // 同一枚裸 Enter 走完整 draw()：前置门控里锁屏 / 确认弹窗要读它，
+        // 连接态要留给 PTY，断开态才归重连。park_enter 摘得太早就会全错。
+        fn enter() -> egui::Event {
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }
+        }
+        fn frame(win: &mut TerminalWindow, ctx: &egui::Context, events: Vec<egui::Event>) {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 760.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| win.draw(ctx),
+            );
+        }
+        fn window(ctx: &egui::Context) -> TerminalWindow {
+            use crate::ui::lifecycle_test_support::{fake_tab, window_with, CloseCount};
+            let pool = std::sync::Arc::new(term_session::SessionPool::new());
+            window_with(
+                pool.clone(),
+                ctx,
+                vec![fake_tab(&pool, ctx, 0, &CloseCount::default())],
+            )
+        }
+
+        crate::ui::lifecycle_test_support::with_temp_profile(|| {
+            let ctx = egui::Context::default();
+
+            // ① 确认弹窗：Enter = CANCEL_DEFAULT（No），不重连也不漏进 PTY。
+            let mut win = window(&ctx);
+            win.confirm.pending = Some(crate::ui::dialogs::confirm::ConfirmClose::Tab(
+                win.tabs[0].identity,
+            ));
+            let baseline = win.reconnect.next_gen();
+            frame(&mut win, &ctx, vec![enter()]);
+            assert!(win.confirm.pending.is_none(), "确认弹窗的 Enter 必须走到 CANCEL_DEFAULT");
+            assert!(!win.reconnect.stale(baseline), "确认弹窗的 Enter 不该重连");
+
+            // ② 锁屏：先给密码框焦点，再按 Enter 提交并解锁。
+            let mut win = window(&ctx);
+            win.view.lock.locked = true;
+            frame(&mut win, &ctx, Vec::new());
+            win.lock_password = "correct-horse-battery-staple".into();
+            frame(&mut win, &ctx, vec![enter()]);
+            assert!(!win.view.lock.locked, "锁屏 Enter 必须能提交密码并解锁");
+
+            // ③ 连接态：Enter 不触发重连（原样留给终端写 \r）。
+            let mut win = window(&ctx);
+            let baseline = win.reconnect.next_gen();
+            frame(&mut win, &ctx, vec![enter()]);
+            assert!(!win.reconnect.stale(baseline), "连接态 Enter 不重连");
+
+            // ④ 断开态：banner 可见，Enter 才归重连。
+            win.tabs[0].close();
+            let baseline = win.reconnect.next_gen();
+            frame(&mut win, &ctx, vec![enter()]);
+            assert!(win.reconnect.stale(baseline), "断开态 Enter 才重连");
+        });
     }
 
     /// 脚本编辑器带 `TextEdit`，开着时必须留在白名单里；关掉后不能再占白名单。

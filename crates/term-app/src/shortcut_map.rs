@@ -147,6 +147,8 @@ pub const DEFAULT_BINDINGS: &[BindingRow] = &[
     BindingRow { id: "Window.ActivateNextView", chord: "Cmd+PgDown" },
     BindingRow { id: "Window.ActivatePreviousView", chord: "Cmd+PgUp" },
     BindingRow { id: "Terminal.TabReopenClosed", chord: "Cmd+Shift+T" },
+    // 标签右键 Duplicate Session 的原版右列快捷键：既是展示也是真派发。
+    BindingRow { id: "Terminal.TabDuplicate", chord: "Ctrl+Shift+D" },
     BindingRow { id: "Window.WindowList", chord: "Cmd+Shift+I" },
     // Tmux-Integration 文档的四个面板快捷键：Alt+X 杀当前窗格、Alt+方向键选窗格。
     // 都是无目标命令，作用对象是 tmux 的当前窗格（由 tmux 自己解析）。
@@ -453,6 +455,10 @@ mod tests {
     fn platform_switch_only_changes_the_primary_modifier_label() {
         let map = KeyBindingMap::new(&[], Platform::Macos);
         assert_eq!(map.display("Text.Find"), "Meta+F");
+        // 标签右键那一行右列：展示与真派发都在，不再是空字符串。
+        assert_eq!(map.display("Terminal.TabDuplicate"), "Ctrl+Shift+D");
+        let dup = shortcuts::parse_chord_seq("Ctrl+Shift+D").expect("可解析");
+        assert_eq!(map.dispatch(&dup), Some("Terminal.TabDuplicate"));
         assert_eq!(map.display("Window.ToggleFocusMode"), "Ctrl+Return");
         assert_eq!(
             map.display("Window.SplitViewHorizontally"),
