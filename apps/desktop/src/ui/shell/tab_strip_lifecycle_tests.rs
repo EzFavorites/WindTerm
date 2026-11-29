@@ -83,15 +83,12 @@ fn close_tab_removes_the_live_local_shell_session_from_the_pool() {
     win.tabs[0].close();
 }
 
-/// 退出路径用的 `close_all_sessions()`：会话全收口，但**不**补 fallback。
+/// 退出路径用的 `close_all_sessions()`：会话全收口，不补 fallback。
 ///
-/// `close_all_tabs()` 末尾那句 `ensure_tab()` 是给「Close All Views」用的——界面上
-/// 要留一个能继续敲的窗格。退出时补一条本地 shell 等于「刚 fork 一个进程就为它
-/// 送终」，所以 `main.rs::on_exit` 走这一条。两条路径的差别就是这一个断言：
-/// `close_all_tabs` 之后 `tabs.len() == 1`（见上一条），这里必须是 0。
-///
-/// `on_exit` 本体没法在单测里构造（要 `eframe::CreationContext` + `Frame`），
-/// 所以把它委托的这一步单独钉住。
+/// 「Close All Views」走的 `close_all_tabs()` 现在也是关空就是空窗口，两条路径
+/// 只差 `sync_input::leave_all` 那一段——都不再自动造一条 Local Shell。
+/// `main.rs::on_exit` 走这一条；`on_exit` 本体没法在单测里构造（要
+/// `eframe::CreationContext` + `Frame`），所以把它委托的这一步单独钉住。
 #[test]
 fn close_all_sessions_closes_every_session_and_leaves_no_fallback() {
     let pool = std::sync::Arc::new(term_session::SessionPool::new());
@@ -115,7 +112,7 @@ fn close_all_sessions_closes_every_session_and_leaves_no_fallback() {
 }
 
 /// 真本地 shell × 3：`close_all_tabs()` 之后三条旧会话全部从池中除名，
-/// 且 `ensure_tab()` 补出的 fallback 本地 shell 是**可用**的（在册、可写、挂了 tee）。
+/// 窗口里**一条标签都不剩**——不再凭空冒出 `Local Shell`。
 #[test]
 fn close_all_tabs_removes_every_live_session_and_ensure_tab_stays_usable() {
     let pool = std::sync::Arc::new(term_session::SessionPool::new());
@@ -135,19 +132,11 @@ fn close_all_tabs_removes_every_live_session_and_ensure_tab_stays_usable() {
     for id in &old_ids {
         assert_gone(&pool, *id, "close_all_tabs");
     }
-    // fallback：ensure_tab 补出的是一条**新**本地 shell，不是旧会话的残留。
-    assert_eq!(win.tabs.len(), 1, "关空后必须补一条");
+    // Close All Views 之后就是空窗口：旧会话全没，也没有新的 fallback。
+    assert!(win.tabs.is_empty(), "关空就是空窗口，不许自动造 Local Shell");
     assert_eq!(win.active_slot(), 0);
     assert!(win.layout.is_single(), "关空后布局回到单窗格");
     assert!(win.tab_colors.is_empty());
-    assert_eq!(win.tabs[0].config.protocol, Protocol::Shell);
-    let fallback = win.tabs[0].session.expect("fallback 本地 shell 应当起来了");
-    assert!(!old_ids.contains(&fallback), "fallback 必须是新会话，不是旧 id");
-    assert!(pool.send(fallback, b"x"), "fallback 会话必须在册且可写");
-    assert!(pool.screen(fallback).is_some(), "fallback 必须给得出屏幕事实");
-    assert!(win.tabs[0].raw.tap.is_some(), "fallback 也挂上了 tee");
-
-    win.tabs[0].close();
 }
 
 /// 假通道版 `close_tab`：除池之外，还要能证伪「没摘 tee」。
@@ -194,7 +183,7 @@ fn close_tab_detaches_the_tee_and_closes_the_injected_channel() {
     eventually("收尾：第二条假通道也关掉", || second.get() == 1);
 }
 
-/// 假通道版 `close_all_tabs`：三条 tee 全摘、三条通道全关，fallback 仍可用。
+/// 假通道版 `close_all_tabs`：三条 tee 全摘、三条通道全关，窗口空着。
 #[test]
 fn close_all_tabs_detaches_every_tee_and_closes_every_injected_channel() {
     let pool = std::sync::Arc::new(term_session::SessionPool::new());
@@ -234,13 +223,8 @@ fn close_all_tabs_detaches_every_tee_and_closes_every_injected_channel() {
             matches!(probe.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected))
         });
     }
-    // fallback 本地 shell 仍然可用，没有因为收口被弄坏。
-    assert_eq!(win.tabs.len(), 1);
+    // 关空就是空窗口：没有 fallback，也没有任何残留会话。
+    assert!(win.tabs.is_empty(), "关空后不许自动造 Local Shell");
     assert_eq!(win.active_slot(), 0);
     assert!(win.layout.is_single());
-    assert_eq!(win.tabs[0].config.protocol, Protocol::Shell);
-    let fallback = win.tabs[0].session.expect("fallback 本地 shell 应当起来了");
-    assert!(pool.send(fallback, b"x"));
-    assert!(pool.screen(fallback).is_some());
-    win.tabs[0].close();
 }

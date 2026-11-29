@@ -37,214 +37,360 @@ pub(in crate::ui) fn rename_tab_action() -> Action {
     Action::Center(CenterAction::Open(CenterPage::SessionSettings))
 }
 
-/// 右键菜单的一行：左侧标签、右侧快捷键，禁用项照原版灰掉。
+/// 一行菜单的**投影层覆盖**：纯 `Item` 只说 label / id，标签右键还要带
+/// 「右键的是哪一条」的下标、颜色 slot、色块、勾选态与自定义落地回调。
 ///
-/// 不往文案里拼快捷键字符串——那样快捷键会跟着标签一起左对齐，和原版那张
-/// 右对齐的菜单对不上。按钮本体空文本、文字自己画，命中区仍是整行宽度。
-fn menu_row(ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
-    let width = ui.available_width().clamp(120.0, 320.0);
-    let resp = ui.add_enabled(
-        enabled,
-        egui::Button::new("").min_size(egui::vec2(width, 18.0)),
-    );
-    let rect = resp.rect;
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let fg = if enabled { strong_text() } else { egui::Color32::from_gray(0x80) };
-    let p = ui.painter();
-    p.text(
-        egui::pos2(rect.left() + 6.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        font.clone(),
-        fg,
-    );
-    if !shortcut.is_empty() {
-        p.text(
-            egui::pos2(rect.right() - 6.0, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            shortcut,
-            font,
-            egui::Color32::from_gray(0x99),
-        );
-    }
-    resp.clicked()
+/// 不把它们塞进 `term_app::menu::Item`：纯层不认识窗口下标，也不认识带参数的
+/// `Action`。与纯层同构并列，既有菜单栏一棵树都不带覆盖，行为逐字节不变。
+pub(in crate::ui) type MenuRun = fn(&mut TerminalWindow, usize, usize);
+
+#[derive(Default)]
+pub(in crate::ui) struct RowOverride {
+    /// 有值时点这一行派发这个强类型 `Action`，不走 `win.dispatch(id)`。
+    pub action: Option<Action>,
+    /// 已有 `Action` 表达不了的落地（加入同步通道 / 移到指定组）走这里。
+    pub run: Option<MenuRun>,
+    /// 回调的第三个参数（通道号 / 分组序号）。
+    pub payload: usize,
+    /// 强制灰化（`Item::Action` 本身没有「此刻不可用」这一态）。
+    pub disabled: bool,
+    /// 颜色名左侧的小色块。
+    pub swatch: Option<egui::Color32>,
+    /// 覆盖勾选框（Move To Group ▸ 的当前组）。
+    pub check: Option<bool>,
 }
 
-fn strong_text() -> egui::Color32 {
-    crate::theme::chrome(term_core::theme::CHROME_SCALE.text_strong)
+/// 按 label 索引的一级覆盖表。同一级菜单里 label 唯一（标签右键那棵已核过）。
+#[derive(Default)]
+pub(in crate::ui) struct Overrides {
+    rows: Vec<(&'static str, RowOverride)>,
+    target_slot: Option<usize>,
+}
+
+impl Overrides {
+    pub(in crate::ui) fn new() -> Self {
+        Self::default()
+    }
+
+    /// `action = None` 表示不改派发路径，只改灰化。
+    pub(in crate::ui) fn row(self, label: &'static str, action: Option<Action>, disabled: bool) -> Self {
+        self.with(label, RowOverride { action, ..RowOverride::default() }) .with_disabled(label, disabled)
+    }
+
+    /// 用自定义回调落地一行；`payload` 原样交给回调。
+    pub(in crate::ui) fn run(self, label: &'static str, run: MenuRun, payload: usize) -> Self {
+        self.with(label, RowOverride { run: Some(run), payload, ..RowOverride::default() })
+    }
+
+    fn with(mut self, label: &'static str, row: RowOverride) -> Self {
+        match self.rows.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, existing)) => *existing = row,
+            None => self.rows.push((label, row)),
+        }
+        self
+    }
+
+    pub(in crate::ui) fn swatch(mut self, label: &'static str, color: egui::Color32) -> Self {
+        if let Some((_, row)) = self.rows.iter_mut().find(|(l, _)| *l == label) { row.swatch = Some(color) }
+        self
+    }
+
+    pub(in crate::ui) fn check(mut self, label: &'static str, on: bool) -> Self {
+        if let Some((_, row)) = self.rows.iter_mut().find(|(l, _)| *l == label) { row.check = Some(on) }
+        self
+    }
+
+    pub(in crate::ui) fn with_disabled(mut self, label: &'static str, disabled: bool) -> Self {
+        if let Some((_, row)) = self.rows.iter_mut().find(|(l, _)| *l == label) { row.disabled = disabled }
+        self
+    }
+
+    /// 右键目标的标签下标；未设时系统与菜单栏一样取活动标签。
+    pub(in crate::ui) fn target(mut self, index: usize) -> Self {
+        self.target_slot = Some(index);
+        self
+    }
+
+    pub(in crate::ui) fn get(&self, label: &str) -> Option<&RowOverride> {
+        self.rows.iter().find(|(l, _)| *l == label).map(|(_, r)| r)
+    }
+
+    pub(in crate::ui) fn target_slot(&self) -> Option<usize> {
+        self.target_slot
+    }
+}
+
+/// 从纯层菜单数据表按 label 取命令 ID。
+///
+/// `ui/` 不许硬编码命令 ID（verify.sh 4e），而 `draw_menu_items` 的树要带 id
+/// 才能算列宽 / 快捷键；纯层两张表（`menus()` 与 `SHADOW_ENTRIES`）已是唯一
+/// 出处，这里只是按显示文案反查，不新增任何 ID 字面量。
+fn id_from_tree(items: &[Item], label: &'static str) -> Option<&'static str> {
+    for item in items {
+        match item {
+            Item::Action { label: l, id } | Item::Check { label: l, id, .. } if *l == label => {
+                return Some(*id)
+            }
+            Item::Submenu { items, .. } => {
+                if let Some(id) = id_from_tree(items, label) {
+                    return Some(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 右键菜单的 label → 纯层命令 ID。别名只换查表的 label，不造新 ID。
+fn menu_id(label: &'static str) -> &'static str {
+    let lookup = match label {
+        "Set Tab Color" => "Tab Color",
+        "Close All Views But Active" | "Close All Views To The Right" => "Close Others",
+        "Reopen Closed View" => "Reopen Closed",
+        "Rename View" => "Session Settings",
+        other => other,
+    };
+    term_app::menu::menus()
+        .iter()
+        .find_map(|menu| id_from_tree(&menu.items, lookup))
+        .or_else(|| {
+            term_app::tab::SHADOW_ENTRIES
+                .iter()
+                .find(|entry| entry.label == lookup)
+                .map(|entry| entry.id)
+        })
+        .unwrap_or_else(|| term_app::tab::SHADOW_ENTRIES[0].id)
+}
+
+/// Move To Group ▸ 的分组字母（PaneId 身份派生；超过 26 格的极端布局不列）。
+const GROUP_LETTERS: [&str; 26] = [
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+];
+
+/// 现存的分组字母 + 序号 + 右键那条标签所在的组是否为它。
+fn tab_groups(win: &TerminalWindow, index: usize) -> Vec<(&'static str, usize, bool)> {
+    let id = win.tabs.get(index).map(|t| t.identity).unwrap_or(0);
+    let current = win.pane_of_session(id);
+    win.layout
+        .leaf_panes()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, pane)| {
+            GROUP_LETTERS.get(i).map(|letter| (*letter, i, Some(pane) == current))
+        })
+        .collect()
+}
+
+/// 加入 / 离开同步输入通道。纯层 `sync_input` 已有 4 条通道的成员表，
+/// 右键菜单直接写它；没接到 PTY 风扇出前也不会造假「已同步」的勾选。
+fn sync_join(win: &mut TerminalWindow, index: usize, channel: usize) {
+    let Some(id) = win.tabs.get(index).map(|t| t.identity) else { return };
+    term_app::sync_input::join(&mut win.view, channel, id);
+}
+
+fn sync_leave_all(win: &mut TerminalWindow, index: usize, _: usize) {
+    let Some(id) = win.tabs.get(index).map(|t| t.identity) else { return };
+    term_app::sync_input::leave_all(&mut win.view, id);
+}
+
+/// Split To Group ▸ 的四个方位：左 / 上要把新组放到 first 而不是 second。
+fn split_to_group(win: &mut TerminalWindow, _: usize, dir: usize) {
+    let horizontal = dir < 2;
+    win.split_view(horizontal, true);
+    if dir == 0 || dir == 2 {
+        if let Layout::Split { first, second, .. } = &mut win.layout {
+            std::mem::swap(first, second);
+        }
+    }
+}
+
+/// Move To Group ▸：把右键那条标签从当前窗格移到序号对应的窗格。
+fn move_to_group(win: &mut TerminalWindow, index: usize, ordinal: usize) {
+    let Some(id) = win.tabs.get(index).map(|t| t.identity) else { return };
+    let Some(from) = win.pane_of_session(id) else { return };
+    let Some(to) = win.layout.leaf_panes().into_iter().nth(ordinal) else { return };
+    if from == to {
+        return;
+    }
+    let removed = match win.pane_groups.get_mut(&from) {
+        Some(group) => {
+            let before = group.order.len();
+            group.order.retain(|member| *member != id);
+            if group.active == id {
+                group.active = group.order.first().copied().unwrap_or(0);
+            }
+            before != group.order.len()
+        }
+        None => false,
+    };
+    if !removed {
+        return;
+    }
+    if win.pane_groups.get(&from).is_some_and(|g| g.order.is_empty()) {
+        win.layout.close_leaf(from);
+        win.pane_groups.remove(&from);
+    }
+    let group = win.pane_groups.entry(to).or_insert_with(|| PaneGroup {
+        order: Vec::new(),
+        active: id,
+    });
+    if !group.order.contains(&id) {
+        group.order.push(id);
+    }
+    group.active = id;
+    win.active = Some(id);
+    win.ctx.request_repaint();
+    win.pending_save_layout = true;
+}
+
+/// 原版 17 组的菜单树：**只用** `menu_items::Item`（Action / Check / Separator / Submenu）。
+/// 四张原版子菜单逐项列出；没接线的行走覆盖表的灰化，不造假开关。
+fn tab_menu_items(groups: &[(&'static str, usize, bool)]) -> Vec<Item> {
+    let color_id = menu_id("Set Tab Color");
+    let mut colors = vec![
+        Item::Action { label: "Color…", id: color_id },
+        Item::Separator,
+    ];
+    for (name, ..) in term_core::config::TAB_COLORS.iter().skip(1) {
+        colors.push(Item::Action { label: name, id: color_id });
+    }
+    colors.push(Item::Separator);
+    colors.push(Item::Action { label: "Empty", id: color_id });
+    let sync_id = menu_id("Session Settings");
+    let sync = ["Join Channel A", "Join Channel B", "Join Channel C", "Join Channel D"]
+        .into_iter()
+        .map(|label| Item::Action { label, id: sync_id })
+        .chain(std::iter::once(Item::Separator))
+        .chain(std::iter::once(Item::Action { label: "Leave All Channels", id: sync_id }))
+        .collect();
+    let split_id = menu_id("Session Settings");
+    let split = ["Left Group", "Right Group", "Top Group", "Bottom Group"]
+        .into_iter()
+        .map(|label| Item::Action { label, id: split_id })
+        .collect();
+    let move_id = menu_id("Set Tab Color");
+    let move_items = groups
+        .iter()
+        .map(|(letter, ..)| Item::Check {
+            label: letter,
+            id: move_id,
+            checked: term_app::menu::CheckState::Fixed(false),
+        })
+        .collect();
+    vec![
+        // 1. Set Tab Color ▸（Color… / 12 色 / Empty）
+        Item::Submenu { label: "Set Tab Color", items: colors },
+        // 2. Sync Input ▸（4 条通道 + Leave All）
+        Item::Submenu { label: "Sync Input", items: sync },
+        // 3. Rename View
+        Item::Action { label: "Rename View", id: menu_id("Session Settings") },
+        Item::Separator,
+        // 4/5. Duplicate Session / Duplicate SSH Channel（灰）
+        Item::Action { label: "Duplicate Session", id: menu_id("Duplicate Session") },
+        Item::Action { label: "Duplicate SSH Channel", id: menu_id("Duplicate Session") },
+        Item::Separator,
+        // 6/7. Copy Session Name / Copy Session Url
+        Item::Action { label: "Copy Session Name", id: menu_id("Copy Session Name") },
+        Item::Action { label: "Copy Session URL", id: menu_id("Copy Session URL") },
+        Item::Separator,
+        // 8/9. Reconnect Session / Save Session
+        Item::Action { label: "Reconnect Session", id: menu_id("Reconnect Session") },
+        Item::Action { label: "Save Session", id: menu_id("Save Session") },
+        Item::Separator,
+        // 10/11. Split View Horizontally / Vertically
+        Item::Action { label: "Split View Horizontally", id: menu_id("Split View Horizontally") },
+        Item::Action { label: "Split View Vertically", id: menu_id("Split View Vertically") },
+        Item::Separator,
+        // 12/13. Split To Group ▸ / Move To Group ▸
+        Item::Submenu { label: "Split To Group", items: split },
+        Item::Submenu { label: "Move To Group", items: move_items },
+        Item::Separator,
+        // 14~17. Close View / All / But Active / To The Right（最后一条灰）
+        Item::Action { label: "Close View", id: menu_id("Close View") },
+        Item::Action { label: "Close All Views", id: menu_id("Close All Views") },
+        Item::Action { label: "Close All Views But Active", id: menu_id("Close All Views But Active") },
+        Item::Action { label: "Close All Views To The Right", id: menu_id("Close All Views But Active") },
+        Item::Separator,
+        Item::Action { label: "Reopen Closed View", id: menu_id("Reopen Closed View") },
+        Item::Separator,
+        Item::Action { label: "Session Settings", id: menu_id("Session Settings") },
+    ]
+}
+
+/// 右键专属的覆盖表：目标下标 / 颜色 slot 与色块 / 通道与分组回调 /
+/// 当前组勾选 / 没能力行的灰化。纯 `Item` 树一个字段都不改。
+fn tab_menu_overrides(
+    index: usize,
+    has_closed: bool,
+    groups: &[(&'static str, usize, bool)],
+) -> Overrides {
+    let color = |slot| Some(Action::Tab(TabAction::Color { target: Some(index), slot }));
+    let mut over = Overrides::new().target(index).row("Color…", None, true);
+    for (i, (name, r, g, b)) in term_core::config::TAB_COLORS.iter().enumerate().skip(1) {
+        over = over
+            .row(name, color(Some(i)), false)
+            .swatch(name, egui::Color32::from_rgb(*r, *g, *b));
+    }
+    over = over
+        .row("Empty", color(None), false)
+        .row("Rename View", Some(rename_tab_action()), false)
+        .row("Session Settings", Some(rename_tab_action()), false)
+        .row("Duplicate Session", Some(Action::Tab(TabAction::Duplicate { target: Some(index) })), false)
+        .row("Duplicate SSH Channel", None, true)
+        .row("Reconnect Session", Some(Action::Shell(ShellAction::ReconnectSession)), false)
+        .row("Close View", Some(Action::Tab(TabAction::Close { target: Some(index) })), false)
+        .row("Close All Views", Some(Action::Tab(TabAction::CloseAll)), false)
+        .row("Close All Views But Active", Some(Action::Tab(TabAction::CloseOthers { target: Some(index) })), false)
+        .row("Close All Views To The Right", None, true)
+        .row("Reopen Closed View", Some(Action::Tab(TabAction::Reopen)), !has_closed);
+    for (n, label) in ["Join Channel A", "Join Channel B", "Join Channel C", "Join Channel D"]
+        .into_iter()
+        .enumerate()
+    {
+        over = over.run(label, sync_join, n);
+    }
+    over = over
+        .run("Leave All Channels", sync_leave_all, 0)
+        .run("Left Group", split_to_group, 0)
+        .run("Right Group", split_to_group, 1)
+        .run("Top Group", split_to_group, 2)
+        .run("Bottom Group", split_to_group, 3);
+    for (letter, ordinal, checked) in groups {
+        over = over.run(letter, move_to_group, *ordinal).check(letter, *checked);
+    }
+    over
 }
 
 impl TerminalWindow {
-    /// 标签上的右键菜单。收集动作，循环画完再落地，避免借着 `self.tabs` 改它。
-    pub(in crate::ui) fn draw_tab_context_menu(&mut self, resp: &egui::Response, index: usize, is_active: bool) {
-        // 私有 `Work` 枚举已提升为 `term_app::tab::TabAction`。
-        // 右键菜单收集的是**意图**，画完统一派发；落地由 `reduce` →
-        // `Effect::Tab` → `ui/effects.rs::apply_tab_action` 完成，
-        // 不再在闭包外直接改 `TerminalWindow` 的字段。
-        let mut work: Vec<Action> = Vec::new();
-        let mut rename_target: Option<usize> = None;
-        // 文案在闭包外取好：闭包里还要借 `self.closed_sessions`，别把 `self`
-        // 的另一份只读借用混进去（借用纪律）。
-        let lang = self.lang();
-        let tr = |en: &'static str| t(lang, en);
-        // 顺序 / 分组按原版 WindTerm 的 17 组对齐；没有对应能力的行灰掉，不造假开关。
-        let set_color = tr("Set Tab Color");
-        let sync_input = tr("Sync Input");
-        let rename_view = tr("Rename View");
-        let duplicate = tr("Duplicate Session");
-        let duplicate_ssh = tr("Duplicate SSH Channel");
-        let copy_name = tr("Copy Session Name");
-        let copy_url = tr("Copy Session URL");
-        let reconnect = tr("Reconnect Session");
-        let save = tr("Save Session");
-        let split_h = tr("Split View Horizontally");
-        let split_v = tr("Split View Vertically");
-        let split_group = tr("Split To Group");
-        let move_group = tr("Move To Group");
-        let close_view = tr("Close View");
-        let close_all = tr("Close All Views");
-        let close_others = tr("Close All Views But Active");
-        let close_right = tr("Close All Views To The Right");
-        let reopen = tr("Reopen Closed View");
-        let settings = tr("Session Settings");
-        let default_color = tr("Default");
-        let color_names: Vec<&'static str> = term_core::config::TAB_COLORS
-            .iter()
-            .skip(1)
-            .map(|(name, ..)| tr(name))
-            .collect();
-        let closed = self.closed_sessions.last().cloned();
-        let has_closed = !self.closed_sessions.is_empty();
-        // 挂在标签 Response 上：右键才出现，标签栏不会多一个可见按钮。
+    /// 标签上的右键菜单。
+    ///
+    /// 菜单本体**完全**交给系统统一的 `menu_items::draw_menu_items_with`：
+    /// 助记下划线、快捷键右对齐、分隔线、灰化、子菜单展开都由那一个组件负责。
+    /// 这里只提供纯 `Item` 树与一张覆盖表（目标下标 / 颜色 slot / 灰行），
+    /// 不再自己用 `painter.text` 画标签和快捷键——那正是文字与快捷键叠一行的根因。
+    /// 仍挂在标签 `resp.context_menu` 上；分屏标签走同一条路径（见 pane_chrome）。
+    pub(in crate::ui) fn draw_tab_context_menu(
+        &mut self,
+        resp: &egui::Response,
+        index: usize,
+        _is_active: bool,
+    ) {
+        let groups = tab_groups(self, index);
+        let items = tab_menu_items(&groups);
+        let over = tab_menu_overrides(index, !self.closed_sessions.is_empty(), &groups);
         resp.context_menu(|ui| {
-            // 1. Set Tab Color ▸ / Sync Input ▸ / Rename View
-            ui.menu_button(set_color, |ui| {
-                if menu_row(ui, default_color, "", true) {
-                    work.push(Action::Tab(TabAction::Color { target: Some(index), slot: None }));
-                    ui.close_menu();
+            // Rename View / Session Settings 走既有属性对话框，对话框读的是
+            // `selected_session`。菜单打开时先按右键那条标签选中对应会话，
+            // 名字对不上时保留原选中项，绝不把别的会话改名。
+            if let Some(name) = self.tabs.get(index).map(|t| t.config.name.clone()) {
+                if let Some(slot) = self.sessions.iter().position(|s| s.name == name) {
+                    self.selected_session = slot;
                 }
-                for (i, (_, r, g, b)) in term_core::config::TAB_COLORS.iter().enumerate().skip(1) {
-                    let color = egui::Color32::from_rgb(*r, *g, *b);
-                    let name = color_names[i - 1];
-                    let resp = ui.add(egui::Button::new(egui::RichText::new(name).color(color)));
-                    if resp.clicked() {
-                        work.push(Action::Tab(TabAction::Color {
-                            target: Some(index),
-                            slot: Some(i),
-                        }));
-                        ui.close_menu();
-                    }
-                }
-            });
-            ui.menu_button(sync_input, |ui| {
-                // 同步输入通道尚未接线：只画灰掉的占位行，不给假开关。
-                let _ = menu_row(ui, tr("None"), "", false);
-            });
-            if menu_row(ui, rename_view, "", true) {
-                // 本地标签改名：打开既有会话属性对话框，不造新设置字段。
-                rename_target = Some(index);
-                work.push(rename_tab_action());
-                ui.close_menu();
             }
-            ui.separator();
-            // 3. Duplicate Session / Duplicate SSH Channel（灰）
-            if menu_row(ui, duplicate, "Ctrl+Shift+D", true) {
-                work.push(Action::Tab(TabAction::Duplicate { target: Some(index) }));
-                ui.close_menu();
-            }
-            let _ = menu_row(ui, duplicate_ssh, "", false);
-            ui.separator();
-            // 5. Copy Session Name / Copy Session Url
-            if menu_row(ui, copy_name, "", true) {
-                work.push(Action::Tab(TabAction::CopyName));
-                ui.close_menu();
-            }
-            if menu_row(ui, copy_url, "", true) {
-                work.push(Action::Tab(TabAction::CopyUrl));
-                ui.close_menu();
-            }
-            ui.separator();
-            // 7. Reconnect Session (Return) / Save Session (Meta+S)
-            if menu_row(ui, reconnect, "Return", true) {
-                work.push(Action::Shell(ShellAction::ReconnectSession));
-                ui.close_menu();
-            }
-            if menu_row(ui, save, "Meta+S", true) {
-                work.push(Action::Center(CenterAction::Open(CenterPage::Save)));
-                ui.close_menu();
-            }
-            ui.separator();
-            // 9. Split View Horizontally / Vertically
-            if menu_row(ui, split_h, "Alt+W, Alt+H", true) {
-                work.push(Action::Tab(TabAction::Split { horizontal: true }));
-                ui.close_menu();
-            }
-            if menu_row(ui, split_v, "Alt+W, Alt+V", true) {
-                work.push(Action::Tab(TabAction::Split { horizontal: false }));
-                ui.close_menu();
-            }
-            ui.separator();
-            // 11. Split To Group ▸ / Move To Group ▸（没有对应能力时灰掉）
-            ui.menu_button(split_group, |ui| {
-                let _ = menu_row(ui, tr("None"), "", false);
-            });
-            ui.menu_button(move_group, |ui| {
-                let _ = menu_row(ui, tr("None"), "", false);
-            });
-            ui.separator();
-            // 13. Close View / Close All Views / But Active / To The Right
-            if menu_row(ui, close_view, "Meta+Shift+W", true) {
-                work.push(Action::Tab(TabAction::Close { target: Some(index) }));
-                ui.close_menu();
-            }
-            if menu_row(ui, close_all, "", true) {
-                work.push(Action::Tab(TabAction::CloseAll));
-                ui.close_menu();
-            }
-            if menu_row(ui, close_others, "", true) {
-                work.push(Action::Tab(TabAction::CloseOthers { target: Some(index) }));
-                ui.close_menu();
-            }
-            let _ = menu_row(ui, close_right, "", false);
-            ui.separator();
-            // 15. Reopen Closed View（最近一条会话名跟在后面）
-            let reopen_label = match &closed {
-                Some(name) => format!("{reopen} ({name})"),
-                None => reopen.to_string(),
-            };
-            if menu_row(ui, &reopen_label, "Meta+Shift+T", has_closed) {
-                work.push(Action::Tab(TabAction::Reopen));
-                ui.close_menu();
-            }
-            ui.separator();
-            // 17. Session Settings…
-            if menu_row(ui, settings, "", true) {
-                rename_target = Some(index);
-                work.push(rename_tab_action());
-                ui.close_menu();
-            }
-            let _ = is_active;
+            super::menu_items::draw_menu_items_with(self, ui, &items, &over);
         });
-        // 属性对话框读的是 `selected_session`，所以先把右键那条标签对应的
-        // 会话选中；名字对不上时保留原选中项，绝不把别的会话改名。
-        if let Some(i) = rename_target {
-            let name = self.tabs.get(i).map(|t| t.config.name.clone());
-            if let Some(name) = name {
-                if let Some(idx) = self.sessions.iter().position(|s| s.name == name) {
-                    self.selected_session = idx;
-                }
-            }
-        }
-        // 每一个 `Action` 都走 `reduce` → `Effect::Tab` → `apply_tab_action`。
-        // 菜单这里一个字段都不写：改标签列表的只有投影层的落地方法。
-        // `context_menu` 每帧都要注册（菜单开着时才画得出来），所以只有真的
-        // 点了某项才落盘；否则每帧一次 `save_layout` 会把布局文件写爆。
-        if !work.is_empty() {
-            for action in work {
-                self.dispatch_action(action);
-            }
-            self.save_layout();
-        }
     }
 
     /// 记进「最近关闭」再关。`close_tab` 是标签栏 × 与菜单共用的那条路径。

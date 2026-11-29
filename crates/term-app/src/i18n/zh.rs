@@ -497,6 +497,30 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "Magenta" => "品红",
         "Grey" => "灰",
         "White" => "白",
+        // 标签右键 Set Tab Color ▸ 的原版 12 色 + 自定义 / 清除。
+        "Color…" => "颜色…",
+        "Dark Cyan" => "深青",
+        "Deep Pink" => "深粉",
+        "Forest Green" => "森林绿",
+        "Goldenrod" => "金菊黄",
+        "Indian Red" => "印度红",
+        "Medium Orchid" => "中兰紫",
+        "Medium Slate Blue" => "中板岩蓝",
+        "Olive" => "橄榄绿",
+        "Royal Blue" => "品蓝",
+        "Steel Blue" => "钢蓝",
+        "Empty" => "清除",
+        // 标签右键 Sync Input ▸：四条通道 + 全部离开。
+        "Join Channel A" => "加入通道 A",
+        "Join Channel B" => "加入通道 B",
+        "Join Channel C" => "加入通道 C",
+        "Join Channel D" => "加入通道 D",
+        "Leave All Channels" => "离开所有通道",
+        // 标签右键 Split To Group ▸：四个方位。
+        "Left Group" => "左侧组",
+        "Right Group" => "右侧组",
+        "Top Group" => "上方组",
+        "Bottom Group" => "下方组",
         "Activate this pane" => "激活此窗格",
         // ：终端右键菜单的脚本入口 + 文件面板右键菜单的四项。
         // 对话框**正文**仍然只有英文（与 SSH 那几个窗口一致）；这里翻译的是
