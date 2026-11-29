@@ -19,6 +19,11 @@
 //! 清掉，远端临时分片由 [`StagedRemote`] 在收尾路径删掉）。直接在目标上
 //! `File::create` / `CREATE|TRUNCATE|WRITE` 再写，哪怕最后一步才失败，也会留下
 //! 一个「大小对、内容是半截」的静默损坏文件——那正是这一层要根除的事。
+//!
+//! 远端覆盖有个协议坑：OpenSSH 的 `sftp-server` 默认拒绝 `rename` 到一个已存在
+//! 的目标，而 `russh-sftp` 3.0.1 的 `rename` 也不发 `SSH2_FXF_OVERWRITE`。所以
+//! 覆盖发布走「原目标 → 同目录备份名 → 临时分片 rename 成目标 → 删备份」；任一步
+//! 失败 / 取消都把备份改回去，原文件逐字不动（见 [`publish_remote`]）。
 
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -532,6 +537,87 @@ impl Drop for StagedLocal {
     }
 }
 
+/// 把已经写好的远端临时分片发布到目标。
+///
+/// 真 `sftp-server` 坑：普通 `SSH_FXP_RENAME` 在目标已存在时回 `Failure`，
+/// `russh-sftp` 3.0.1 又没有 `rename@openssh.com` / `SSH2_FXF_OVERWRITE` 的入口。
+/// 所以覆盖走三段式：
+///
+/// 1. 原目标 `rename` 到**同目录唯一备份名**（只改名，内容 / mode / mtime 都不动）；
+/// 2. 临时分片 `rename` 到空出来的目标；
+/// 3. 成功后删备份；任何一步失败或取消都把备份 `rename` 回目标。
+///
+/// 目标本来不存在时直接 `rename`，省掉两次往返。取消只在发布前和「原目标已挪开、
+/// 新文件尚未落位」这个窗口内生效——那时回滚备份就能让原文件逐字不动；一旦新
+/// 文件已经落位，传输就算完成，再点取消不该把正确的结果拆掉。
+async fn publish_remote(
+    sftp: &SftpSession,
+    staging: &str,
+    target: &str,
+    cancel: &CancelToken,
+) -> Result<(), TransferError> {
+    // 再问一次而不是只信 `upload` 开头那次：上传大文件期间目标可能被别人建出来。
+    let occupied = sftp
+        .try_exists(target)
+        .await
+        .map_err(|e| TransferError::Failed(format!("检查远端目标 {target} 是否存在失败：{e}")))?;
+
+    if cancel.is_cancelled() {
+        return Err(TransferError::Cancelled {
+            pre_existing: occupied,
+        });
+    }
+
+    if !occupied {
+        return sftp.rename(staging, target).await.map_err(|e| {
+            TransferError::Failed(format!(
+                "把远端临时文件 {staging} 覆盖到 {target} 失败：{e}"
+            ))
+        });
+    }
+
+    // 备份名与目标同目录且唯一：rename 才是原子的，也不会踩到别的传输。
+    let backup = remote_staging_path(target).ok_or_else(|| {
+        TransferError::Failed(format!("远端目标 {target} 推不出备份文件名"))
+    })?;
+    sftp.rename(target, &backup).await.map_err(|e| {
+        TransferError::Failed(format!("备份远端原文件 {target} 到 {backup} 失败：{e}"))
+    })?;
+
+    // 原目标已经挪开、新目标还没落位：这时取消必须回滚，否则目标会短暂消失。
+    if cancel.is_cancelled() {
+        return match sftp.rename(&backup, target).await {
+            Ok(()) => Err(TransferError::Cancelled {
+                pre_existing: true, // 原目标刚刚还在，才会走到备份这一步
+            }),
+            Err(rollback) => Err(TransferError::Failed(format!(
+                "上传已取消，但从备份 {backup} 回滚原文件 {target} 失败：{rollback}\
+                 （原文件仍在 {backup}，请手工恢复）"
+            ))),
+        };
+    }
+
+    if let Err(err) = sftp.rename(staging, target).await {
+        // 回滚成功 = 原目标逐字回到原位；回滚失败时原文件还在备份名上，错误里
+        // 必须点明位置，让用户能手工救回——这时绝不能报一个干巴巴的 rename 失败。
+        return match sftp.rename(&backup, target).await {
+            Ok(()) => Err(TransferError::Failed(format!(
+                "把远端临时文件 {staging} 覆盖到 {target} 失败：{err}（原文件已回滚）"
+            ))),
+            Err(rollback) => Err(TransferError::Failed(format!(
+                "把远端临时文件 {staging} 覆盖到 {target} 失败：{err}；\
+                 从备份 {backup} 回滚也失败：{rollback}\
+                 （原文件仍在 {backup}，请手工恢复）"
+            ))),
+        };
+    }
+
+    // 发布成功：备份已经用不上。删除失败只是留了个隐藏垃圾，目标内容是对的，
+    // 不该让一次成功传输因为收尾清理被拒而报错。
+    let _ = sftp.remove_file(&backup).await;
+    Ok(())
+}
+
 /// 上传方向的「尚未生效」远端目标：所有字节先写进**同目录**的远端临时文件，
 /// 只有 [`Self::commit`] 会 `rename` 覆盖目标。取消 / 失败 / 写坏了都走
 /// [`Self::abandon`]：关句柄、删临时名，目标文件从开始到 rename 之前一个字节
@@ -604,9 +690,16 @@ impl<'a> StagedRemote<'a> {
     }
 
     /// 整份内容就绪后才让目标生效：flush → fsync（尽力而为）→ close → setstat
-    /// → rename。前四步都在临时名上，最后一步 rename 才是唯一一次动目标的操作。
-    async fn commit(mut self, target: &str, mode: Option<u32>, mtime: Option<u32>) -> Result<(), TransferError> {
-        let result = self.commit_inner(target, mode, mtime).await;
+    /// → [`publish_remote`]。前四步都在临时名上，最后一步才是唯一一次动目标的
+    /// 操作（且带备份回滚）。
+    async fn commit(
+        mut self,
+        target: &str,
+        mode: Option<u32>,
+        mtime: Option<u32>,
+        cancel: &CancelToken,
+    ) -> Result<(), TransferError> {
+        let result = self.commit_inner(target, mode, mtime, cancel).await;
         if result.is_err() {
             // commit 失败 = 这次上传失败：临时分片删掉，目标还是原样。
             self.abandon().await;
@@ -614,7 +707,13 @@ impl<'a> StagedRemote<'a> {
         result
     }
 
-    async fn commit_inner(&mut self, target: &str, mode: Option<u32>, mtime: Option<u32>) -> Result<(), TransferError> {
+    async fn commit_inner(
+        &mut self,
+        target: &str,
+        mode: Option<u32>,
+        mtime: Option<u32>,
+        cancel: &CancelToken,
+    ) -> Result<(), TransferError> {
         let mut file = self.file.take().ok_or_else(|| {
             TransferError::Failed("远端临时文件已关闭，无法提交".to_string())
         })?;
@@ -628,15 +727,10 @@ impl<'a> StagedRemote<'a> {
             TransferError::Failed(format!("关闭远端临时文件 {} 失败：{e}", self.temp))
         })?;
 
-        // 权限与 mtime 在 rename **之前**写到临时文件：目标在覆盖路径要保住原来的
+        // 权限与 mtime 在发布 **之前**写到临时文件：目标在覆盖路径要保住原来的
         // mode（常见 0600），新建路径才写默认 mode；写回失败是锦上添花，不回滚。
         preserve::write_remote_attrs(self.sftp, &self.temp, mode, mtime).await;
-        self.sftp.rename(&self.temp, target).await.map_err(|e| {
-            TransferError::Failed(format!(
-                "把远端临时文件 {} 覆盖到 {} 失败：{e}",
-                self.temp, target
-            ))
-        })
+        publish_remote(self.sftp, &self.temp, target, cancel).await
     }
 
     /// 取消 / 失败的收尾：句柄先关（flush 在途写），临时名删掉，目标不碰。
@@ -788,7 +882,8 @@ pub async fn download(
 /// `cancel`：取消 / 失败时远端临时分片删掉，目标文件（无论传输前是否存在）
 /// 一个字节都不动——**覆盖也走同目录临时名 + rename**，不再直接
 /// `CREATE|TRUNCATE|WRITE` 目标。原先「覆盖时截断目标、取消就留下半截」的
-/// 静默损坏由此消失。关闭 / 删除原目标的处置语义不变：只有 rename 成功才换掉原文件。
+/// 静默损坏由此消失。关闭 / 删除原目标的处置语义不变：只有发布成功才换掉原文件；
+/// 真 `sftp-server` 拒绝覆盖式 rename 时见 [`publish_remote`] 的备份回滚路径。
 ///
 /// `preserve`：传完之后要不要把源文件的 mtime 写到目标上。
 ///
@@ -942,8 +1037,9 @@ pub async fn upload(
     };
 
     // 唯一一次动目标的操作：flush + 尽力 sync + close + setstat 都在临时文件上，
-    // 全部就绪才 rename。commit 失败会自己删掉临时名并保持目标原样。
-    staged.commit(remote, mode, mtime).await?;
+    // 全部就绪才发布（覆盖走备份 + rename + 回滚）。commit 失败会自己删掉临时名
+    // 并把原目标回滚，目标原样不动。
+    staged.commit(remote, mode, mtime, cancel).await?;
     progress(transferred, total);
     Ok(transferred)
 }

@@ -1118,10 +1118,23 @@ fn new_files_and_folders_take_the_default_modes_and_overwrites_keep_theirs() {
     handle.upload(local_s.clone(), secret.clone(), false, false);
     assert_eq!(wait_transfer(&mut handle, &secret), 11);
     assert_eq!(
+        std::fs::read(&secret_local).expect("读覆盖后的远端文件"),
+        b"payload-123",
+        "覆盖上传的内容要整份替换"
+    );
+    assert_eq!(
         mode_of(&secret_local),
         0o600,
         "覆盖已有文件不许动权限——把对端的 0600 放宽成 0644 是数据事故"
     );
+    // 覆盖走「原目标挪到备份名 → 临时文件 rename 成目标 → 删备份」；发布成功后
+    // 备份和临时分片都不许留在远端目录里。
+    let leftovers: Vec<_> = std::fs::read_dir(&root)
+        .expect("列远端根目录")
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "覆盖成功后不该残留临时/备份分片：{leftovers:?}");
 
     // ③ 新建目录 → 0755。
     let made = join(&home, "made");
