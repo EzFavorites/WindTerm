@@ -450,13 +450,16 @@ mod command_tests {
     use super::*;
 
     fn wait_for_finished(command: &str) -> FinishedCommand {
-        for _ in 0..200 {
+        // CI（Linux，满负载 verify）上帧泵 kill + 后台线程收尾可能远超本地的
+        // 十几毫秒；给足 6 秒窗口，避免把慢环境的调度抖动误判成「没回执」。
+        // 这里只放宽等待预算，下面的断言一个都不动。
+        for _ in 0..600 {
             if let Some(done) = poll_commands().into_iter().find(|d| d.command == command) {
                 return done;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        panic!("后台命令 {command:?} 没有在 2 秒内回执");
+        panic!("后台命令 {command:?} 没有在 6 秒内回执");
     }
 
     #[test]
