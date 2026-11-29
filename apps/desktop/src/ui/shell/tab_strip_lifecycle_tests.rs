@@ -80,7 +80,21 @@ fn close_tab_removes_the_live_local_shell_session_from_the_pool() {
     assert_eq!(win.tab_colors, vec![Some(5)], "颜色表跟着下标左移");
     assert_eq!(win.tab_focus, vec![keep_tab_id], "焦点历史摘掉被关的 id");
 
-    win.tabs[0].close();
+    // 再单条关掉最后一条。标签 ×、Ctrl+W、菜单 Close 最终都走这个 `close_tab`
+    // 入口：关空就是空窗口，不许补出任何 Protocol::Shell 的 fallback 会话。
+    win.close_tab(0);
+
+    assert_gone(&pool, keep_id, "close_tab（最后一条）");
+    assert!(win.tabs.is_empty(), "单条关空后不许补 fallback 标签");
+    assert!(
+        !win.tabs.iter().any(|t| t.config.protocol == Protocol::Shell),
+        "不许产生 Protocol::Shell 的 fallback 会话"
+    );
+    assert!(pool.list().is_empty(), "池里不该有任何新起的会话");
+    assert_eq!(win.active_slot(), 0, "没有活动标签时槽位退化成 0");
+    assert!(win.tab_colors.is_empty(), "颜色表随最后一条一起清空");
+    assert!(win.tab_focus.is_empty(), "焦点历史随最后一条一起清空");
+    assert!(win.layout.is_single(), "单叶子保留，但没有有效会话");
 }
 
 /// 退出路径用的 `close_all_sessions()`：会话全收口，不补 fallback。
@@ -106,6 +120,7 @@ fn close_all_sessions_closes_every_session_and_leaves_no_fallback() {
         assert_gone(&pool, *id, "close_all_sessions");
     }
     assert!(win.tabs.is_empty(), "退出路径不该补 fallback 标签");
+    assert!(pool.list().is_empty(), "退出路径不该留下任何活会话");
     assert_eq!(win.active_slot(), 0);
     assert!(win.layout.is_single(), "布局仍回到单窗格");
     assert!(win.tab_colors.is_empty());
@@ -114,7 +129,7 @@ fn close_all_sessions_closes_every_session_and_leaves_no_fallback() {
 /// 真本地 shell × 3：`close_all_tabs()` 之后三条旧会话全部从池中除名，
 /// 窗口里**一条标签都不剩**——不再凭空冒出 `Local Shell`。
 #[test]
-fn close_all_tabs_removes_every_live_session_and_ensure_tab_stays_usable() {
+fn close_all_tabs_removes_every_live_session_and_leaves_no_fallback() {
     let pool = std::sync::Arc::new(term_session::SessionPool::new());
     let ctx = egui::Context::default();
     let tabs: Vec<Tab> = (0..3).map(|i| real_shell_tab(&pool, &ctx, i)).collect();
@@ -134,6 +149,7 @@ fn close_all_tabs_removes_every_live_session_and_ensure_tab_stays_usable() {
     }
     // Close All Views 之后就是空窗口：旧会话全没，也没有新的 fallback。
     assert!(win.tabs.is_empty(), "关空就是空窗口，不许自动造 Local Shell");
+    assert!(pool.list().is_empty(), "关空后不该有任何活会话");
     assert_eq!(win.active_slot(), 0);
     assert!(win.layout.is_single(), "关空后布局回到单窗格");
     assert!(win.tab_colors.is_empty());
@@ -179,7 +195,13 @@ fn close_tab_detaches_the_tee_and_closes_the_injected_channel() {
     assert_eq!(second.get(), 0, "另一条通道不该被连带关掉");
     assert!(pool.send(keep_id, b"x"));
     assert!(win.tabs[0].raw.tap.is_some());
-    win.tabs[0].close();
+
+    // 最后一条同样从 `close_tab` 关掉（× / Ctrl+W 的落地入口），关空不补位。
+    win.close_tab(0);
+
+    assert_gone(&pool, keep_id, "close_tab（最后一条，假通道）");
+    assert!(win.tabs.is_empty(), "单条关空后不许补 fallback 标签");
+    assert!(pool.list().is_empty(), "池里不该有任何新起的会话");
     eventually("收尾：第二条假通道也关掉", || second.get() == 1);
 }
 
@@ -225,6 +247,7 @@ fn close_all_tabs_detaches_every_tee_and_closes_every_injected_channel() {
     }
     // 关空就是空窗口：没有 fallback，也没有任何残留会话。
     assert!(win.tabs.is_empty(), "关空后不许自动造 Local Shell");
+    assert!(pool.list().is_empty(), "关空后不该有任何活会话");
     assert_eq!(win.active_slot(), 0);
     assert!(win.layout.is_single());
 }
