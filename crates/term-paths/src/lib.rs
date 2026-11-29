@@ -19,15 +19,19 @@
 //! （`term_profile::persist::sessions_path` 等）。这里只回答目录，
 //! 不回答「目录里有什么」——后者每加一个文件就要改这个 crate，
 //! 而文件名是各模块自己的知识。
+//!
+//! # 没有历史包袱
+//!
+//! v0.0.1 尚未发布，没有需要保留的旧版配置：这里不做任何旧数据搬迁，
+//! `startup_tidy` 只清理当前 profile 目录自己原子写留下的临时文件。
 
 use std::path::{Path, PathBuf};
 
 /// 应用在平台配置目录下的子目录名。
 ///
-/// 2026-11-18 之前这里直接返回 `dirs::config_dir()`，于是 macOS 上
-/// `sessions.db` / `prefs.json` / `layout.json` 全被**平铺**写进
-/// `~/Library/Application Support/` 根——和别的应用抢同一个目录，还留下一堆
-/// 原子写的临时文件。用户裁定收进子目录，旧数据由 [`startup_tidy`] 复制过来。
+/// 收进子目录，避免 macOS 上 `sessions.db` / `prefs.json` / `layout.json`
+/// 和别的应用一起**平铺**在 `~/Library/Application Support/` 根下。
+/// v0.0.1 尚未发布，旧位置的数据不需要搬迁——那份平铺配置直接丢弃。
 const APP_DIR: &str = "WindTerm";
 
 /// 首次启动「Choose Profiles Directory」写下的选择：一行绝对路径。
@@ -135,43 +139,26 @@ fn sync_parent_dir(_file: &Path) -> bool {
     true
 }
 
-/// 平台配置目录（`profile_dir` 的**上一级**）。只有迁移需要它。
-///
-/// 单独留一个函数是为了让「旧位置」有唯一出处：迁移逻辑与测试都从这里拿，
-/// 不要在别处再写一遍 `dirs::config_dir()`——那正是这次要收掉的东西。
+/// 平台配置目录（`profile_dir` 的**上一级**）：选择文件固定写在这里，
+/// 因为选中 profile 目录之前还不知道它会在哪。
 fn platform_dir() -> Option<PathBuf> {
     dirs::config_dir().or_else(|| dirs::home_dir().map(|h| h.join(".config")))
 }
 
-/// 旧版平铺在配置目录根下的文件名（含 SQLite 的两个旁路文件与更早的明文格式）。
-///
-/// 顺序无所谓：只做「目标不存在才复制」，不删任何东西。
-const LEGACY_FILES: &[&str] = &[
-    "sessions.db",
-    "sessions.db-wal",
-    "sessions.db-shm",
-    "prefs.json",
-    "layout.json",
-    "vault.ztv",
-    // 之前的会话库格式：读到就仍能被新代码读出来，所以一并搬。
-    "user.sessions",
-];
-
-/// 一次启动期整理的结果：搬了几个文件、清掉几个残留临时文件。
+/// 一次启动期整理的结果：清掉几个原子写残留的临时文件。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tidy {
-    pub migrated: usize,
     pub cleaned: usize,
 }
 
-/// 启动期一次性整理：`profile_dir` 换到子目录后的**搬迁**，加上原子写残留的清理。
+/// 启动期一次性整理：只清当前 profile 目录里原子写残留的临时文件。
 ///
-/// 两条都只做「加法」与「删自己写坏的东西」：搬迁是复制（旧文件原地不动，
-/// 用户自己决定何时清），清理只认 `.xxx.tmp-…` 这个我们自己的前缀，
-/// 且只删**一小时前**的——正在写的另一个实例还在用它的临时文件。
+/// 清理只认 `.xxx.tmp-…` 这个我们自己的前缀，且只删**一小时前**的——
+/// 正在写的另一个实例还在用它的临时文件。旧版平铺配置不做任何搬迁：
+/// v0.0.1 尚未发布，那些文件不是需要保留的用户数据。
 ///
 /// `WINDTERM_PROFILE_DIR` 在场时整体跳过：测试、截图与便携模式都用它指向
-/// 一次性目录，那些场合既不该读用户的旧数据，更不该往真实目录里写。
+/// 一次性目录，那些场合不该往真实目录里写。
 pub fn startup_tidy() -> Tidy {
     if std::env::var_os("WINDTERM_PROFILE_DIR").is_some() {
         return Tidy::default();
@@ -179,78 +166,14 @@ pub fn startup_tidy() -> Tidy {
     let Some(target) = profile_dir() else {
         return Tidy::default();
     };
-    let migrated = match platform_dir() {
-        // 平台配置目录就是我们自己时（极少见的 home 兜底），没有「旧位置」可搬。
-        Some(legacy) if legacy != target => migrate_between(&legacy, &target),
-        _ => 0,
-    };
-    let mut cleaned = clean_between(&target, std::time::Duration::from_secs(3600));
-    // 旧位置也清一遍：搬迁之后不会再往根目录写新临时文件，但历史残留得收掉。
-    // 那里是**共享目录**，所以只认我们自己的四类前缀（见 [`TMP_PREFIXES`]），
-    // 绝不按「所有 .xxx.tmp-」批量删——那会动到别的应用正在写的中间文件。
-    if let Some(legacy) = platform_dir() {
-        if legacy != target {
-            cleaned += clean_between(&legacy, std::time::Duration::from_secs(3600));
-        }
-    }
-    Tidy { migrated, cleaned }
-}
-
-/// 把 `legacy` 下的存量文件复制到 `target`，**只在目标不存在时**复制。
-fn migrate_between(legacy: &std::path::Path, target: &std::path::Path) -> usize {
-    let mut moved = 0;
-    for name in LEGACY_FILES {
-        let from = legacy.join(name);
-        let to = target.join(name);
-        if !from.is_file() || to.exists() {
-            continue;
-        }
-        if std::fs::create_dir_all(target).is_err() {
-            return moved;
-        }
-        // 先写临时名再改名，中途失败不会留下一个「看起来完整」的半截库。
-        // 与 preference 原子写同规矩：复制完 fsync、rename 后再 fsync 目录。
-        let tmp = to.with_file_name(format!(".{name}.migrating"));
-        if std::fs::copy(&from, &tmp).is_ok()
-            && sync_file(&tmp).is_ok()
-            && std::fs::rename(&tmp, &to).is_ok()
-            && sync_parent_dir(&to)
-        {
-            moved += 1;
-        } else {
-            let _ = std::fs::remove_file(&tmp);
-        }
-    }
-    // 用户脚本是**自己写的内容**，不是缓存，一并搬（只搬顶层文件，不跟软链）。
-    moved + copy_dir(&legacy.join("scripts"), &target.join("scripts"))
-}
-
-/// 只复制顶层普通文件；同名目标存在时跳过。返回复制成功的个数。
-fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return 0;
-    };
-    let mut moved = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let target = to.join(entry.file_name());
-        if target.exists() {
-            continue;
-        }
-        if std::fs::create_dir_all(to).is_ok() && std::fs::copy(&path, &target).is_ok() {
-            moved += 1;
-        }
-    }
-    moved
+    let cleaned = clean_between(&target, std::time::Duration::from_secs(3600));
+    Tidy { cleaned }
 }
 
 /// 原子写残留的**完整前缀**白名单：`.<文件名>.tmp-`。
 ///
-/// 只认这四个，不按「所有 `.xxx.tmp-`」批量删——旧位置是平台配置目录的**根**，
-/// 同一层还有别的应用，宽口径会删掉别人正在写的中间文件。
+/// 只认这四个，不按「所有 `.xxx.tmp-`」批量删——宽口径会误删同目录里
+/// 别的应用或别的文件正在写的中间产物。
 const TMP_PREFIXES: &[&str] = &[
     ".layout.json.tmp-",
     ".prefs.json.tmp-",
@@ -258,26 +181,15 @@ const TMP_PREFIXES: &[&str] = &[
     ".vault.ztv.tmp-",
 ];
 
-/// 这个文件名是不是我们自己写坏的中间产物。
-///
-/// 两种：原子写残留 `.<文件名>.tmp-…`，以及搬迁用的 `.<文件名>.migrating`
-/// （复制成功、改名失败时会留下；进程被杀也会）。**两种都只认白名单里的文件名**，
-/// 因为清理会扫到旧位置——那是平台配置目录的根，同一层还有别的应用。
+/// 这个文件名是不是我们自己原子写留下的中间产物。
 fn is_own_temp(name: &str) -> bool {
-    if TMP_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
-        return true;
-    }
-    let Some(stem) = name.strip_suffix(".migrating") else {
-        return false;
-    };
-    stem.strip_prefix('.')
-        .is_some_and(|base| LEGACY_FILES.contains(&base))
+    TMP_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
 }
 
 /// 删掉 `dir` 里超过 `min_age` 的自有残留（见 [`is_own_temp`]）。
 ///
-/// 判据只看文件名与年龄，不看内容——它们是 [`write_atomic`] 与 [`migrate_between`]
-/// 的中间产物，不是用户数据。年龄下限是为了不误删另一个实例正在写的那一份。
+/// 判据只看文件名与年龄，不看内容——它们是原子写的中间产物，不是用户数据。
+/// 年龄下限是为了不误删另一个实例正在写的那一份。
 fn clean_between(dir: &std::path::Path, min_age: std::time::Duration) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -401,62 +313,29 @@ mod tests {
         dir
     }
 
-    /// 搬迁是**复制**：旧文件原地不动，目标拿到同名的副本。
-    #[test]
-    fn migrating_copies_legacy_files_and_leaves_the_originals() {
-        let legacy = scratch("mig-legacy");
-        let target = scratch("mig-target");
-        std::fs::write(legacy.join("sessions.db"), b"db").expect("写旧库");
-        std::fs::write(legacy.join("prefs.json"), b"{}").expect("写旧偏好");
-        std::fs::write(legacy.join("unrelated.txt"), b"x").expect("写无关文件");
-        std::fs::create_dir_all(legacy.join("scripts")).expect("建 scripts");
-        std::fs::write(legacy.join("scripts/a.rhai"), b"print(1)").expect("写脚本");
-
-        let moved = migrate_between(&legacy, &target);
-
-        assert_eq!(moved, 3, "两个数据文件 + 一个脚本");
-        assert_eq!(std::fs::read(target.join("sessions.db")).expect("新库"), b"db");
-        assert_eq!(std::fs::read(target.join("prefs.json")).expect("新偏好"), b"{}");
-        assert!(target.join("scripts/a.rhai").is_file(), "用户脚本要一起搬");
-        assert!(!target.join("unrelated.txt").exists(), "只搬白名单里的文件");
-        assert!(legacy.join("sessions.db").is_file(), "旧文件必须原地保留");
-    }
-
-    /// 目标已有同名文件时不覆盖：新目录里的数据永远优先（用户可能已经跑过新版）。
-    #[test]
-    fn migrating_never_overwrites_a_newer_file() {
-        let legacy = scratch("mig2-legacy");
-        let target = scratch("mig2-target");
-        std::fs::write(legacy.join("sessions.db"), b"old").expect("写旧库");
-        std::fs::write(target.join("sessions.db"), b"new").expect("写新库");
-
-        let moved = migrate_between(&legacy, &target);
-
-        assert_eq!(moved, 0);
-        assert_eq!(std::fs::read(target.join("sessions.db")).expect("新库"), b"new");
-    }
-
     /// 清理只认我们自己写的临时名，且只删够老的。
     #[test]
     fn cleanup_removes_only_our_tmp_leftovers() {
         let dir = scratch("clean");
         std::fs::write(dir.join(".layout.json.tmp-1-2-3"), b"x").expect("写残留");
-        // 搬迁中途被杀会留下这个（复制成功、改名没做完）。
-        std::fs::write(dir.join(".sessions.db-shm.migrating"), b"x").expect("写搬迁残留");
         std::fs::write(dir.join("sessions.db"), b"db").expect("写库");
         std::fs::write(dir.join(".DS_Store"), b"x").expect("写杂物");
-        // 旧位置是共享目录，别的应用也会在那一层留 `.xxx.tmp-`：必须原样留着。
+        // 不在白名单里的 `.xxx.tmp-` 与已废弃的 `.xxx.migrating` 都不许动。
         std::fs::write(dir.join(".foreign-config.tmp-1-2-3"), b"x").expect("写别人的临时文件");
+        std::fs::write(dir.join(".sessions.db-shm.migrating"), b"x").expect("写旧搬迁残留");
 
         // 年龄下限给 0：等价于「全都算老」。
-        assert_eq!(clean_between(&dir, std::time::Duration::ZERO), 2);
+        assert_eq!(clean_between(&dir, std::time::Duration::ZERO), 1);
         assert!(!dir.join(".layout.json.tmp-1-2-3").exists(), "残留该被删掉");
-        assert!(!dir.join(".sessions.db-shm.migrating").exists(), "搬迁残留也该被删掉");
         assert!(dir.join("sessions.db").is_file(), "用户数据不许动");
         assert!(dir.join(".DS_Store").is_file(), "不是我们的临时名，不许动");
         assert!(
             dir.join(".foreign-config.tmp-1-2-3").is_file(),
             "别的应用的临时文件不许动"
+        );
+        assert!(
+            dir.join(".sessions.db-shm.migrating").is_file(),
+            "搬迁已删除，.migrating 不再是我们的残留"
         );
     }
 
