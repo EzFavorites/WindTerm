@@ -137,6 +137,17 @@ pub(in crate::ui) fn right_click_action(_mode: usize) -> TabRightClick {
     TabRightClick::TabMenu
 }
 
+/// 弹层是否抢占了标签浮层与 hover 激活（右键菜单优先的**唯一**判据）。
+///
+/// egui 0.29.1 有两条互不相通的弹层状态，少查一条就会让浮层盖住菜单：
+/// - `resp.context_menu` 挂在 `ctx.data` 的 `BarState` 上，**不进** `Memory::popup`，
+///   所以右键菜单必须走 [`egui::Context::is_context_menu_open`]；
+/// - combo / color picker / 菜单按钮走 `Memory::popup`，用 `any_popup_open()` 查。
+/// 任一打开即返回 `true`：菜单开着时既不画缩略图，也不让 hover 切活动标签。
+pub(in crate::ui) fn popup_claims_tab(ui: &egui::Ui) -> bool {
+    ui.ctx().is_context_menu_open() || ui.memory(|m| m.any_popup_open())
+}
+
 impl TerminalWindow {
     pub(in crate::ui) fn draw_tabs(&mut self, ui: &mut egui::Ui) {
         let font = egui::TextStyle::Button.resolve(ui.style());
@@ -242,9 +253,13 @@ impl TerminalWindow {
             } else if resp.drag_stopped() {
                 self.drag_released_this_frame = true;
             }
-            // 悬停激活：同一条标签停够设置里的毫秒数才切；点击 / 拖动期间不抢。
+            // 互斥：右键菜单 / 任意弹层优先于悬停浮层与 hover 激活。
+            // `draw_tab_context_menu` 在下面才注册，右键当帧 `is_context_menu_open()`
+            // 还没翻，所以额外看 `secondary_clicked()`——否则浮层会盖在刚弹出的菜单上。
+            let claimed = popup_claims_tab(ui) || resp.secondary_clicked();
+            // 悬停激活：同一条标签停够设置里的毫秒数才切；点击 / 拖动 / 弹层期间不抢。
             let identity = self.tabs[i].identity;
-            if self.tab_thumbnail_pct > 0 && resp.hovered() && !resp.dragged() {
+            if !claimed && self.tab_thumbnail_pct > 0 && resp.hovered() && !resp.dragged() {
                 let info = crate::ui::tab_thumbnail::HoverInfo::for_tab(
                     &self.tabs[i],
                     title,
@@ -268,6 +283,7 @@ impl TerminalWindow {
                 resp.hovered(),
                 is_active,
                 resp.dragged(),
+                claimed,
             );
             // 右键入口恒注册：不管设置档是 0/1/2，菜单都挂在标签 Response 上。
             // 旧分支先把 secondary 点击换成「关标签」或「静默」，出厂档 2 更
@@ -497,6 +513,11 @@ pub(in crate::ui) fn elide_title(title: &str, mode: usize) -> String {
 mod tests {
     use super::*;
 
+    // 真实 egui 帧的互斥回归放在单独文件（本文件受 4j 单文件行数上限约束），
+    // 由下面的既有用例调用，不新增独立用例。
+    #[path = "tab_bar_mutex_tests.rs"]
+    mod mutex_frames;
+
     #[test]
     fn a_short_title_is_never_touched_by_any_mode() {
         // 出厂档之外的三档也不能动短标题：golden 里的 `1.zsh` 一旦被省略，
@@ -567,6 +588,7 @@ mod tests {
         for mode in 0..=9 {
             assert_eq!(right_click_action(mode), TabRightClick::TabMenu, "mode={mode}");
         }
+        mutex_frames::check_popup_mutex_with_real_frames();
     }
 
     #[test]

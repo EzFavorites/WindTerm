@@ -31,6 +31,8 @@ pub(super) fn decide(
 }
 
 /// 一帧一条标签的悬停判定。`slot` 是标签下标，`session` 是稳定身份。
+/// `popup_open` 为右键菜单 / 任意弹层抢占：连计时起点都不留，菜单关闭后必须
+/// 重新 hover 够时长才切——不许吃「菜单期间一直停着」的时间，也不留半截计时器。
 pub(in crate::ui) fn note_hover(
     win: &mut TerminalWindow,
     ui: &egui::Ui,
@@ -39,8 +41,9 @@ pub(in crate::ui) fn note_hover(
     hovered: bool,
     active: bool,
     dragging: bool,
+    popup_open: bool,
 ) {
-    if !win.tab_hover_activate {
+    if !win.tab_hover_activate || popup_open {
         win.tab_hover = None;
         return;
     }

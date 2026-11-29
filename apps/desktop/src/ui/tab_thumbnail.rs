@@ -36,6 +36,12 @@ const FONT_PER_CELL: f32 = 1.6;
 /// 行距 / 字号比。
 const LINE_HEIGHT_PER_FONT: f32 = 1.25;
 
+/// 仅测试用：`paint` 真正画出浮层的次数。
+/// 互斥回归靠它证明「弹层打开那一帧根本没画」，而不是只看一个布尔判据。
+#[cfg(test)]
+pub(crate) static PAINT_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// 悬停浮层的六行信息（原版顺序，逐行「标签 + 右对齐值」）。
 pub(in crate::ui) struct HoverInfo {
     pub session: String,
@@ -150,6 +156,8 @@ pub(in crate::ui) fn paint(
     if pct == 0 || image.cols == 0 || image.lines.is_empty() {
         return;
     }
+    #[cfg(test)]
+    PAINT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let screen = ui.ctx().screen_rect();
     let (width, height, cell) = preview_metrics(pct, image.cols, screen.size());
     let font_size = preview_font_size(cell);
