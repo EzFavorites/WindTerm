@@ -750,6 +750,8 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "connect" => "连接",
         "Session Properties" => "会话属性",
         "Clear Recent" => "清空最近使用",
+        // 输入框右端 `>` 按钮的 hover 文案（点它把当前地址落地）。
+        "Go to this session" => "跳转到这个会话",
         "Enter a host, or an address like ssh://user@host:22." => {
             "输入主机名，或形如 ssh://user@host:22 的地址。"
         }

@@ -39,7 +39,9 @@ mod address_tests;
 #[path = "focus_gate_tests.rs"]
 mod focus_gate_tests;
 
-use crate::ui::shell::{apply_popup_style, draw_menu_row, CheckCell, MenuRowState, RowLook};
+use crate::ui::shell::{
+    apply_popup_style, draw_menu_row, menu_separator, CheckCell, MenuRowState, RowLook,
+};
 use crate::ui::*;
 use term_app::address::{
     move_selection, parse_target, push_recent, render_target, window_start, AddressKind,
@@ -58,8 +60,12 @@ const MIN_W: f32 = 320.0;
 const VISIBLE_ROWS: usize = 10;
 /// 输入框右端让给 `▾` 的宽度。
 const ARROW_W: f32 = 22.0;
-/// `▾` 菜单的宽度（三行中文 + 快捷键列都装得下）。
-const MENU_W: f32 = 168.0;
+/// `▾` 左边让给 `>` 的宽度（原版：点它执行 Go to this session）。
+const GO_W: f32 = 22.0;
+/// 输入框的稳定 id：单测按它读 `TextEditState`，验证「点一下即全选」。
+const ADDRESS_INPUT_ID: &str = "address_bar_input";
+/// `▾` 菜单的宽度：最近会话 URL 可能很长，168 会把它裁成省略号。
+const MENU_W: f32 = 320.0;
 
 /// 地址栏的投影态。
 ///
@@ -102,13 +108,15 @@ impl Default for AddressBar {
 }
 
 /// `▾` 菜单里选了什么。三项各自对应一条真动作（不画点了没反应的假条目）。
+///
+/// 这三项照原版：重开最近关闭的视图、一串最近会话 URL、清空最近地址。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuPick {
-    /// 打开新建会话对话框（走既有的 `ToolAction::NewSession`，不自己拼表单）。
-    NewSession,
-    /// 打开第 n 条会话的属性面板（**只保存不连接**）。
-    Properties(usize),
-    /// 清空「最近使用」并落盘。
+    /// 重开最近关闭的视图——复用标签右键的那条命令。
+    ReopenClosed,
+    /// 点「最近使用」里第 n 条 URL：按地址跳过去。
+    Recent(usize),
+    /// 清空最近地址并落盘。
     ClearRecent,
 }
 
@@ -123,6 +131,8 @@ struct Outcome {
     row: Option<usize>,
     /// 菜单选了哪一项。
     menu: Option<MenuPick>,
+    /// `>` 按钮点了：把输入框里的地址落地（与 Enter 同一条路径）。
+    go: bool,
 }
 
 impl TerminalWindow {
@@ -207,22 +217,9 @@ impl TerminalWindow {
             current
         };
         let selected = self.address.state.selected;
-        if enter {
-            // 输入能解析就**直接连**，优先级高于选中项。地址栏的
-            // 主动作是「我敲了一个地址，回车」；下拉只是顺手的第二条路。
-            match parse_target(&self.address.state.input) {
-                Ok(target) => {
-                    self.quick_connect(&target);
-                    return;
-                }
-                Err(problem) => {
-                    if let Some(candidate) = list.get(selected).cloned() {
-                        self.activate_candidate(&candidate);
-                        return;
-                    }
-                    self.address.problem = Some(plan::problem_text(lang, &problem));
-                }
-            }
+        // Enter 与 `>` 走同一个落地方法，不在两处各写一遍解析（那两份迟早会漂）。
+        if enter && self.commit_input(&list, selected, lang) {
+            return;
         }
 
         // ── 几何 ──────────────────────────────────────────────────────
@@ -236,7 +233,6 @@ impl TerminalWindow {
             Some(rect) => rect.left_bottom(),
             None => ctx.available_rect().left_top(),
         };
-        let properties = self.properties_index(&list, selected);
         let has_recent = !self.address.recent.is_empty();
 
         let mut outcome = Outcome::default();
@@ -250,8 +246,8 @@ impl TerminalWindow {
                 selected,
                 width,
                 pos,
-                properties,
                 has_recent,
+                recent: &self.address.recent,
             },
             &mut outcome,
         );
@@ -261,17 +257,54 @@ impl TerminalWindow {
                 self.activate_candidate(&candidate);
             }
         }
+        // `>` 与 Enter 完全同一条路径：解析成功就连接，否则落到选中候选。
+        if outcome.go {
+            self.commit_input(&list, selected, lang);
+        }
         match outcome.menu {
-            Some(MenuPick::NewSession) => {
+            Some(MenuPick::ReopenClosed) => {
                 self.close_address_bar();
-                self.handle_tool_action(ToolAction::NewSession);
+                self.reopen_closed();
             }
-            Some(MenuPick::Properties(index)) => {
-                self.close_address_bar();
-                self.open_session_properties_only(index);
+            Some(MenuPick::Recent(index)) => {
+                // 最近地址是**数据**，不在这里造假候选：借 `plan::activation_for`
+                // 的 Host 分支重新解析、落地，和下拉里那一行走同一条路。
+                if let Some(text) = self.address.recent.get(index).cloned() {
+                    let candidate = Candidate {
+                        kind: AddressKind::Host,
+                        label: text.clone(),
+                        target: text,
+                        hint: String::new(),
+                        index: None,
+                    };
+                    self.close_address_bar();
+                    self.activate_candidate(&candidate);
+                }
             }
             Some(MenuPick::ClearRecent) => self.clear_recent_targets(),
             None => {}
+        }
+    }
+
+    /// 输入框 Enter 与 `>` 按钮共用的落地路径。
+    ///
+    /// 返回 `true` = 已经完成一次落地（连接 / 切换标签），调用方应当结束本帧；
+    /// 返回 `false` = 地址解析不了，报错已经写在 `problem` 上，浮层继续留着让人改。
+    fn commit_input(&mut self, list: &[Candidate], selected: usize, lang: Lang) -> bool {
+        match parse_target(&self.address.state.input) {
+            Ok(target) => {
+                self.quick_connect(&target);
+                true
+            }
+            Err(problem) => {
+                if let Some(candidate) = list.get(selected).cloned() {
+                    self.activate_candidate(&candidate);
+                    true
+                } else {
+                    self.address.problem = Some(plan::problem_text(lang, &problem));
+                    false
+                }
+            }
         }
     }
 
@@ -286,26 +319,6 @@ impl TerminalWindow {
                 )
             })
             .collect()
-    }
-
-    /// 「Session Properties…」这一行该打开哪条会话（`None` = 该置灰）。
-    ///
-    /// 选中项是 `Session` → 就是它；是 `Opened` → 按标签的**会话名**回查会话库
-    /// （标签名下标与会话库下标是两个空间，不能互相借）；是 `Host` 或者会话
-    /// 已经被删掉 → `None`，那一行画成 `Disabled`。
-    ///
-    /// 这里必须真的返回 `None` 而不是猜一个下标：猜错就是「点属性，改的是
-    /// 另一条会话」，而那种事故在界面上完全看不出来。
-    fn properties_index(&self, list: &[Candidate], selected: usize) -> Option<usize> {
-        let candidate = list.get(selected)?;
-        match candidate.kind {
-            AddressKind::Session => candidate.index.filter(|i| *i < self.sessions.len()),
-            AddressKind::Opened => {
-                let name = self.tabs.get(candidate.index?)?.config.name.clone();
-                self.sessions.iter().position(|cfg| cfg.name == name)
-            }
-            AddressKind::Host => None,
-        }
     }
 
     /// 一条候选被激活（回车或点击）。
@@ -393,10 +406,10 @@ struct DrawInput<'a> {
     selected: usize,
     width: f32,
     pos: egui::Pos2,
-    /// 「Session Properties…」那行指向的会话下标（`None` = 置灰）。
-    properties: Option<usize>,
-    /// 「Clear Recent」那行能不能点（最近使用为空时置灰）。
+    /// 「Clear Recent Urls」那行能不能点（最近使用为空时置灰）。
     has_recent: bool,
+    /// `▾` 菜单里那段「最近会话 URL」，逐字来自 `prefs.recent_targets`。
+    recent: &'a [String],
 }
 
 /// 浮层：输入框 + `▾` + 下拉 + 错误行。
@@ -420,8 +433,8 @@ fn draw_popup(
         selected,
         width,
         pos,
-        properties,
         has_recent,
+        recent,
     } = input;
     egui::Area::new(egui::Id::new("address_bar"))
         .order(egui::Order::Foreground)
@@ -440,7 +453,7 @@ fn draw_popup(
                 .show(ui, |ui| {
                     // `Area` 里的 `available_width` 是整屏宽，必须钉死。
                     ui.set_width(width);
-                    draw_input_row(ui, lang, state, problem, has_recent, properties, out);
+                    draw_input_row(ui, lang, state, problem, has_recent, recent, out);
                     ui.add_space(2.0);
                     draw_list(ui, lang, list, selected, out);
                     if let Some(text) = problem.as_deref() {
@@ -452,14 +465,17 @@ fn draw_popup(
         });
 }
 
-/// 输入行：无边框 `TextEdit`（`field` 底）+ 右端 `▾` 菜单。
+/// 输入行：无边框 `TextEdit`（`field` 底）+ `>` + `▾`。
+///
+/// 原版交互：点输入框是「聚焦并全选现有文字」，**不是**展开下拉；敲字直接改写
+/// 整串并过滤候选。`▾` 才管最近地址菜单，`>` 才做 Go to this session。
 fn draw_input_row(
     ui: &mut egui::Ui,
     lang: Lang,
     state: &mut AddressState,
     problem: &mut Option<String>,
     has_recent: bool,
-    properties: Option<usize>,
+    recent: &[String],
     out: &mut Outcome,
 ) {
     egui::Frame::none()
@@ -467,15 +483,34 @@ fn draw_input_row(
         .inner_margin(egui::Margin::symmetric(4.0, 3.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let edit_w = (ui.available_width() - ARROW_W).max(80.0);
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut state.input)
-                        .frame(false)
-                        .font(egui::TextStyle::Monospace.resolve(ui.style()))
-                        .hint_text(t(lang, "Host, user@host, or pick a session"))
-                        .desired_width(edit_w)
-                        .min_size(egui::vec2(edit_w, 0.0)),
-                );
+                // `TextEdit` 自带左右各 4 点内边距，两颗按钮之间各有
+                // `item_spacing.x`：不扣掉它们，▾ 会被挤出浮层右缘、点不到。
+                const TEXT_EDIT_MARGIN_X: f32 = 4.0;
+                let gaps = 2.0 * ui.spacing().item_spacing.x + 2.0 * TEXT_EDIT_MARGIN_X;
+                let edit_w = (ui.available_width() - ARROW_W - GO_W - gaps).max(80.0);
+                // 用 `show` 而不是 `ui.add`：要拿到 `TextEditOutput.state` 才能把
+                // 选区写进真正的控件状态（自己画一个高亮框是假全选）。
+                let mut output = egui::TextEdit::singleline(&mut state.input)
+                    .id(egui::Id::new(ADDRESS_INPUT_ID))
+                    .frame(false)
+                    .font(egui::TextStyle::Monospace.resolve(ui.style()))
+                    .hint_text(t(lang, "Host, user@host, or pick a session"))
+                    .desired_width(edit_w)
+                    .min_size(egui::vec2(edit_w, 0.0))
+                    .show(ui);
+                let response = output.response.clone();
+                // 点一下 / 刚拿到焦点 → 全选。`CCursorRange::two(0, len)` 的
+                // primary 在末尾（于是光标在末尾），secondary 在开头（整段高亮）。
+                if response.clicked() || response.gained_focus() {
+                    let len = state.input.chars().count();
+                    let all = egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(len),
+                    );
+                    output.state.cursor.set_char_range(Some(all));
+                    output.state.store(ui.ctx(), response.id);
+                    response.request_focus();
+                }
                 // 打开期间输入框始终持有焦点（照 `palette.rs` 的写法）：敲字即
                 // 过滤，下拉跟着变。焦点已经是它时不会触发重绘。
                 if !response.has_focus() {
@@ -488,17 +523,32 @@ fn draw_input_row(
                     state.selected = 0;
                     *problem = None;
                 }
-                draw_menu_button(ui, lang, has_recent, properties, out);
+                draw_go_button(ui, lang, out);
+                draw_menu_button(ui, lang, recent, has_recent, out);
             });
         });
 }
 
-/// `▾` 按钮与它的三行菜单。
+/// `>` 按钮：把当前输入框里的地址落地，hover 文案照原版。
+fn draw_go_button(ui: &mut egui::Ui, lang: Lang, out: &mut Outcome) {
+    let button = egui::Button::new(">")
+        .frame(false)
+        .min_size(egui::vec2(GO_W, 0.0));
+    if ui
+        .add(button)
+        .on_hover_text(t(lang, "Go to this session"))
+        .clicked()
+    {
+        out.go = true;
+    }
+}
+
+/// `▾` 按钮与它的原版菜单：Reopen Closed View / 最近会话 URL / Clear Recent Urls。
 fn draw_menu_button(
     ui: &mut egui::Ui,
     lang: Lang,
+    recent: &[String],
     has_recent: bool,
-    properties: Option<usize>,
     out: &mut Outcome,
 ) {
     let button = egui::Button::new("▾")
@@ -507,17 +557,30 @@ fn draw_menu_button(
     egui::menu::menu_custom_button(ui, button, |ui| {
         apply_popup_style(ui);
         ui.set_width(MENU_W);
-        if menu_row(ui, t(lang, "New Session"), true) {
-            out.menu = Some(MenuPick::NewSession);
+        // ① 重开最近关闭的视图：R 是助记符，快捷键列照原版。
+        if menu_row(
+            ui,
+            t(lang, "Reopen Closed View"),
+            Some(0),
+            "Meta+Shift+T",
+            true,
+        ) {
+            out.menu = Some(MenuPick::ReopenClosed);
             ui.close_menu();
         }
-        if menu_row(ui, t(lang, "Session Properties"), properties.is_some()) {
-            if let Some(index) = properties {
-                out.menu = Some(MenuPick::Properties(index));
+        // ②③ 最近会话 URL 是**数据**（`prefs.recent_targets`），一条也不造假。
+        if !recent.is_empty() {
+            menu_separator(ui);
+            for (index, url) in recent.iter().enumerate() {
+                if menu_row(ui, url, None, "", true) {
+                    out.menu = Some(MenuPick::Recent(index));
+                    ui.close_menu();
+                }
             }
-            ui.close_menu();
+            menu_separator(ui);
         }
-        if menu_row(ui, t(lang, "Clear Recent"), has_recent) {
+        // ④ 清空最近地址，与菜单栏那条命令落地到同一个函数。
+        if menu_row(ui, t(lang, "Clear Recent Urls"), None, "", has_recent) {
             out.menu = Some(MenuPick::ClearRecent);
             ui.close_menu();
         }
@@ -526,7 +589,13 @@ fn draw_menu_button(
 
 /// 菜单里的一行。`enabled == false` 时画成 `Disabled`——**点了没反应的空转
 /// 开关**是明确禁止的，宁可让它看起来就不能点。
-fn menu_row(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
+fn menu_row(
+    ui: &mut egui::Ui,
+    text: &str,
+    underline: Option<usize>,
+    shortcut: &str,
+    enabled: bool,
+) -> bool {
     let look = RowLook {
         state: if enabled {
             MenuRowState::Enabled
@@ -537,7 +606,7 @@ fn menu_row(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
         indent: false,
         cells: 0,
     };
-    draw_menu_row(ui, text, None, "", look, false).clicked()
+    draw_menu_row(ui, text, underline, shortcut, look, false).clicked()
 }
 
 /// 候选列表：最多 [`VISIBLE_ROWS`] 行，超出靠 `window_start` 围绕选中项滚动。

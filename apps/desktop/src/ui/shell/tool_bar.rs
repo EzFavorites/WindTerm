@@ -392,7 +392,12 @@ enum Chrome {
 /// 一颗按钮的底与悬停反馈。点击判定在调用处——那里才知道它对应哪个动作。
 fn paint_button(p: &egui::Painter, resp: &egui::Response, rect: egui::Rect, style: Chrome) {
     match style {
-        Chrome::Bevel => super::bevel(p, rect.shrink2(egui::vec2(0.0, BEVEL_INSET_Y))),
+        Chrome::Bevel => {
+            // 原版：两颗立体按钮的底/边框是 hover 遮罩，不悬停时与工具栏同底。
+            if resp.hovered() || resp.is_pointer_button_down_on() {
+                super::bevel(p, rect.shrink2(egui::vec2(0.0, BEVEL_INSET_Y)));
+            }
+        }
         Chrome::Flat => {
             if resp.hovered() {
                 p.rect_filled(
@@ -429,8 +434,9 @@ fn caret_menu(
     entries: &[(ToolAction, &'static str)],
     picked: &mut Option<ToolAction>,
 ) {
+    let mut button_response = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        egui::menu::menu_custom_button(
+        let inner = egui::menu::menu_custom_button(
             ui,
             egui::Button::new("").frame(false).min_size(rect.size()),
             |ui| {
@@ -442,11 +448,18 @@ fn caret_menu(
                 }
             },
         );
+        button_response = Some(inner.response);
     });
 
     let p = ui.painter();
-    // 立体底 + 箭头。`menu_custom_button` 自己那颗是空按钮，底色由这里给。
-    super::bevel(p, rect.shrink2(egui::vec2(0.0, BEVEL_INSET_Y)));
+    // 立体底只在 hover / 按下时出现：未悬停时与工具栏底色一致（原版）。
+    // `menu_custom_button` 自己那颗是空按钮，遮罩由这里给。
+    let Some(resp) = button_response else {
+        return;
+    };
+    if resp.hovered() || resp.is_pointer_button_down_on() {
+        super::bevel(p, rect.shrink2(egui::vec2(0.0, BEVEL_INSET_Y)));
+    }
     paint_caret(
         p,
         egui::Rect::from_center_size(rect.center(), egui::vec2(4.5, 3.0)),
@@ -509,5 +522,31 @@ mod tests {
         const { assert!(FLOAT_W > PANEL_DX) };
         // 三颗按钮到面板左缘为止，谁也没越过分界线。
         const { assert!(OPEN_DX + ICON_W <= PANEL_DX) };
+
+        // 原版：`+` 与 `▾` 的立体遮罩只在 hover / 按下时出现，未悬停与工具栏
+        // 同底。源码判据把这两处绘制都钉在响应上，防止再改回常显。
+        let source = include_str!("tool_bar.rs");
+        let bevel_branch = source
+            .split("Chrome::Bevel =>")
+            .nth(1)
+            .expect("+ 的立体底分支")
+            .split("Chrome::Flat =>")
+            .next()
+            .expect("+ 的立体底分支到 Flat 分支之间");
+        assert!(
+            bevel_branch.contains("resp.hovered()"),
+            "+ 的底/边框遮罩必须绑定 hover，不能常显"
+        );
+        let caret_fn = source
+            .split("fn caret_menu")
+            .nth(1)
+            .expect("▾ 的绘制函数")
+            .split("/// `handle_tool_action`")
+            .next()
+            .expect("▾ 的绘制函数体");
+        assert!(
+            caret_fn.contains("resp.hovered()"),
+            "▾ 的底/边框遮罩必须绑定 hover，不能常显"
+        );
     }
 }
