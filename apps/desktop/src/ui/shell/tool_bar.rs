@@ -8,16 +8,17 @@
 //!
 //! ```text
 //! x  0.. 5     拖动抓手（2 列 × 5 行点阵，17 高）
-//! x 14..35     立体按钮 `+`：新增会话（宽 21 的圆角框）
-//! x 37.5..48   立体按钮 `▾`：与 `+` 隔 2.5 点、共用 hover 遮罩；打开新建会话弹窗
+//! x 14..35     `+` 按钮：新增会话（宽 21 的命中区，默认裸轮廓）
+//! x 37.5..48   `▾` 按钮：与 `+` 隔 2.5 点、共用 hover 遮罩；打开新建会话弹窗
 //! x 54..70     裸图标「窗口 + 叉」（宽 16，无填充底）：关闭当前 view
 //! x 83..98     裸图标「窗口 + 圆圈」（宽 15，无填充底）：历史连接记录菜单
 //! x 106..      地址框（ⓘ | 完整会话地址 + 右端 > ▾）；与 ○ 留 8 点空气
 //!
-//! 第三轮按 owner 桌面原版 3× 放大图（`toolbar-original-zoom.png`，6 px/点）
-//! 逐像素重量：符号比轮廓小一圈且**不连笔**，`▾` 比旧版更大，× 与 ○ 之间的
-//! 空隙是 13 点。`+` 与 `▾` 是两块分离的圆角底，但 hover 共用同一份亮起状态
-//! ——图形分离、语义成组。
+//! 按 owner 桌面原版 3× 放大图（`toolbar-original-zoom.png`，6 px/点）逐像素
+//! 量：`▾` 比旧版更大，× 与 ○ 之间的空隙是 13 点。`+` / `×` / `○` 同一套画法：
+//! 符号几何中心落在窗口轮廓右上角交点、与两条边同轴，轮廓上 / 右边对称收笔；
+//! `+` 与 `▾` 的灰底**只在 hover / 按下时出现**，默认与工具条底色一致，
+//! hover 遮罩共用同一份状态。
 //! ```
 //!
 //! ## 是「一条」，不是「窗格 chrome + 一块面板」
@@ -115,12 +116,12 @@ const GRIP_H: f32 = 17.0;
 // 第三轮按原版放大图逐像素重测（6 px = 1 逻辑点）：+ 框 21 宽、▾ 框 10.5 宽，
 // 之间留 2.5 点；× 的裸图标区 16 宽、○ 的 15 宽。命中区仍是整行高。
 const BTN_H: f32 = 16.0;
-/// 立体按钮组里「窗口 + 加号」那颗：放大图 x 14..35。
+/// 「窗口 + 加号」那颗：放大图 x 14..35。
 const NEW_DX: f32 = 14.0;
 const NEW_W: f32 = 21.0;
 /// 下拉箭头：放大图 x 37.5..48，与 `+` 之间留可见的 2.5 点空隙。
 /// 两者**同一视觉组**：hover 遮罩同时亮起（owner 逐字要求 `+` 与 `▾` 一体），
-/// 但图形是两块分离的圆角底，不是旧版那种共用一块底。
+/// 但两颗默认都没有底，只有 hover / 按下时才出现灰色遮罩。
 const COMBO_GAP: f32 = 2.5;
 const CARET_DX: f32 = NEW_DX + NEW_W + COMBO_GAP;
 const CARET_W: f32 = 10.5;
@@ -138,7 +139,7 @@ pub(super) const PANEL_DX: f32 = 106.0;
 const PANEL_FLOAT_W: f32 = 520.0;
 /// 浮动时整条的宽度 = 抓手与按钮段（0..98）+ 固定面板段。
 const FLOAT_W: f32 = PANEL_DX + PANEL_FLOAT_W;
-/// 立体底上下各收 1.5：视觉基线里它高 23、行高 26。
+/// hover 灰底上下各收 1.5：视觉基线里它高 23、行高 26。
 const BEVEL_INSET_Y: f32 = 1.5;
 
 /// 一条工具栏的拖动状态：本帧位移 + 本帧是否松手。
@@ -239,7 +240,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
             );
             drag.track(&resp);
 
-            // 控件 1+2：`+` 与 `▾` 是两块分开的圆角底（原版中间有空隙），
+            // 控件 1+2：`+` 与 `▾` 默认都是裸轮廓（没有灰色底），
             // 但 hover 遮罩共用同一份状态：按任一颗，两块同时亮。
             if new_on {
                 let plus = slot(left, cy, NEW_DX, NEW_W);
@@ -528,8 +529,8 @@ fn paint_button(p: &egui::Painter, resp: &egui::Response, rect: egui::Rect) {
 }
 
 /// `+` 与 `▾` 的**共用 hover 遮罩**：任一按钮 hover / 按下，两块底一起亮。
-/// 图形本身是两块分开的圆角底（原版中间有空隙），但语义仍是一组——这正是
-/// owner 说的「`+` 与 `▾` 一体」。
+/// 灰底（bevel）只在这个状态下画；默认态两颗都是裸轮廓，与工具条底色一致。
+/// 语义仍是一组——这正是 owner 说的「`+` 与 `▾` 一体」。
 fn paint_combo(
     p: &egui::Painter,
     plus: &egui::Response,
@@ -543,9 +544,9 @@ fn paint_combo(
         || caret.is_pointer_button_down_on();
     for slot in [plus_slot, caret_slot] {
         let face = slot.shrink2(egui::vec2(0.0, BEVEL_INSET_Y));
-        // 静态就画底：放大图里两颗按钮不悬停也有填充的立体面。
-        super::bevel(p, face);
+        // 灰色遮罩是 hover / 按下态，不是默认背景：未悬停时一点底都不画。
         if lit {
+            super::bevel(p, face);
             // 半透明白叠亮，保留 bevel 自己的渐变与左右高光。
             p.rect_filled(face.shrink(1.0), 1.5, egui::Color32::from_white_alpha(26));
         }
@@ -663,19 +664,33 @@ mod tests {
         const { assert!(PANEL_DX - (OPEN_DX + OPEN_W) == 8.0) };
         const { assert!(OPEN_DX + OPEN_W <= PANEL_DX) };
 
-        // 图元坐标判据：符号圆心相对窗口右上角的外移必须大于最长笔划的臂长，
-        // 因此 `+` / `×` / `○` 的每一笔都落在轮廓右上边之外，不会连笔或贴住。
-        let (dx, dy) = super::super::tool_bar_icons::badge_clearance();
+        // 图元坐标判据（对照 owner 原版 1:1）：符号几何中心落在矩形右上角
+        // 交点（≤1 点）；轮廓上 / 右边各裁掉同样长，线尾与符号臂之间留空隙。
+        let (dx, dy, notch) = super::super::tool_bar_icons::badge_geometry();
         let arm = super::super::tool_bar_icons::BADGE_ARM;
-        assert!(dx > arm && dy > arm, "符号与轮廓之间必须有可见空隙：{dx:?} {dy:?} / 臂长 {arm}");
+        assert!(
+            dx.hypot(dy) <= 1.0,
+            "符号几何中心必须落在矩形右上角交点：偏移 {dx:?} {dy:?}"
+        );
+        assert!(
+            notch > arm,
+            "裁线必须比臂长长，线尾才不碰符号：裁线 {notch} / 臂长 {arm}"
+        );
         let icons = include_str!("tool_bar_icons.rs");
         assert!(
-            icons.contains("r.right() + BADGE_GAP") && icons.contains("r.top() - BADGE_GAP"),
-            "符号圆心必须外移，不能钉在窗口轮廓的右上角"
+            icons.contains("rt - BADGE_NOTCH")
+                && icons.contains("t + BADGE_NOTCH")
+                && icons.contains("egui::pos2(r.right(), r.top())"),
+            "上 / 右边必须用同一个常量对称收笔，符号圆心必须是矩形右上角交点"
+        );
+        // 三颗共用同一路径与同一组常量，不再各画各的。
+        assert!(
+            icons.matches("paint_window_badge(p, r, c, BadgeGlyph::").count() == 3,
+            "+ / × / ○ 必须都走同一个绘制函数"
         );
 
-        // 原版：`+` 与 `▾` 两块独立的立体底，但 hover 遮罩共用一份状态，
-        // 任一悬停整组一起亮；两颗平面图标各自独立。
+        // `+` 与 `▾` 默认都是裸轮廓，hover 遮罩共用一份状态，任一悬停整组一起亮；
+        // 两颗平面图标各自独立。
         let source = include_str!("tool_bar.rs");
         let combo_fn = source
             .split("fn paint_combo")
@@ -688,10 +703,18 @@ mod tests {
             combo_fn.contains("plus.hovered()") && combo_fn.contains("caret.hovered()"),
             "+ 与 ▾ 的共用遮罩必须绑到两颗按钮的 hover，不能常显、也不能只亮一颗"
         );
+        // 灰底只在 hover / 按下时出现：默认态两颗都是裸轮廓，hover 时两块一起亮。
+        let (idle, hover) = combo_fn.split_once("if lit {").expect("bevel 必须受 lit 约束");
         assert!(
-            combo_fn.contains("super::bevel(p, face)") && combo_fn.contains("for slot in"),
-            "+ / ▾ 必须各自有填充底，两块底的空隙不能被合成一块"
+            !idle.contains("super::bevel"),
+            "非 hover / 按下时不许画灰色 bevel 底"
         );
+        let lit_body = hover.split_once('}').expect("lit 分支体").0;
+        assert!(
+            lit_body.contains("super::bevel(p, face)"),
+            "hover / 按下时必须画 bevel"
+        );
+        assert!(combo_fn.contains("for slot in"), "+ / ▾ 两块底共用同一份状态");
         assert!(
             source.contains("Meta+N  (Meta+N)") && source.contains("Meta+Shift+W"),
             "+ 与 × 的 hover 文案必须带原版快捷键"

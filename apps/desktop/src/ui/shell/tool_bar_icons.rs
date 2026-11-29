@@ -9,20 +9,18 @@
 //! # 窗口三态的几何（逐像素量自视觉基线，2×→逻辑点）
 //!
 //! ```text
-//! 盒子      10.5 × 12.5    不是正方形：右上角挂符号，整坨墨迹因此偏高偏宽
-//! 上边      在 62% 处收笔   右上角整个让给符号
-//! 右/左/下  通高 / 通高 / 通宽
+//! 盒子      10.5 × 12      不是正方形：右上角挂符号，整坨墨迹因此偏高偏宽
+//! 上 / 右边 各裁掉同样长     给角上的符号让出位置，两段裁线在角上对称
+//! 左 / 下边 通高 / 通宽
 //! 三角切角  0.8            这个尺寸上斜切与圆角分不出来，一条折线就够
-//! 符号圆心  盒子右上角再往右上各让 BADGE_GAP，臂长 ±2.5
+//! 符号圆心  矩形右上角交点，臂长 ±3.25（与两条轮廓线同轴，线尾留空隙）
 //! ```
 //!
-//! 关键一条：**右边是通高的**。第一版把右边也截了一段（以为要给符号让位），
-//! 结果三个图标都像「撕了一角的方框」。
-//!
-//! 第三轮逐像素对照放大图后收紧一条：符号（`+` / `×` / `○`）**独立于窗口轮廓**，
-//! 圆心从右上角外移 [`BADGE_GAP`]，轮廓上边收得更早，因此符号的任何一笔都不与
-//! 轮廓连笔、也不贴住——两者之间有可见空隙。旧实现把符号圆心钉在轮廓角上，
-//! 竖臂和轮廓右边重叠成一坨，这是 owner 点名要改的「连笔」。
+//! 1:1 对照 owner 原版：符号的**几何中心就落在窗口轮廓的右上角交点**上——
+//! 加号的横臂与上边共线、竖臂与右边共线；轮廓在角上各裁掉 [`BADGE_NOTCH`]，
+//! 线尾与符号臂之间留一小段空隙。`+` / `×` / `○` 共用 [`paint_window_badge`]
+//! 与同一组常量，三颗的裁线长度、符号中心完全一致。早先「外移 3 点」与
+//! 「符号缩在缺口正方形中心」两版口径均已作废，本轮按原版 1:1。
 
 use crate::ui::*;
 use term_core::theme::CHROME_SCALE;
@@ -33,17 +31,20 @@ use super::tool_bar::PANEL_DX;
 /// 抓手是「装饰」不是「按钮」，同色会让它看起来可以点。
 const GRIP_INK: u8 = 0x6C;
 
-/// 右上角符号的臂长（视觉基线 ±2.5）。
-pub(super) const BADGE_ARM: f32 = 2.5;
+/// 右上角符号的臂长：原版 1:1 像素量出横臂约 7 px（±3.25），不是 ±2.5。
+pub(super) const BADGE_ARM: f32 = 3.25;
 
-/// 符号圆心相对窗口右上角的**外移量**：横向、纵向各让这么多，符号与轮廓之间
-/// 才留出可见空隙（第三轮 owner 原话「没有和按钮图形框连接的，有空隙」）。
-/// 必须大于 [`BADGE_ARM`]——否则最长那笔（加号竖臂 / 圆圈左缘）仍会压在轮廓
-/// 右边上，连成一体。测试在 `tool_bar.rs` 里按图元坐标判据钉住这一点。
-pub(super) const BADGE_GAP: f32 = 3.0;
+/// 叉号臂长：原版比加号短一圈（约 ±2），圆圈半径同理。
+const CROSS_ARM: f32 = 2.0;
+const RING_R: f32 = 2.5;
 
-/// 轮廓上边的收笔位置（占宽度）。让开符号的横向笔划，避免连笔。
-const TOP_NOTCH: f32 = 0.62;
+/// 窗口盒子的高：原版 1:1 像素量出 13 px（宽 10.5、高 12）。
+const BADGE_BOX_H: f32 = 12.0;
+
+/// 窗口轮廓上边 / 右边在右上角各裁掉的长度：原版里两条边对称收笔，
+/// 给骑在角上的符号让位。比臂长 [`BADGE_ARM`] 大一圈，线尾与符号之间留空隙；
+/// 三颗共用这一个常量，裁线长度完全相同。
+const BADGE_NOTCH: f32 = 5.0;
 
 // ── 面板段内部：相对面板左缘 ──
 const INFO_CX: f32 = 15.25;
@@ -58,27 +59,24 @@ const ARROW_GAP: f32 = 15.5;
 /// 文字 → 下一个箭头的间隙（视觉基线 14.5）。
 const CRUMB_GAP: f32 = 14.5;
 
-/// 把图标盒摆进点按区：**墨迹**（盒子 + 右上角外移的符号）居中，盒子本身因此
-/// 往左下各让半个溢出量。外移后墨迹比旧版各多 [`BADGE_GAP`]，一并算进来，
-/// 整体才不会相对点按区漂移。
+/// 把图标盒摆进点按区：**墨迹**（盒子 + 骑在右上角交点上的符号）居中，盒子
+/// 本身往左下各让半个臂长，整体才不会相对点按区漂移。
 pub(super) fn icon_in(slot: egui::Rect) -> egui::Rect {
     const W: f32 = 10.5;
-    const H: f32 = 12.5;
-    let over = BADGE_GAP + BADGE_ARM;
-    let ink = egui::vec2(W + over, H + over);
+    let over = BADGE_ARM;
+    let ink = egui::vec2(W + over, BADGE_BOX_H + over);
     egui::Rect::from_min_size(
         egui::pos2(slot.center().x - ink.x / 2.0, slot.center().y - ink.y / 2.0 + over),
-        egui::vec2(W, H),
+        egui::vec2(W, BADGE_BOX_H),
     )
 }
 
-/// 图元坐标判据（测试用）：符号圆心与窗口右上角在横、纵两轴上的间距。
-/// 两轴都必须留空隙，符号才不会与轮廓的上边 / 右边连笔。
+/// 图元坐标判据（测试用）：符号圆心相对矩形右上角交点的横 / 纵偏移、裁线长度。
 #[cfg(test)]
-pub(super) fn badge_clearance() -> (f32, f32) {
-    let r = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.5, 12.5));
+pub(super) fn badge_geometry() -> (f32, f32, f32) {
+    let r = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.5, BADGE_BOX_H));
     let k = badge_center(r);
-    (k.x - r.right(), r.top() - k.y)
+    (k.x - r.right(), r.top() - k.y, BADGE_NOTCH)
 }
 
 /// 拖动抓手：2 列 × 5 行小方块（视觉基线 2×2 点、横向 1 点间隙、纵向 1.75）。
@@ -100,60 +98,76 @@ pub(super) fn paint_grip(p: &egui::Painter, r: egui::Rect) {
     }
 }
 
-/// 带缺口的窗口轮廓（见模块头的几何表）。
-fn window_path(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+/// 三颗窗口徽标共用的字形：轮廓和缺口坐标完全相同，只换缺口里的那一笔。
+#[derive(Clone, Copy)]
+pub(super) enum BadgeGlyph {
+    Plus,
+    Cross,
+    Ring,
+}
+
+/// 符号圆心：矩形右上角交点（横臂与上边共线、竖臂与右边共线）。
+fn badge_center(r: egui::Rect) -> egui::Pos2 {
+    egui::pos2(r.right(), r.top())
+}
+
+/// `+` / `×` / `○` 共用的唯一起笔路径：
+/// 上边收在 `rt - BADGE_NOTCH`、右边收在 `t + BADGE_NOTCH`（裁掉的长度一致），
+/// 符号画在矩形右上角交点上；臂长比裁线长度小一圈，线尾与符号之间留空隙。
+fn paint_window_badge(p: &egui::Painter, r: egui::Rect, c: egui::Color32, glyph: BadgeGlyph) {
     const K: f32 = 0.8;
     let (l, t, rt, b) = (r.left(), r.top(), r.right(), r.bottom());
     p.add(egui::Shape::line(
         vec![
-            egui::pos2(rt, t + K),
+            egui::pos2(rt, t + BADGE_NOTCH),
             egui::pos2(rt, b - K),
             egui::pos2(rt - K, b),
             egui::pos2(l + K, b),
             egui::pos2(l, b - K),
             egui::pos2(l, t + K),
             egui::pos2(l + K, t),
-            egui::pos2(l + TOP_NOTCH * r.width(), t),
+            egui::pos2(rt - BADGE_NOTCH, t),
         ],
         egui::Stroke::new(1.0, c),
     ));
-}
-
-/// 符号圆心：窗口右上角再往右上各让 [`BADGE_GAP`]，与轮廓不连笔。
-fn badge_center(r: egui::Rect) -> egui::Pos2 {
-    egui::pos2(r.right() + BADGE_GAP, r.top() - BADGE_GAP)
+    let st = egui::Stroke::new(1.0, c);
+    let k = badge_center(r);
+    let a = BADGE_ARM;
+    match glyph {
+        BadgeGlyph::Plus => {
+            p.line_segment([egui::pos2(k.x - a, k.y), egui::pos2(k.x + a, k.y)], st);
+            p.line_segment([egui::pos2(k.x, k.y - a), egui::pos2(k.x, k.y + a)], st);
+        }
+        BadgeGlyph::Cross => {
+            let a = CROSS_ARM;
+            p.line_segment(
+                [egui::pos2(k.x - a, k.y - a), egui::pos2(k.x + a, k.y + a)],
+                st,
+            );
+            p.line_segment(
+                [egui::pos2(k.x - a, k.y + a), egui::pos2(k.x + a, k.y - a)],
+                st,
+            );
+        }
+        BadgeGlyph::Ring => {
+            p.circle_stroke(k, RING_R, st);
+        }
+    }
 }
 
 /// 窗口 + 加号：新会话。
 pub(super) fn paint_window_plus(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    window_path(p, r, c);
-    let st = egui::Stroke::new(1.0, c);
-    let k = badge_center(r);
-    let a = BADGE_ARM;
-    p.line_segment([egui::pos2(k.x - a, k.y), egui::pos2(k.x + a, k.y)], st);
-    p.line_segment([egui::pos2(k.x, k.y - a), egui::pos2(k.x, k.y + a)], st);
+    paint_window_badge(p, r, c, BadgeGlyph::Plus);
 }
 
 /// 窗口 + 叉：断开。
 pub(super) fn paint_window_cross(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    window_path(p, r, c);
-    let st = egui::Stroke::new(1.0, c);
-    let k = badge_center(r);
-    let a = BADGE_ARM - 0.5;
-    p.line_segment(
-        [egui::pos2(k.x - a, k.y - a), egui::pos2(k.x + a, k.y + a)],
-        st,
-    );
-    p.line_segment(
-        [egui::pos2(k.x - a, k.y + a), egui::pos2(k.x + a, k.y - a)],
-        st,
-    );
+    paint_window_badge(p, r, c, BadgeGlyph::Cross);
 }
 
 /// 窗口 + 圆圈：连接。
 pub(super) fn paint_window_ring(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    window_path(p, r, c);
-    p.circle_stroke(badge_center(r), BADGE_ARM, egui::Stroke::new(1.0, c));
+    paint_window_badge(p, r, c, BadgeGlyph::Ring);
 }
 
 /// 下拉三角（实心，朝下）。
