@@ -196,6 +196,12 @@ impl TerminalWindow {
         // egui 的帧时间（秒）。**不用墙钟**：夹具把 `i.time` 钉成 0.0，
         // 用 `Instant::now()` 会让截图/回放随真实时间抖动。
         let now_ms = (ctx.input(|i| i.time) * 1000.0) as u64;
+        // 「这枚 Return 归不归重连」只有一个真相源：断开提示带的显示判据。
+        // 绝不用 `ctx.wants_keyboard_input()`——终端自己 `request_focus()`
+        // 抢焦点，打字时它为 true，旧摘键条件里的 `!` 因此恒 false，
+        // 裸 Return 照常被全局快捷键开火。
+        // 这里在 `ctx.input` 闭包**外**取值，避免嵌套借用同一份 InputState。
+        let reconnect_enter = self.disconnect_banner_visible(ctx);
         let mut pressed: Vec<Press> = Vec::new();
         ctx.input(|i| {
             for event in &i.events {
@@ -207,6 +213,15 @@ impl TerminalWindow {
                     ..
                 } = event
                 {
+                    // 连接态的 Return 属于终端（pane.rs 把它写成 `\r`）：
+                    // 不进 pressed → 不派发 ReconnectSession、也不 eat 事件，
+                    // 浮层 / 密码框 / 确认弹窗各自读原始事件的权利不受影响。
+                    if *key == egui::Key::Enter
+                        && *modifiers == egui::Modifiers::NONE
+                        && !reconnect_enter
+                    {
+                        continue;
+                    }
                     if !crate::ui::shell::shortcut_gate::dispatchable(*key, *modifiers, overlay) {
                         continue;
                     }
