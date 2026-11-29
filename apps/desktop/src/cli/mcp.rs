@@ -25,6 +25,8 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 
 use serde_json::{json, Value};
 
+use super::args;
+use super::launch;
 use crate::bridge::client::{Client, ClientError};
 
 /// 与 `cli/api` 同一份端点描述：端口 + key 文件 + 挑战证明，CLI 侧不硬编码
@@ -154,15 +156,22 @@ fn handle(client: &mut Client, tools: &[Value], message: &Value) -> Option<Value
 
 /// 启动即连前台并拉 describe；前台不在就报错退出，不进 stdio 循环。
 pub fn run(rest: &[String]) -> i32 {
-    if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
+    let client_args = match args::client_from_args(rest) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("{err}\n\n{}", usage());
+            return 2;
+        }
+    };
+    if client_args.command.iter().any(|arg| arg == "--help" || arg == "-h") {
         print!("{}", usage());
         return 0;
     }
-    if !rest.is_empty() {
+    if !client_args.command.is_empty() {
         eprintln!("mcp 不接受参数\n\n{}", usage());
         return 2;
     }
-    let mut client = match Client::connect_default() {
+    let mut client = match launch::connect(&client_args) {
         Ok(client) => client,
         Err(err) => {
             eprintln!("{err}");
