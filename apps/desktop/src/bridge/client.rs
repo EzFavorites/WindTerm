@@ -282,14 +282,26 @@ mod tests {
                 Ok(Some(frame)) => frame,
                 _ => continue,
             };
-            stream.set_read_timeout(Some(Duration::from_secs(5))).expect("超时");
+            // 握手之后给足调度余量：并行全量下主线程可能在 connect 返回后才
+            // 被调度到写请求行，5s 短超时会再把这条连接作废。
+            stream.set_read_timeout(Some(Duration::from_secs(15))).expect("超时");
             let nonce = challenge[CHALLENGE_FIELD]["nonce"].as_str().expect("nonce");
             write_frame(&mut stream, &json!({PROOF_FIELD: {"alg":"hmac-sha256","signature":proof(nonce)}}))
                 .expect("回证明");
             // 假服务端不需要验证客户端 key，但要读完这一帧才能继续回协议行。
             let _ = read_frame(&mut reader).expect("读 key 帧");
+            // 先把请求行收下再回包：原来回完就立刻 drop，客户端若晚一点写请求，
+            // 写会吃 BrokenPipe，或 close 时未读的请求触发 RST 把已写的 reply
+            // 一起抹掉，read_line 返回 Err → 误报 PossiblyExecuted。这里不该
+            // 改变生产 at-most-once 语义：EOF / 断连仍然照实报 PossiblyExecuted。
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("读请求");
+            assert!(line.contains("\"method\":\"wait\""), "读到的是：{line}");
             stream.write_all(reply.as_bytes()).expect("回包");
             stream.flush().expect("冲刷");
+            // 等客户端读完回包并关连接再退，避免尾部 RST 抢占回包。
+            let mut again = String::new();
+            let _ = reader.read_line(&mut again);
             break;
         });
         port
