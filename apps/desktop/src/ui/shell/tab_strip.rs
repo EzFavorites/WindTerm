@@ -13,7 +13,7 @@
 
 use crate::ui::*;
 // 关标签 / 关窗格要按「窗格身份」操作，而不是会话身份。
-use crate::ui::layout::{remove_from_group, GroupRemoval, PaneGroup};
+use crate::ui::layout::{remove_from_group, GroupRemoval};
 use crate::ui::layout::mint_pane_identity;
 use term_core::session_runtime::SessionId;
 
@@ -38,7 +38,7 @@ pub(in crate::ui) enum ToolAction {
 }
 
 impl TerminalWindow {
-    /// 关掉一条标签，并维护 `active_tab` 与「至少留一条可用 shell」的约定。
+    /// 关掉一条标签：关空就是空窗口，不补 fallback。
     ///
     /// 关完之后激活哪一条由 `Tabs ▸ Activate the tab after closing:` 决定
     /// （`prefs.tab_activate_after_close`，0 = 本文件接线之前的「夹到末位」）。
@@ -108,25 +108,11 @@ impl TerminalWindow {
                 }
             }
         }
-        self.ensure_tab();
-        // 单叶子坍缩场景：`close_leaf` 在「整树只有一个叶子」时不会删叶子（窗口
-        // 始终要留一块终端），于是叶子仍指着刚关掉的死身份对应的窗格。ensure_tab
-        // 已保证至少一条存活标签，把那片唯一窗格指回存活会话，恢复「叶子身份唯一且
-        // 有效」不变量（窗格身份不变，只换它持有的会话）。
-        if let Some(live) = self.tabs.first().map(|t| t.identity) {
-            if self.layout.is_single() {
-                if let Layout::Leaf(p) = &self.layout {
-                    let p = *p;
-                    if let Some(g) = self.pane_groups.get_mut(&p) {
-                        g.order = vec![live];
-                        g.active = live;
-                    } else {
-                        self.pane_groups
-                            .insert(p, PaneGroup { order: vec![live], active: live });
-                    }
-                }
-            }
-        }
+        // 关空之后：单叶子保留（窗口始终留一块终端），但它的 `pane_groups` 条目
+        // 已在上面对 `GroupRemoval::Empty` 的处理里摘掉，`set_active_slot` 也因
+        // `tabs` 空而把 `active` 置为 None——这片叶子没有有效会话，界面显示
+        // 「No active session」。这里**不**补新标签、也不把死窗格指回任何 fallback：
+        // 标签 ×、Ctrl+W、菜单 Close 全部走这条 `close_tab` 路径。
     }
 
     /// 每帧一次：把当前激活的标签 id 记进历史（最近激活的在末尾）。
@@ -152,10 +138,9 @@ impl TerminalWindow {
 
     /// 摘掉全部标签并关掉它们的会话；**不**补新标签。
     ///
-    /// 与 [`Self::close_all_tabs`] 的唯一区别就是末尾那句 `ensure_tab`。退出路径
-    /// （`main.rs::on_exit`）走这一条：`ensure_tab` 会现起一条新的本地 shell，
-    /// 在退出时等于「刚 fork 一个进程就为它送终」——多一次 PTY 分配、多一个监管者
-    /// 线程，还要多走一遍 `attach_tap` 的 ack。
+    /// 与 [`Self::close_all_tabs`] 现在只差 `sync_input::leave_all` 那一段：两条
+    /// 路径都只收口、不凭空造会话。退出路径（`main.rs::on_exit`）走这一条，
+    /// 不会像从前那样「刚 fork 一个进程就为它送终」。
     /// `pub(crate)`：唯一的调用点是宿主 `main.rs::on_exit`（`ui` 之外），
     /// 与 `construct.rs` 里那几个宿主接口同一档可见性，但没必要更宽。
     pub(crate) fn close_all_sessions(&mut self) {
@@ -178,27 +163,12 @@ impl TerminalWindow {
     /// 曾在这里末尾 `ensure_tab()` 补一条本地 shell，于是「关闭所有 tab」之后
     /// 又冒出 `1. Local Shell`——用户明确裁定这是 bug，不是「留个敲的地方」。
     /// 退出路径同样走 [`Self::close_all_sessions`]；两条路径现在一致：只收口，
-    /// 不凭空造会话。普通关闭最后一条才需要补位（见 `close_tab` 里的 `ensure_tab`）。
+    /// 不凭空造会话。普通关闭最后一条走 [`Self::close_tab`]，也不补位。
     pub(in crate::ui) fn close_all_tabs(&mut self) {
         for id in self.tabs.iter().map(|t| t.identity).collect::<Vec<_>>() {
             term_app::sync_input::leave_all(&mut self.view, id);
         }
         self.close_all_sessions();
-    }
-
-    /// 窗口里始终留一条能用的本地 shell——标签栏、菜单关闭都遵守同一约定。
-    fn ensure_tab(&mut self) {
-        if self.tabs.is_empty() {
-            // 新标签是**新会话**，光标样式取 Caret 页的偏好（不是 `SessionConfig::new` 的写死 0）。
-            let shell_cfg = self.fresh_session(Protocol::Shell);
-            self.add_tab(make_tab(
-                &self.pool,
-                shell_cfg,
-                egui::Id::new("tab_fallback"),
-                &self.ctx,
-            ));
-            self.set_active_slot(0);
-        }
     }
 
     pub(in crate::ui) fn handle_tool_action(&mut self, action: ToolAction) {
@@ -290,7 +260,7 @@ mod tests {
     fn closing_the_active_last_tab_clamps_to_the_end() {
         // 关最后一条：没有「下一个」可去，夹到末位——这正是接线前的行为。
         assert_eq!(tab_after_close(NEXT, 4, 4, 4), 3);
-        // 只剩一条时关它：下标 0（随后 `ensure_tab` 补一条新的）。
+        // 只剩一条时关它：下标 0（关空就是空窗口，不补 fallback）。
         assert_eq!(tab_after_close(NEXT, 0, 0, 0), 0);
     }
 
