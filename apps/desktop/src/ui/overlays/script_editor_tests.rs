@@ -118,6 +118,35 @@ fn saving_writes_the_buffer_and_clears_the_dirty_flag() {
 }
 
 #[test]
+fn a_failed_save_keeps_the_buffer_dirty_and_does_not_mark_saved() {
+    // 目标是个目录：临时文件建得出来，但 rename 一定失败。编辑器只能在 rename
+    // 成功后 mark_saved，否则用户会以为内容已经落盘。
+    let dir = TempDir::new("save-fail");
+    let target = dir.path.join("is-a-directory");
+    std::fs::create_dir(&target).expect("造一个不能当文件覆盖的目标");
+    let ctx = egui::Context::default();
+    let pool = std::sync::Arc::new(term_session::SessionPool::new());
+    let mut window = crate::ui::lifecycle_test_support::window_with(pool, &ctx, Vec::new());
+    window.open_script_editor(None, None);
+    {
+        let state = window.script_editor.as_mut().expect("编辑器应已打开");
+        state.doc.set_text("send(\"still dirty\");\n");
+        state.path = target.to_string_lossy().into_owned();
+        assert!(state.doc.is_dirty(), "改过应脏");
+    }
+    window.save_editor(false);
+    let state = window.script_editor.as_ref().expect("编辑器应已打开");
+    assert!(state.error.is_some(), "保存失败要说出来");
+    assert!(state.doc.is_dirty(), "rename 失败不能 mark_saved");
+    let leftovers: Vec<_> = std::fs::read_dir(&dir.path)
+        .expect("列临时目录")
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "失败后临时分片要删干净：{leftovers:?}");
+}
+
+#[test]
 fn saving_a_never_saved_buffer_prefills_the_script_library_path() {
     // 新建后直接按保存，落点不该是当前工作目录——`cargo run` 给的 CWD 是
     // 仓库根，双击启动可能是 `$HOME`，同一句「保存」会写进三个地方。

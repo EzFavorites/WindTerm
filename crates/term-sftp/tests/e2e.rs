@@ -686,6 +686,99 @@ fn cancelling_while_idle_does_not_poison_the_next_transfer() {
     eprintln!("{E2E_MARK} PASS cancelling_while_idle_does_not_poison_the_next_transfer");
 }
 
+/// 覆盖上传取消：远端原文件必须逐字不动，临时分片删干净。
+///
+/// 不用「大文件 + 赌时序」：mock 服务端把远端根目录直接挂在本机 `root` 上，
+/// 所以测试线程能**亲眼看见**临时文件被创建（`open` 一返回就落盘），那一刻就取消。
+/// 此时还没走到 rename，目标应当保持原样；旧实现直接 `CREATE|TRUNCATE|WRITE` 目标，
+/// 取消就留下半截文件、原内容已经丢了。
+#[test]
+#[ignore = "[SFTP-E2E] SKIP 需要系统 sftp-server；发布必跑：cargo test -p term-sftp --test e2e -- --ignored"]
+fn cancelling_an_overwrite_upload_leaves_the_remote_original_byte_for_byte() {
+    require_sftp_server();
+    let root = fixture_root();
+    let addr = start_server("s3cret", root.clone());
+    let mut handle = term_sftp::start_in_background(options(addr, "s3cret"), || {});
+    let home = wait_ready(&mut handle);
+
+    let original = b"ORIGINAL-CONTENT-MUST-SURVIVE";
+    let victim_file = root.join("victim.txt");
+    std::fs::write(&victim_file, original).expect("造远端既有文件");
+    let remote = join(&home, "victim.txt");
+
+    let local_dir = std::env::temp_dir().join(format!("term-sftp-cancel-put-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&local_dir);
+    std::fs::create_dir_all(&local_dir).expect("建本地目录");
+    let local = local_dir.join("new.bin");
+    // 足够大，给「看见临时文件 → 点取消」留出窗口；不是靠猜时间，而是靠
+    // 临时文件真的出现在目录里这一个可观察事件。
+    std::fs::write(&local, vec![b'N'; 32 * 1024 * 1024]).expect("写上传内容");
+    let local_s = local.to_string_lossy().to_string();
+
+    handle.upload(local_s, remote.clone(), false, false);
+
+    // 等远端临时分片出现。它和目标是同目录的隐藏文件，名字形如
+    // `.victim.txt.<pid>.<nanos>.<seq>.tmp`。
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut saw_temp = false;
+    while Instant::now() < deadline {
+        let temp_exists = std::fs::read_dir(&root)
+            .expect("列远端根目录")
+            .filter_map(|entry| entry.ok().map(|e| e.file_name()))
+            .any(|name| {
+                let name = name.to_string_lossy();
+                name.starts_with(".victim.txt.") && name.ends_with(".tmp")
+            });
+        if temp_exists {
+            saw_temp = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(saw_temp, "10 秒内没看到远端临时分片，取消路径没被覆盖到");
+
+    handle.cancel();
+
+    // 取消必须报 Cancelled（不是 Failed / Done）；`kept=true` 表示目标原已存在。
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut cancelled = false;
+    while Instant::now() < deadline {
+        match handle.try_event() {
+            Some(Event::Cancelled { path, kept }) if path == remote => {
+                assert!(kept, "目标原已存在，取消时应报 kept=true");
+                cancelled = true;
+                break;
+            }
+            Some(Event::Done { path, .. }) if path == remote => {
+                panic!("取消来得太晚，上传已经 rename 覆盖了原文件")
+            }
+            Some(Event::Failed { path, message }) if path == remote => {
+                panic!("取消应报 Cancelled 而不是 Failed：{message}")
+            }
+            Some(Event::Closed { message }) => panic!("会话断了：{message}"),
+            Some(_) => {}
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert!(cancelled, "20 秒内没等到取消结果");
+
+    assert_eq!(
+        std::fs::read(&victim_file).expect("读远端原文件"),
+        original,
+        "取消后远端原文件必须逐字不动"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&root)
+        .expect("列远端根目录")
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "取消后远端临时分片要删干净：{leftovers:?}");
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&local_dir);
+    eprintln!("{E2E_MARK} PASS cancelling_an_overwrite_upload_leaves_the_remote_original_byte_for_byte");
+}
+
 #[test]
 #[ignore = "[SFTP-E2E] SKIP 需要系统 sftp-server；发布必跑：cargo test -p term-sftp --test e2e -- --ignored"]
 fn a_tree_downloads_and_uploads_against_the_real_server() {

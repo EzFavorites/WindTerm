@@ -14,10 +14,11 @@
 //! 报错并让用户删除重传；绝不静默覆盖，也不让 `--resume` 变成一句假话。
 //! 默认（不带 `--resume`）才是覆盖。
 //!
-//! **下载一律先写同目录临时文件，再 `rename` 覆盖目标**：取消 / 断网 / kill 时
-//! 目标文件一个字节都不会被碰（临时分片由 [`StagedLocal`] 的 `Drop` 清掉）。
-//! 直接在目标上 `File::create` 再写，哪怕最后一步才失败，也会留下一个「大小对、
-//! 内容是半截」的静默损坏文件——那正是这一层要根除的事。
+//! **上传与下载一律先写同目录临时文件，再 `rename` 覆盖目标**：取消 / 断网 /
+//! kill 时目标文件一个字节都不会被碰（本地临时分片由 [`StagedLocal`] 的 `Drop`
+//! 清掉，远端临时分片由 [`StagedRemote`] 在收尾路径删掉）。直接在目标上
+//! `File::create` / `CREATE|TRUNCATE|WRITE` 再写，哪怕最后一步才失败，也会留下
+//! 一个「大小对、内容是半截」的静默损坏文件——那正是这一层要根除的事。
 
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -26,10 +27,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use russh_sftp::client::SftpSession;
+use russh_sftp::client::fs::File as RemoteFile;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf};
 
-use crate::cancel::{CancelToken, Disposition, Stop, disposition};
+use crate::cancel::CancelToken;
 use crate::entry::format_size;
 use crate::preserve;
 
@@ -359,11 +361,21 @@ impl Throttle {
     }
 }
 
+/// 临时文件的**名字**（不含目录）。本地与远端共用一套命名：隐藏文件、带 pid +
+/// 时间戳 + 单调序号，避免同目录两条传输（或两个进程）撞到同一个临时文件。
+fn staging_suffix(name: &str) -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!(".{name}.{}.{nanos}.{seq}.tmp", std::process::id())
+}
+
 /// 与目标同目录的临时文件路径。`rename` 只有同一目录内才是原子的（跨卷会退化
 /// 成复制 + 删，中途失败两头不落），所以绝不能用 `std::env::temp_dir()`。
-/// 名字带 pid + 单调序号，避免同目录两条传输（或两个进程）撞到同一个临时文件。
 fn staging_path(target: &Path) -> PathBuf {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -372,12 +384,26 @@ fn staging_path(target: &Path) -> PathBuf {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "download".to_string());
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    parent.join(format!(".{name}.{}.{nanos}.{seq}.tmp", std::process::id()))
+    parent.join(staging_suffix(&name))
+}
+
+/// 远端临时文件路径：与目标**同目录**（`rename` 才原子），只用最后一截文件名拼，
+/// 不解析 `.` / `..` 之类的路径诡计。纯函数，便于单测钉住「同目录 + 唯一名」。
+fn remote_staging_path(remote: &str) -> Option<String> {
+    // 结尾斜杠表示「这是个目录」，不是文件名；调用方应先用 `remote_destination`
+    // 拼出具体文件。在这里猜一个名字会把临时文件写到目标目录之外。
+    if remote.ends_with('/') {
+        return None;
+    }
+    let trimmed = remote.trim_end_matches('/');
+    let (parent, name) = match trimmed.rfind('/') {
+        Some(i) => (&trimmed[..=i], &trimmed[i + 1..]),
+        None => ("", trimmed),
+    };
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    Some(format!("{parent}{}", staging_suffix(name)))
 }
 
 /// 让目录项本身也落盘。`rename` 只保证改了目录里的名字；不 sync 目录，断电后
@@ -503,6 +529,122 @@ impl Drop for StagedLocal {
         if !self.committed {
             let _ = std::fs::remove_file(&self.temp);
         }
+    }
+}
+
+/// 上传方向的「尚未生效」远端目标：所有字节先写进**同目录**的远端临时文件，
+/// 只有 [`Self::commit`] 会 `rename` 覆盖目标。取消 / 失败 / 写坏了都走
+/// [`Self::abandon`]：关句柄、删临时名，目标文件从开始到 rename 之前一个字节
+/// 都不碰。与下载方向的 `StagedLocal` 是同一条纪律，只是远端句柄不能同步 Drop，
+/// 所以收尾必须是显式的 `async` 方法。
+struct StagedRemote<'a> {
+    sftp: &'a SftpSession,
+    temp: String,
+    file: Option<RemoteFile>,
+}
+
+impl<'a> StagedRemote<'a> {
+    /// 建远端临时文件。`EXCLUDE` 保证不会踩到别人留同名文件的诡计；`TRUNCATE`
+    /// 让临时名即便因故已存在也从 0 开始（真撞名的概率由 `staging_suffix` 消灭）。
+    async fn create(sftp: &'a SftpSession, temp: &str) -> Result<Self, TransferError> {
+        let file = sftp
+            .open_with_flags_and_attributes(
+                temp,
+                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+                FileAttributes::empty(),
+            )
+            .await
+            .map_err(|e| TransferError::Failed(format!("创建远端临时文件 {temp} 失败：{e}")))?;
+        Ok(Self {
+            sftp,
+            temp: temp.to_string(),
+            file: Some(file),
+        })
+    }
+
+    /// 把远端目标的前 `len` 字节原样搬进临时文件：续传接的是「目标已有的前缀」，
+    /// 但整份结果只由临时文件持有，目标在 commit 前不被打开写。
+    async fn copy_prefix(&mut self, target: &str, len: u64) -> Result<(), TransferError> {
+        if len == 0 {
+            return Ok(());
+        }
+        let mut partial = self
+            .sftp
+            .open(target)
+            .await
+            .map_err(|e| TransferError::Failed(format!("打开续传前缀 {target} 失败：{e}")))?;
+        let file = self.file.as_mut().ok_or_else(|| {
+            TransferError::Failed("远端临时文件已关闭，无法写入续传前缀".to_string())
+        })?;
+        let mut done = 0u64;
+        let mut buf = [0u8; CHUNK];
+        while done < len {
+            let want = (CHUNK as u64).min(len - done) as usize;
+            let n = read_up_to(&mut partial, &mut buf[..want]).await?;
+            if n != want {
+                return Err(TransferError::Failed(format!(
+                    "续传前缀只读到 {n} / {want} 字节（目标在传输期间被改过），拒绝接错位的内容"
+                )));
+            }
+            file.write_all(&buf[..n]).await.map_err(|e| {
+                TransferError::Failed(format!("复制续传前缀到 {} 失败：{e}", self.temp))
+            })?;
+            done += n as u64;
+        }
+        Ok(())
+    }
+
+    async fn write_all(&mut self, bytes: &[u8]) -> Result<(), TransferError> {
+        let file = self.file.as_mut().ok_or_else(|| {
+            TransferError::Failed("远端临时文件已关闭，无法写入".to_string())
+        })?;
+        file.write_all(bytes).await.map_err(|e| {
+            TransferError::Failed(format!("写远端临时文件 {} 失败：{e}", self.temp))
+        })
+    }
+
+    /// 整份内容就绪后才让目标生效：flush → fsync（尽力而为）→ close → setstat
+    /// → rename。前四步都在临时名上，最后一步 rename 才是唯一一次动目标的操作。
+    async fn commit(mut self, target: &str, mode: Option<u32>, mtime: Option<u32>) -> Result<(), TransferError> {
+        let result = self.commit_inner(target, mode, mtime).await;
+        if result.is_err() {
+            // commit 失败 = 这次上传失败：临时分片删掉，目标还是原样。
+            self.abandon().await;
+        }
+        result
+    }
+
+    async fn commit_inner(&mut self, target: &str, mode: Option<u32>, mtime: Option<u32>) -> Result<(), TransferError> {
+        let mut file = self.file.take().ok_or_else(|| {
+            TransferError::Failed("远端临时文件已关闭，无法提交".to_string())
+        })?;
+        // flush 等在途写被确认；fsync 让内容真落盘，但不少服务端不支持
+        // `fsync@openssh.com`（russh-sftp 在这种情况下直接报成功），所以尽力而为。
+        file.flush().await.map_err(|e| {
+            TransferError::Failed(format!("冲刷远端临时文件 {} 失败：{e}", self.temp))
+        })?;
+        let _ = file.sync_all().await;
+        file.close().await.map_err(|e| {
+            TransferError::Failed(format!("关闭远端临时文件 {} 失败：{e}", self.temp))
+        })?;
+
+        // 权限与 mtime 在 rename **之前**写到临时文件：目标在覆盖路径要保住原来的
+        // mode（常见 0600），新建路径才写默认 mode；写回失败是锦上添花，不回滚。
+        preserve::write_remote_attrs(self.sftp, &self.temp, mode, mtime).await;
+        self.sftp.rename(&self.temp, target).await.map_err(|e| {
+            TransferError::Failed(format!(
+                "把远端临时文件 {} 覆盖到 {} 失败：{e}",
+                self.temp, target
+            ))
+        })
+    }
+
+    /// 取消 / 失败的收尾：句柄先关（flush 在途写），临时名删掉，目标不碰。
+    async fn abandon(mut self) {
+        if let Some(file) = self.file.take() {
+            let _ = file.close().await;
+        }
+        let _ = self.sftp.remove_file(&self.temp).await;
     }
 }
 
@@ -643,15 +785,17 @@ pub async fn download(
 
 /// 上传一个本地文件到远端。返回最终大小（字节）。
 ///
-/// `cancel`：按「传输前远端是否存在」的处置表收尾，删除走 `remove_file`。
-/// 这里没有本地目标可暂存（远端写入由服务端直接落地），原子落地只覆盖下载方向。
+/// `cancel`：取消 / 失败时远端临时分片删掉，目标文件（无论传输前是否存在）
+/// 一个字节都不动——**覆盖也走同目录临时名 + rename**，不再直接
+/// `CREATE|TRUNCATE|WRITE` 目标。原先「覆盖时截断目标、取消就留下半截」的
+/// 静默损坏由此消失。关闭 / 删除原目标的处置语义不变：只有 rename 成功才换掉原文件。
 ///
 /// `preserve`：传完之后要不要把源文件的 mtime 写到目标上。
 ///
 /// - 下载：源是**远端**，`meta`（开头 `metadata(remote)` 的结果）里就有它的 mtime，
 ///   传完 `set_times` 写回本地；
 /// - 上传：源是**本地**，`meta`（开头 `fs::metadata(local)` 的结果）里就有它的 mtime，
-///   传完 `set_metadata` 写到远端。
+///   传完 `set_metadata` 写到远端（实际写在临时文件上，rename 一起带过去）。
 ///
 /// 服务端没报 mtime（`None`）就什么都不做：写 `0` 等于把时间设成 1970，
 /// 比不设更糟。写回失败（只读挂载、远端拒绝 `setstat`）也不让整个传输失败——
@@ -673,9 +817,10 @@ pub async fn upload(
     }
     let total = meta.len();
 
-    // 远端不存在是正常情况（`existing = 0`）；存在就得知道它多大、是不是目录。
-    // `preexisted` 决定取消时删不删远端分片——判据是「传输前有没有」，不是「传了多少」。
-    let (preexisted, existing) = if sftp
+    // 远端不存在是正常情况（`existing = 0`）；存在就得知道它多大、是不是目录、
+    // 以及原来的 mode——rename 会把临时文件顶到目标位置，覆盖路径必须把原 mode
+    // 写回临时文件，否则对端那个 `0600` 会被默认 `0644` 放宽（数据事故）。
+    let (preexisted, existing, existing_mode) = if sftp
         .try_exists(remote)
         .await
         .map_err(|e| format!("问不到远端文件信息：{e}"))?
@@ -687,15 +832,25 @@ pub async fn upload(
         if m.is_dir() {
             return Err(format!("远端路径是个目录：{remote}（请给出目标文件名）").into());
         }
-        (true, m.size.unwrap_or(0))
+        (true, m.size.unwrap_or(0), m.permissions)
     } else {
-        (false, 0)
+        (false, 0, None)
     };
 
     let offset =
         resume_offset(Direction::Upload, existing, total, resume).map_err(|e| e.to_string())?;
 
-    // 排队期间就点了取消：远端一个字节都还没动过，连文件都不用建。
+    // 时间戳在 staging 之前就算好：staging 之后任何 `?` 失败都要走 abandon，
+    // 不能因为「读不到本地文件时间」把已经建好的远端临时分片漏在那里。
+    let mtime = if preserve {
+        preserve::to_epoch_secs(
+            meta.modified().map_err(|e| format!("读不到本地文件时间：{e}"))?,
+        )
+    } else {
+        None
+    };
+
+    // 排队期间就点了取消：远端一个字节都还没动过，连临时文件都不用建。
     if cancel.is_cancelled() {
         return Err(TransferError::Cancelled {
             pre_existing: preexisted,
@@ -727,6 +882,18 @@ pub async fn upload(
         }
     }
 
+    // 新建才落默认权限；覆盖保住原来的 mode（包括类型位）。判据是「传输前
+    // 是否存在」，不是「传了多少」。
+    let mode = if preexisted {
+        existing_mode
+    } else {
+        Some(term_core::config::DEFAULT_FILE_MODE | term_core::config::S_IFREG)
+    };
+    let temp = remote_staging_path(remote).ok_or_else(|| {
+        TransferError::Failed(format!("远端路径推不出临时文件名：{remote}"))
+    })?;
+    let mut staged = StagedRemote::create(sftp, &temp).await?;
+
     let mut src =
         std::fs::File::open(local_path).map_err(|e| format!("打开本地文件失败：{e}"))?;
     if offset > 0 {
@@ -734,95 +901,50 @@ pub async fn upload(
             .map_err(|e| format!("定位本地文件失败：{e}"))?;
     }
 
-    // 新建才落权限。覆盖已有文件一律不动：对端那个 `0600` 可能有理由，
-    // 把它放宽成 `0644` 是数据事故。`preexisted` 是「传输前就存在」的判据，
-    // 不是「传了多少」——这两个问题在这一层第一次能分开答。
-    let new_mode = (!preexisted).then_some(
-        term_core::config::DEFAULT_FILE_MODE | term_core::config::S_IFREG,
-    );
-
-    // 从 0 开始 = 覆盖（create 带 TRUNCATE）；续传只开 WRITE，保住已有前缀。
-    let mut dst = if offset == 0 {
-        // 带 permissions 的 open 对**已存在**文件通常被服务端忽略，但不同实现
-        // 不一致——所以靠 `new_mode` 显式分支，而不是赌「反正会被忽略」。
-        let attrs = match new_mode {
-            Some(mode) => FileAttributes {
-                permissions: Some(mode),
-                ..Default::default()
-            },
-            None => FileAttributes::empty(),
-        };
-        sftp.open_with_flags_and_attributes(
-            remote,
-            OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
-            attrs,
-        )
-        .await
-        .map_err(|e| format!("创建远端文件失败：{e}"))?
-    } else {
-        sftp.open_with_flags(remote, OpenFlags::WRITE)
-            .await
-            .map_err(|e| format!("打开远端文件失败：{e}"))?
-    };
-    if offset > 0 {
-        dst.seek(SeekFrom::Start(offset))
-            .await
-            .map_err(|e| format!("定位远端文件失败：{e}"))?;
-    }
-
-    let mut buf = vec![0u8; CHUNK];
-    let mut transferred = offset;
-    let mut throttle = Throttle::new(Instant::now());
-    progress(transferred, total);
-    loop {
-        if cancel.is_cancelled() {
-            // 先把远端句柄关掉（flush 在途写），再按处置表决定删不删。
-            let _ = dst.close().await;
-            if disposition(Stop::Cancelled, preexisted) == Disposition::Delete {
-                // 删不掉也不改判：真正的结论是「用户取消了」，不是「删除也失败了」。
-                let _ = sftp.remove_file(remote).await;
+    let outcome: Result<u64, TransferError> = async {
+        // 续传：先把目标已有的前缀搬进临时文件。整份内容只在临时名上拼出来，
+        // 目标在 commit 之前依旧逐字不动。
+        if offset > 0 {
+            staged.copy_prefix(remote, offset).await?;
+        }
+        let mut buf = vec![0u8; CHUNK];
+        let mut transferred = offset;
+        let mut throttle = Throttle::new(Instant::now());
+        progress(transferred, total);
+        loop {
+            if cancel.is_cancelled() {
+                return Err(TransferError::Cancelled {
+                    pre_existing: preexisted,
+                });
             }
-            return Err(TransferError::Cancelled {
-                pre_existing: preexisted,
-            });
+            let n = src
+                .read(&mut buf)
+                .map_err(|e| format!("读本地文件失败：{e}"))?;
+            if n == 0 {
+                break;
+            }
+            staged.write_all(&buf[..n]).await?;
+            transferred += n as u64;
+            if throttle.should_report(transferred, Instant::now()) {
+                progress(transferred, total);
+            }
         }
-        let n = src
-            .read(&mut buf)
-            .map_err(|e| format!("读本地文件失败：{e}"))?;
-        if n == 0 {
-            break;
-        }
-        dst.write_all(&buf[..n])
-            .await
-            .map_err(|e| format!("写远端文件失败：{e}"))?;
-        transferred += n as u64;
-        if throttle.should_report(transferred, Instant::now()) {
-            progress(transferred, total);
-        }
+        Ok(transferred)
     }
-    // flush 把在途写等完；close 再等一次 close 的状态——不等的话最后的丢失是静默的。
-    dst.flush()
-        .await
-        .map_err(|e| format!("写远端文件失败：{e}"))?;
-    dst.close()
-        .await
-        .map_err(|e| format!("关闭远端文件失败：{e}"))?;
-    progress(transferred, total);
-
-    // 时间戳照旧：上传方向源是本地，`meta`（开头 `fs::metadata(local)`）里就有
-    // 它的 mtime，传完写到远端。服务端没报就什么都不做。
-    let mtime = if preserve {
-        preserve::to_epoch_secs(
-            meta.modified().map_err(|e| format!("读不到本地文件时间：{e}"))?,
-        )
-    } else {
-        None
+    .await;
+    let transferred = match outcome {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            // 取消 / 读失败 / 写失败：删临时名，目标一字节未动。
+            staged.abandon().await;
+            return Err(err);
+        }
     };
-    // 权限与 mtime 一次写完。权限**只在新建时有值**：`open` 的 mode 会被服务端
-    // umask 再削一遍（umask 022 时 0644 保得住，077 时会变成 0600），所以要多这一步
-    // `setstat` 才真的「换台服务端也不变」。覆盖路径 `new_mode` 是 `None`，
-    // 这次 setstat 只写 mtime、不碰权限。
-    preserve::write_remote_attrs(sftp, remote, new_mode, mtime).await;
+
+    // 唯一一次动目标的操作：flush + 尽力 sync + close + setstat 都在临时文件上，
+    // 全部就绪才 rename。commit 失败会自己删掉临时名并保持目标原样。
+    staged.commit(remote, mode, mtime).await?;
+    progress(transferred, total);
     Ok(transferred)
 }
 
@@ -1077,6 +1199,27 @@ mod tests {
             Some("/srv/b.txt")
         );
         assert_eq!(remote_destination("/srv/", "/tmp/"), None);
+    }
+
+    #[test]
+    fn remote_staging_names_stay_in_the_target_directory_and_never_collide() {
+        let tmp = remote_staging_path("/srv/data/a.txt").expect("有文件名");
+        assert!(tmp.starts_with("/srv/data/.a.txt."), "必须同目录、隐藏：{tmp}");
+        assert!(tmp.ends_with(".tmp"), "{tmp}");
+
+        let bare = remote_staging_path("a.txt").expect("相对路径也要能暂存");
+        assert!(bare.starts_with(".a.txt."), "相对路径的临时名不能带父目录：{bare}");
+
+        // 连着两次必须拿到不同名字：同一目录两条上传不能共用一个临时分片。
+        let again = remote_staging_path("/srv/data/a.txt").expect("有文件名");
+        assert_ne!(tmp, again, "临时名必须唯一");
+
+        // 没有可安全临时化的文件名时拒绝，而不是把临时文件写到目标目录的父级。
+        assert_eq!(remote_staging_path(""), None);
+        assert_eq!(remote_staging_path("/"), None);
+        assert_eq!(remote_staging_path("/srv/"), None);
+        assert_eq!(remote_staging_path("/srv/.."), None);
+        assert_eq!(remote_staging_path("/srv/."), None);
     }
 
     #[test]

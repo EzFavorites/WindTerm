@@ -289,6 +289,9 @@ impl TerminalWindow {
     /// 落盘。`as_new` 为真时取「另存为」输入的路径。
     ///
     /// 写文件是 OS 资源，走 `script_run::save_source`（`ui/` 不碰文件系统）。
+    /// `save_source` 只在临时文件 rename 成功之后才返回 `Ok`，所以下面的
+    /// `mark_saved()` 一定发生在内容真落盘之后：写一半失败时缓冲区仍然脏，
+    /// 用户还有机会重试，不会以为已经保存好了。
     fn save_editor(&mut self, as_new: bool) {
         let Some(state) = self.script_editor.as_mut() else {
             return;
