@@ -7,8 +7,6 @@
 
 use super::*;
 
-    use super::*;
-
     #[test]
     fn readout_and_button_share_the_same_right_edge() {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, TAB_TOOLBAR_H));
@@ -29,16 +27,13 @@ use super::*;
     }
 
     #[test]
-    fn remote_text_never_invents_a_reading() {
-        let none = crate::sysmon_sample::Reading::default();
-        assert_eq!(remote_text(false, Some(&none)), "—", "关着就不报数");
-        assert_eq!(remote_text(true, None), "—", "采不到就是没有");
-        assert_eq!(remote_text(true, Some(&none)), "0.0%", "真采到的 0 才是 0");
-        let live = crate::sysmon_sample::Reading {
-            cpu_pct: 37.5,
-            ..none
-        };
-        assert_eq!(remote_text(true, Some(&live)), "37.5%");
+    fn expanded_readout_has_only_three_tcm_chips() {
+        // 展开态读数条只有 T/C/M 三段：R 方块与它后面的读数整段消失。
+        let segs = readout_segments(&current_reading());
+        assert_eq!(segs.len(), 3);
+        let labels: Vec<&str> = segs.iter().map(|(label, _, _)| *label).collect();
+        assert_eq!(labels, ["T", "C", "M"]);
+        assert!(!labels.iter().any(|label| *label == "R"), "读数条不许有 R 方块");
     }
 
     #[test]
@@ -79,66 +74,39 @@ use super::*;
     }
 
     #[test]
-    fn a_failed_remote_sample_shows_a_dash_not_zero_percent() {
-        let failed = crate::sysmon_remote::from_exec(
-            crate::sysmon_remote::Target::Linux,
-            0,
-            Err(term_ssh::SshError::Config("采样失败".to_string())),
-        );
-        assert!(failed.is_none());
-        assert_eq!(remote_text(true, failed.as_ref()), "—");
-    }
-
-    #[test]
-    fn remote_target_key_ignores_session_identity_but_separates_machines() {
-        let a = SessionConfig::new(Protocol::Ssh);
-        let mut renamed = a.clone();
-        renamed.name = "另一条会话".to_string();
-        assert_eq!(remote_target_key(&a), remote_target_key(&renamed));
-        let mut other_host = a.clone();
-        other_host.host = "10.0.0.2".to_string();
-        assert_ne!(remote_target_key(&a), remote_target_key(&other_host));
-        let mut other_user = a.clone();
-        other_user.username = "root".to_string();
-        assert_ne!(remote_target_key(&a), remote_target_key(&other_user));
-        let mut other_port = a.clone();
-        other_port.port = 2222;
-        assert_ne!(remote_target_key(&a), remote_target_key(&other_port));
-    }
-
-    /// 切换远端源时，上一台机器的读数不能在新机器上继续显示。
-    /// 同一台机器重复同步也不许清——否则每帧都归零，读数永远出不来。
-    #[test]
-    fn switching_remote_target_clears_the_previous_reading() {
-        let stale = crate::sysmon_sample::Reading {
-            cpu_pct: 77.7,
+    fn fixture_readout_texts_come_from_the_local_sample_only() {
+        // 夹具下 R 段原本画成 `R -`；现在三条文字都来自本机快照，没有远端位。
+        let reading = crate::sysmon_sample::Reading {
+            hhmm: "21:49".to_string(),
+            cpu_pct: 11.9,
+            mem_used_kb: 24_117_248,
+            mem_total_kb: 24_776_704,
             ..Default::default()
         };
-        set_remote_target(None);
-        crate::sysmon_remote::clear();
-        assert!(set_remote_target(Some("alice@10.0.0.1:22")));
-        crate::sysmon_remote::seed_reading_for_test(Some(stale.clone()));
-        assert_eq!(
-            crate::sysmon_remote::reading().map(|r| r.cpu_pct),
-            Some(77.7),
-            "上一台机器的读数确实在快照里"
-        );
-        assert!(
-            !set_remote_target(Some("alice@10.0.0.1:22")),
-            "同一台不重置"
-        );
-        assert!(crate::sysmon_remote::reading().is_some());
-        assert!(
-            set_remote_target(Some("bob@10.0.0.2:2222")),
-            "换机器必须重置"
-        );
-        assert!(
-            crate::sysmon_remote::reading().is_none(),
-            "上一台机器的读数不能留到新机器上"
-        );
-        crate::sysmon_remote::seed_reading_for_test(Some(stale));
-        assert!(set_remote_target(None), "关掉开关也要重置");
-        assert!(crate::sysmon_remote::reading().is_none());
-        set_remote_target(None);
-        crate::sysmon_remote::clear();
+        let segs = readout_segments(&reading);
+        let texts: Vec<&str> = segs.iter().map(|(_, text, _)| text.as_str()).collect();
+        assert_eq!(texts, ["21:49", "11.9%", "23.00/23.63 GiB"]);
+        assert_eq!(texts.len(), 3, "R - 那一段必须整体消失");
+    }
+
+    #[test]
+    fn readout_has_no_remote_chip_or_hit_region() {
+        // 源码级断言：R chip 的绘制与矩形都不许回到这条工具条（它会占像素与点击）。
+        let src = include_str!("tab_toolbar.rs");
+        for gone in [
+            "draw_remote_chip",
+            "remote_chip_rect",
+            "remote_reading",
+            "remote_text",
+        ] {
+            assert!(!src.contains(gone), "工具条又出现了 {gone}");
+        }
+    }
+
+    /// 工具条不再派发远端开关，也不再每帧采样；读数条唯一的点击只翻 Sysmon 展开位。
+    #[test]
+    fn readout_never_dispatches_a_remote_toggle() {
+        let src = include_str!("tab_toolbar.rs");
+        assert!(!src.contains("ToggleSysmonRemote"), "不许派发远端开关");
+        assert!(!src.contains("sync_remote_sysmon"), "不许每帧采样远端");
     }

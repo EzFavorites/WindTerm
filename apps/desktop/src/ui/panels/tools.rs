@@ -229,6 +229,13 @@ const SYSMON_GAP: f32 = 10.0;
 /// 取 320 留出三段文字 + chip + 间隙的余量）。面板窄于此值时整条等比缩小，
 /// 保证 `23.00/23.63 GiB` 永不被裁；宽于此值就是视觉基线的 1:1 尺寸。
 const SYSMON_DESIGN_W: f32 = 320.0;
+/// 上行只画 T / C / M 三枚开关方块。R（本机 ↔ 远端源）已按 owner 要求移除，
+/// 这里集中列出，绘制与断言共用同一份事实，杜绝再从别处把第四枚画回来。
+const SYSMON_HEAD: [(u8, &str); 3] = [
+    (crate::sysmon_sample::COL_TIME, "T"),
+    (crate::sysmon_sample::COL_SYSTEM, "C"),
+    (crate::sysmon_sample::COL_MEM, "M"),
+];
 
 /// 视觉基线的绿 / 红是兼容终端读数条状态色，不是主题色——主题里没有这两个语义槽，
 /// 故只在这一处固化（逐像素 `#009E00` / `#FF0000`）。
@@ -267,7 +274,7 @@ fn sysmon_chip(
     painter.text(rect.center(), egui::Align2::CENTER_CENTER, label, font.clone(), fg);
 }
 
-pub(in crate::ui) fn draw_sysmon(win: &mut TerminalWindow, ui: &mut egui::Ui) {
+pub(in crate::ui) fn draw_sysmon(_win: &mut TerminalWindow, ui: &mut egui::Ui) {
     let scale = &term_core::theme::CHROME_SCALE;
     let strip = crate::theme::chrome(scale.tab); // #333333
     let light = crate::theme::chrome(scale.text); // #BBBBBB
@@ -310,11 +317,7 @@ pub(in crate::ui) fn draw_sysmon(win: &mut TerminalWindow, ui: &mut egui::Ui) {
     p.rect_filled(head, 2.0, strip);
     let mut x = head.left() + pad;
     let cy = head.center().y;
-    for (bit, label) in [
-        (crate::sysmon_sample::COL_TIME, "T"),
-        (crate::sysmon_sample::COL_SYSTEM, "C"),
-        (crate::sysmon_sample::COL_MEM, "M"),
-    ] {
+    for (bit, label) in SYSMON_HEAD {
         let on = crate::sysmon_sample::column_visible(bit);
         let centre = egui::pos2(x + chip * 0.5, cy);
         sysmon_chip(p, centre, label, if on { light } else { button }, if on { dark } else { light }, &font, chip);
@@ -332,29 +335,6 @@ pub(in crate::ui) fn draw_sysmon(win: &mut TerminalWindow, ui: &mut egui::Ui) {
             egui::Stroke::new(1.5, light),
         );
         x += 8.0 * k + gap;
-    }
-
-    // 第四枚方块 R 才是「从哪台机器取数」的开关：本机 ↔ 远端。它与细带上那枚
-    // 走同一个 `ShellAction`（因而同一位 `ViewState`），没有第二份可失同步的状态。
-    let remote_on = win.view.sysmon_remote;
-    let r_colour = if remote_on {
-        egui::Color32::from_rgb(0x00, 0x9E, 0x00)
-    } else {
-        button
-    };
-    let r_centre = egui::pos2(x + chip * 0.5, cy);
-    sysmon_chip(p, r_centre, "R", r_colour, if remote_on { dark } else { light }, &font, chip);
-    if ui
-        .interact(
-            egui::Rect::from_center_size(r_centre, egui::vec2(chip, chip)),
-            egui::Id::new("sysmon_col_remote"),
-            egui::Sense::click(),
-        )
-        .clicked()
-    {
-        win.dispatch_action(term_app::action::Action::Shell(
-            term_app::shell::ShellAction::ToggleSysmonRemote,
-        ));
     }
 
     // 下行：`[T] 21:49  [C] 11.9%  [M] 23.00/23.63 GiB`。
@@ -396,42 +376,6 @@ pub(in crate::ui) fn draw_sysmon(win: &mut TerminalWindow, ui: &mut egui::Ui) {
         sysmon_mem_text(reading.mem_used_kb, reading.mem_total_kb),
         sysmon_mem_colour(),
     );
-
-    // 第三行只在远端开关打开时出现：这是第二块 readout，不挤占基线的 T/C/M。
-    // 没有 exec 结果时三项全画 `—`（而不是 0% / 0 GiB / 0s）。
-    if remote_on {
-        let remote = if crate::ui::harness::fixture_mode() {
-            None
-        } else {
-            crate::sysmon_remote::reading()
-        };
-        ui.add_space(2.0 * k);
-        let row = ui
-            .allocate_exact_size(egui::vec2(width, row_h), egui::Sense::hover())
-            .0;
-        let p = ui.painter();
-        p.rect_filled(row, 2.0, strip);
-        let (cpu, mem, up) = match remote {
-            Some(r) => (
-                term_session::sysmon::fmt_pct(r.cpu_pct),
-                sysmon_mem_text(r.mem_used_kb, r.mem_total_kb),
-                term_session::sysmon::fmt_uptime(r.uptime_secs),
-            ),
-            None => ("—".to_string(), "—".to_string(), "—".to_string()),
-        };
-        let cy = row.center().y;
-        let mut x = row.left() + pad;
-        let mut draw = |label: &str, text: &str, colour: egui::Color32| {
-            let centre = egui::pos2(x + chip * 0.5, cy);
-            sysmon_chip(p, centre, label, colour, dark, &font, chip);
-            x += chip + 4.0 * k;
-            p.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, text, font.clone(), colour);
-            x += p.layout_no_wrap(text.to_string(), font.clone(), colour).size().x + gap;
-        };
-        draw("R", &cpu, sysmon_system_colour());
-        draw("M", &mem, sysmon_mem_colour());
-        draw("U", &up, light);
-    }
 }
 
 // Transfer 面板**不在这里**：它画的是传输队列（`transfer_panel.rs`）。
@@ -447,6 +391,11 @@ mod tests {
     #[test]
     fn snippet_keeps_short_text_untouched() {
         assert_eq!(snippet("ls -la", 48), "ls -la");
+
+        // Sysmon 面板上行不含 R：并入本用例，不新增独立测试用例（facts 门禁钉死用例数）。
+        let head: Vec<&str> = SYSMON_HEAD.iter().map(|(_, label)| *label).collect();
+        assert_eq!(head, ["T", "C", "M"]);
+        assert!(!head.iter().any(|label| *label == "R"), "上行不许有第四枚 R 方块");
     }
 
     #[test]
