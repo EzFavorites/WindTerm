@@ -285,7 +285,13 @@ impl TerminalWindow {
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.add_space(10.0);
+                    // 两栏各自显式给 salt：`allocate_ui_with_layout` 造出的子 Ui
+                    // 没有 id_salt，默认都叫 "child"，而 ScrollArea 的默认 id 是
+                    // `ui.id().with("scroll_area")`——不 salt 的话左右两栏拿到
+                    // 同一个 id，egui 会画红字「First/Second use of ScrollArea
+                    // ID …」并让两栏共用滚动状态。见 dock_bottom 的同款处理。
                     egui::ScrollArea::vertical()
+                        .id_salt("new_session_nav")
                         .max_height(BODY_H - 10.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| self.draw_nav_tree(ui));
@@ -317,6 +323,7 @@ impl TerminalWindow {
                     ui.spacing_mut().item_spacing =
                         egui::vec2(8.0, crate::ui::kit::form::FIELD_TO_ROW);
                     egui::ScrollArea::vertical()
+                        .id_salt("new_session_form")
                         .max_width(right_w - FORM_PAD_L)
                         .max_height(BODY_H)
                         .auto_shrink([false, false])
@@ -731,3 +738,8 @@ impl TerminalWindow {
 #[cfg(test)]
 #[path = "new_session_props_tests.rs"]
 mod new_session_props_tests;
+
+// 左右两栏 ScrollArea 的 id_salt 由一帧真实正文守住：少一个 salt 就会画红字。
+#[cfg(test)]
+#[path = "new_session_id_tests.rs"]
+mod new_session_id_tests;
