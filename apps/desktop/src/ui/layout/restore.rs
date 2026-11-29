@@ -164,6 +164,15 @@ impl TerminalWindow {
         self.reconnect_active_tab();
     }
 
+    /// 断开态顶部提示带的状态源：**只看当前激活标签**。
+    ///
+    /// 与 `RestoreTab::disconnected` 同一判据（`session.is_none()`），但不必等
+    /// 恢复流程——手动断开、连接失败后也会立即为真；连上之后下一帧自然为假，
+    /// 提示带因此「断开时出现、连上消失」，不需要额外的开关状态。
+    pub(in crate::ui) fn active_tab_disconnected(&self) -> bool {
+        self.tabs.get(self.active_slot()).is_some_and(|t| !t.is_live())
+    }
+
     /// 把当前结构写进布局库。失败不崩（可用性资产），由 `layout_state` 报 stderr。
     ///
     /// **只有 LastSessions 档写 tabs/tree/active**。其余两档启动时并没有

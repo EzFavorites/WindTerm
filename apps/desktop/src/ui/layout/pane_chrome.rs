@@ -144,7 +144,7 @@ fn draw_pane_tab_strip(
         .enumerate()
         .filter_map(|(i, sid)| {
             let tab = win.tabs.iter().find(|t| t.identity == *sid)?;
-            let title = tab_title(tab, win.tr(" (disconnected)"));
+            let title = tab_title(tab);
             // 编号按**本组内**的位置算：分屏时每片窗格的标签条各数各的，
             // 与全窗标签条按全局位置编号不冲突。
             Some((
@@ -201,12 +201,13 @@ fn draw_pane_tab_strip(
             }
             win.active = Some(*sid);
         }
-        // 中键 / 右键的偏好与全窗标签条同一份。分屏标签条没有右键菜单，
-        // 所以「标签菜单」这一档在这里等价于没有动作（原本就是这样）。
+        // 中键偏好与全窗标签条同一份；右键不再由设置档吞掉——分屏的每一条
+        // 标签同样注册标签菜单（与 `shell/tab_bar::draw_tabs` 同一条落地路径）。
         if win.tab_middle_click == 1 && resp.middle_clicked() {
             close_in_pane = Some(*sid);
-        } else if win.tab_right_click == 1 && resp.secondary_clicked() {
-            close_in_pane = Some(*sid);
+        }
+        if let Some(global) = win.tabs.iter().position(|t| t.identity == *sid) {
+            win.draw_tab_context_menu(&resp, global, is_active);
         }
         // `×`：关掉**本组内**这一条（不是整片窗格）。先注册整块再注册 ×，
         // 后注册的命中优先，与全窗标签条同一套规则。

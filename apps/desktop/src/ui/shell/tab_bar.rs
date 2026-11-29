@@ -91,19 +91,15 @@ fn tab_title_matches(title: &str, filter: &str) -> bool {
 
 /// 标签条上显示的标题：**只**是会话配置里的名字。
 ///
-/// 退出码（`SessionStatus::exit_status`）与 OSC 动态标题（`GridSnapshot::title`）
-/// 都不进标签文字——用户要的是「会话叫什么」，不是「它此刻在说什么」。
-/// 非 live 的 `(disconnected)` 后缀本轮原样保留（owner 后续补断开连接截图再定口径）。
+/// 退出码（`SessionStatus::exit_status`）、OSC 动态标题（`GridSnapshot::title`）
+/// 与连接状态都不进标签文字——用户要的是「会话叫什么」，不是「它此刻在说什么」。
+/// 断开态改由终端区顶部的常驻提示带说明（见 `ui/notice.rs`），标题永不拼后缀。
 ///
 /// 全窗标签条 [`TerminalWindow::draw_tabs`] 与分屏标签条
 /// [`crate::ui::layout::pane_chrome::draw_pane_tab_strip`] 共用这一处，避免两处
 /// 标题口径各自漂移。
-pub(in crate::ui) fn tab_title(tab: &Tab, disconnected: &str) -> String {
-    if tab.is_live() {
-        tab.config.name.clone()
-    } else {
-        format!("{}{}", tab.config.name, disconnected)
-    }
+pub(in crate::ui) fn tab_title(tab: &Tab) -> String {
+    tab.config.name.clone()
 }
 
 /// 双击标签该派发什么。抽成纯函数是为了把判据钉在单测里：设置档决定
@@ -126,6 +122,21 @@ pub(in crate::ui) fn double_click_action(mode: usize, tmux_active: bool) -> TabD
     }
 }
 
+/// 右键标签的入口**恒成立**：弹标签菜单。
+///
+/// `Prefs.tab_right_click` 三档里出厂就是 2（旧口径「没有动作」），旧代码因此
+/// 连 `resp.context_menu` 都不注册——用户右键任何标签都没反应。用户最新裁定：
+/// 右键任意标签必须出菜单，设置档不再决定入口是否存在；这里的纯函数把这件事
+/// 钉在单测里，防止「档位 2 静默 return」再回来。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum TabRightClick {
+    TabMenu,
+}
+
+pub(in crate::ui) fn right_click_action(_mode: usize) -> TabRightClick {
+    TabRightClick::TabMenu
+}
+
 impl TerminalWindow {
     pub(in crate::ui) fn draw_tabs(&mut self, ui: &mut egui::Ui) {
         let font = egui::TextStyle::Button.resolve(ui.style());
@@ -136,7 +147,7 @@ impl TerminalWindow {
             .iter()
             .enumerate()
             .map(|(i, tab)| {
-                let title = tab_title(tab, self.tr(" (disconnected)"));
+                let title = tab_title(tab);
                 (title, self.tab_color(i))
             })
             .collect();
@@ -145,6 +156,12 @@ impl TerminalWindow {
         let text_c = crate::theme::chrome(CHROME_SCALE.text);
         let strong_c = crate::theme::chrome(CHROME_SCALE.text_strong);
         let hover_c = crate::theme::chrome(CHROME_SCALE.hover);
+        // 悬停浮层的 Tab Group 与右端三件的字母是同一份身份派生值。
+        let group_name = self
+            .pane_of_session(self.active.unwrap_or(0))
+            .or_else(|| self.layout.leaf_panes().into_iter().next())
+            .map(pane_group_name)
+            .unwrap_or_else(|| "A".to_string());
 
         let mut x = band.left();
         let mut close_tab: Option<usize> = None;
@@ -228,13 +245,19 @@ impl TerminalWindow {
             // 悬停激活：同一条标签停够设置里的毫秒数才切；点击 / 拖动期间不抢。
             let identity = self.tabs[i].identity;
             if self.tab_thumbnail_pct > 0 && resp.hovered() && !resp.dragged() {
-                let pct = self.tab_thumbnail_pct;
+                let info = crate::ui::tab_thumbnail::HoverInfo::for_tab(
+                    &self.tabs[i],
+                    title,
+                    &group_name,
+                    i,
+                );
                 crate::ui::tab_thumbnail::paint(
                     ui,
                     rect,
+                    &info,
                     &self.tabs[i].view,
                     &self.palette,
-                    pct,
+                    self.tab_thumbnail_pct,
                 );
             }
             crate::ui::tab_hover::note_hover(
@@ -246,16 +269,11 @@ impl TerminalWindow {
                 is_active,
                 resp.dragged(),
             );
-            match self.tab_right_click {
-                1 => {
-                    if resp.secondary_clicked() {
-                        close_tab = Some(i);
-                    }
-                }
-                // 2 = 没有动作：连菜单都不注册，右键在标签上彻底静默。
-                2 => {}
-                // 0 = 标签菜单（接线前的行为）。
-                _ => self.draw_tab_context_menu(&resp, i, is_active),
+            // 右键入口恒注册：不管设置档是 0/1/2，菜单都挂在标签 Response 上。
+            // 旧分支先把 secondary 点击换成「关标签」或「静默」，出厂档 2 更
+            // 直接不注册菜单——这正是「右键没反应」的根因。
+            match right_click_action(self.tab_right_click) {
+                TabRightClick::TabMenu => self.draw_tab_context_menu(&resp, i, is_active),
             }
             let close_resp = ui.interact(
                 close,
@@ -274,11 +292,6 @@ impl TerminalWindow {
         // ADR-0026：第一件是 **group 名字**（`A/B/C/D`，每个 group 各不相同），
         // 不是字体缩放按钮；名字按 `PaneId` 恒在身份派生，跟着 group 走。
         // 单窗格时唯一那片 pane 是第一个铸造的 → `A`，与旧图逐像素一致。
-        let group_name = self
-            .pane_of_session(self.active.unwrap_or(0))
-            .or_else(|| self.layout.leaf_panes().into_iter().next())
-            .map(pane_group_name)
-            .unwrap_or_else(|| "A".to_string());
         let mut right = band.right() - RIGHT_EDGE;
         let mut dispatch: Option<&'static str> = None;
         let mut activate: Option<usize> = None;
@@ -549,6 +562,11 @@ mod tests {
             assert_eq!(double_click_action(mode, false), TabDoubleClick::None, "mode={mode}");
             assert_eq!(double_click_action(mode, true), TabDoubleClick::None, "mode={mode}");
         }
+        // 右键不受这一档影响：三档 + 越界档全都必须走标签菜单。出厂档 2 曾经
+        // 连 `resp.context_menu` 都不注册，是本用例要钉死的回归点。
+        for mode in 0..=9 {
+            assert_eq!(right_click_action(mode), TabRightClick::TabMenu, "mode={mode}");
+        }
     }
 
     #[test]
@@ -616,12 +634,15 @@ mod tests {
         assert!(!tab.snapshot.title.is_empty(), "前提：OSC 标题非空");
         assert!(tab.is_live(), "前提：会话仍在册");
 
-        assert_eq!(tab_title(&tab, " (disconnected)"), "1.zsh");
+        let title = tab_title(&tab);
+        assert_eq!(title, "1.zsh");
+        assert!(!title.contains("disconnected"), "标题不带任何连接状态后缀：{title:?}");
     }
 
-    /// 非 live 的后缀本轮**保留不动**：owner 后续补断开连接截图再定口径。
+    /// 断开态也只显示会话名：连接状态改由终端区顶部的常驻提示带承担，
+    /// 标题不再是「第二处口径」（中文界面更不该冒出英文 `(disconnected)`）。
     #[test]
-    fn a_disconnected_tab_keeps_its_suffix_for_now() {
+    fn a_disconnected_tab_shows_only_its_name() {
         let pool = std::sync::Arc::new(term_session::SessionPool::new());
         let ctx = egui::Context::default();
         let mut tab = crate::ui::lifecycle_test_support::fake_tab(
@@ -634,7 +655,9 @@ mod tests {
         tab.close();
         assert!(!tab.is_live(), "前提：会话已断开");
 
-        assert_eq!(tab_title(&tab, " (disconnected)"), "1.zsh (disconnected)");
+        let title = tab_title(&tab);
+        assert_eq!(title, "1.zsh");
+        assert!(!title.contains("disconnected"), "断开态标题同样不拼后缀：{title:?}");
     }
 
     #[test]

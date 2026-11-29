@@ -16,6 +16,7 @@
 //! 就算先画也在最上面。
 
 use crate::ui::*;
+use term_app::i18n::Lang;
 
 /// 提示的性质决定配色与措辞的分量。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +73,116 @@ impl Notice {
     pub(in crate::ui) fn text(&self) -> &str {
         &self.text
     }
+}
+
+/// 断开态的**状态型**顶部提示带（原版 WindTerm 两行横幅）。
+///
+/// 与 `Notice` 的一次性说明语义分开：断着就一直在终端区顶部，连上自然消失。
+/// 左端红色圆形 ×、两行文案、右端 × 关闭按钮；文案明说「按回车重连」——
+/// 用户按回车时标签标题仍只是 `zsh`，提示只能来自这条带。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct DisconnectBanner {
+    pub(in crate::ui) line1: String,
+    pub(in crate::ui) line2: String,
+}
+
+impl DisconnectBanner {
+    pub(in crate::ui) fn new(lang: Lang) -> Self {
+        Self {
+            line1: t(lang, "The remote host closed the connection").to_string(),
+            line2: t(lang, "The session is disconnected, press Enter to reconnect.").to_string(),
+        }
+    }
+}
+
+/// 断开期间把 Enter 收归「重连」：终端拿不到这个键，回车不会既重连又往旧
+/// 会话打字。抽成纯函数钉在单测里，调用方负责在模态 / 输入框 / 锁屏时不抢。
+pub(in crate::ui) fn take_reconnect_key(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+}
+
+/// × 的关掉状态按标签身份存，切到别的会话不会再被这条带跟着；重连时清掉，
+/// 失败后新一次断开仍能重新看到提示。用 egui 临时状态，不给窗口加字段。
+fn banner_dismiss_key(identity: u64) -> egui::Id {
+    egui::Id::new(("disconnect_banner_dismissed", identity))
+}
+
+/// 顶部提示带的高度：两行正文 + 上下留白。
+pub(in crate::ui) const DISCONNECT_BANNER_H: f32 = 52.0;
+
+/// 提示带上唯一的两种点击结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum BannerAction {
+    Reconnect,
+    Dismiss,
+}
+
+/// 画断开态提示带，返回用户点了什么（没点则 `None`）。
+///
+/// 用 `TopBottomPanel` 而不是 `Notice` 的 `Order::Foreground` 浮层：它要占住
+/// 终端区顶部自己的一行、随窗口宽度铺开，且不能被新弹出的错误提示覆盖。
+/// 只在活动标签断开时调用，因此出厂态与视觉基线零像素变化。
+pub(in crate::ui) fn paint_disconnect_banner(
+    ctx: &egui::Context,
+    banner: &DisconnectBanner,
+) -> Option<BannerAction> {
+    let mut action = None;
+    let mut reconnect_click = false;
+    let accent = egui::Color32::from_rgb(0xD9, 0x5C, 0x5C);
+    egui::TopBottomPanel::top("disconnect_banner")
+        .exact_height(DISCONNECT_BANNER_H)
+        .frame(
+            egui::Frame::none()
+                .fill(egui::Color32::from_rgb(0x2C, 0x1C, 0x1C))
+                .stroke(egui::Stroke::new(1.0, accent)),
+        )
+        .show_separator_line(false)
+        .show(ctx, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                // 左端红色圆形 ×：与原版一致的「出错」记号，不靠文字表意。
+                let (icon, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                ui.painter().circle_filled(icon.center(), 9.0, accent);
+                crate::ui::shell::paint_cross(
+                    ui.painter(),
+                    icon.center(),
+                    egui::Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(
+                        egui::RichText::new(&banner.line1)
+                            .color(egui::Color32::from_rgb(0xF2, 0xF2, 0xF2))
+                            .size(crate::ui::type_scale::SIZE_BODY)
+                            .strong(),
+                    );
+                    let hint = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&banner.line2).color(egui::Color32::from_rgb(0xCC, 0xCC, 0xCC)),
+                        )
+                        .sense(egui::Sense::click()),
+                    );
+                    if hint.clicked() {
+                        reconnect_click = true;
+                    }
+                });
+                if reconnect_click {
+                    action = Some(BannerAction::Reconnect);
+                }
+                // 右端 × 只关这条提示，不改变连接状态（回车仍可重连）。
+                let (close, resp) =
+                    ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+                crate::ui::shell::paint_cross(
+                    ui.painter(),
+                    close.center(),
+                    if resp.hovered() { accent } else { egui::Color32::from_gray(0x99) },
+                );
+                if resp.clicked() {
+                    action = Some(BannerAction::Dismiss);
+                }
+            });
+        });
+    action
 }
 
 /// 连续崩到这么多次就不再主动要重绘。
@@ -180,6 +291,20 @@ impl TerminalWindow {
 
     /// 画提示条（在 `draw` 的最前面调，理由见模块注释）。
     pub(in crate::ui) fn draw_notice(&mut self, ctx: &egui::Context) {
+        // 断开态的两个入口都走同一条重连路径：回车在这里抢（早于终端吃键），
+        // 按钮在 `draw_disconnect_banner` 里处理。模态 / 输入框 / 锁屏时不能抢，
+        // 否则对话框自己的 Enter 提交会被这行吃掉。
+        if self.active_tab_disconnected()
+            && !self.view.lock.locked
+            && !self.modal_dialog_open()
+            && !ctx.wants_keyboard_input()
+            && take_reconnect_key(ctx)
+        {
+            if let Some(id) = self.tabs.get(self.active_slot()).map(|t| t.identity) {
+                ctx.data_mut(|d| d.remove_temp::<bool>(banner_dismiss_key(id)));
+            }
+            self.reconnect_active_tab();
+        }
         let Some(notice) = &self.notice else {
             return;
         };
@@ -193,6 +318,30 @@ impl TerminalWindow {
             }
             // 用户点了 ×：这一帧的交互要落地（否则提示条要等下一次输入才消失）。
             ctx.request_repaint();
+        }
+    }
+
+    /// 断开态顶部提示带：常驻、断开时出现、连上消失。
+    ///
+    /// 画在标签条下方的终端区顶部（见 `ui/mod.rs::draw` 的调用点），不用
+    /// `Notice` 的前景浮层——那条是「一次性说明」，会被点 × 或错误提示顶掉。
+    pub(in crate::ui) fn draw_disconnect_banner(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get(self.active_slot()) else { return };
+        if tab.is_live() {
+            return;
+        }
+        let key = banner_dismiss_key(tab.identity);
+        if ctx.data(|d| d.get_temp::<bool>(key).unwrap_or(false)) {
+            return;
+        }
+        let banner = DisconnectBanner::new(self.lang());
+        match paint_disconnect_banner(ctx, &banner) {
+            Some(BannerAction::Dismiss) => ctx.data_mut(|d| d.insert_temp(key, true)),
+            Some(BannerAction::Reconnect) => {
+                ctx.data_mut(|d| d.remove_temp::<bool>(key));
+                self.reconnect_active_tab();
+            }
+            None => {}
         }
     }
 }
@@ -485,5 +634,38 @@ mod tests {
         assert!(panicked.text.chars().count() < 140);
         // 未超长的原因一个字都不该丢。
         assert!(Notice::ui_panic(1, "short").text.contains("short"));
+
+        // 断开态顶部提示带是**另一种语义**：常驻、可点、文案明说回车重连。
+        // 标题此时仍只是 `zsh`，所以「怎么重连」只能由这条带说出来。
+        let banner = DisconnectBanner::new(Lang::Zh);
+        assert_eq!(banner.line1, "远程主机已关闭连接");
+        assert!(banner.line2.contains("回车重连"), "文案：{}", banner.line2);
+        let en = DisconnectBanner::new(Lang::En);
+        assert_eq!(en.line1, "The remote host closed the connection");
+        assert!(
+            en.line2.contains("press Enter to reconnect"),
+            "英文原句要保留：{}",
+            en.line2
+        );
+        // 回车只消费一次：重连按下后终端不能再收到同一个键。
+        let ctx = egui::Context::default();
+        ctx.input_mut(|i| {
+            i.events.push(egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+        });
+        assert!(take_reconnect_key(&ctx));
+        assert!(!take_reconnect_key(&ctx), "同一个 Enter 不能被吃两次");
+
+        // 状态源只看活动标签：活着时没有带，断开后下一帧就有，连上自然消失。
+        let pool = std::sync::Arc::new(term_session::SessionPool::new());
+        let mut win = window_with(pool.clone(), &ctx, vec![fake_tab(&pool, &ctx, 0, &CloseCount::default())]);
+        assert!(!win.active_tab_disconnected());
+        win.tabs[0].close();
+        assert!(win.active_tab_disconnected(), "断开的活动标签要有顶部提示");
     }
 }
