@@ -13,6 +13,7 @@
 //! 来源只有前台池这一处。
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -853,6 +854,87 @@ fn io_error(path: &str, source: std::io::Error) -> SaveError {
     }
 }
 
+/// 与目标同目录的临时文件名。`rename` 只有同目录才原子，所以绝不放到系统临时目录。
+/// pid + 时间戳 + 单调序号保证同一目录的两次保存（或两个进程）不会撞名。
+fn save_staging_path(target: &std::path::Path) -> std::path::PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "script.rhai".to_string());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".{name}.{}.{nanos}.{seq}.tmp", std::process::id()))
+}
+
+/// `a.rhai` → `a.rhai.bak`。在完整路径后面追加后缀，不动文件名的其它部分。
+fn backup_path(target: &std::path::Path) -> std::path::PathBuf {
+    let mut bak = target.as_os_str().to_os_string();
+    bak.push(".bak");
+    std::path::PathBuf::from(bak)
+}
+
+/// 目录项落盘。`rename` 只改目录里的名字，不 sync 目录，断电后可能留下
+/// 「旧名字还在 / 新名字丢了」；Windows 上目录句柄打不开，所以只记诊断。
+fn sync_parent_dir(target: &std::path::Path) {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    match std::fs::File::open(parent) {
+        Ok(dir) => {
+            if let Err(err) = dir.sync_all() {
+                eprintln!("· 同步脚本目录 {} 失败：{err}", parent.display());
+            }
+        }
+        Err(err) => eprintln!("· 打开脚本目录 {} 以同步失败：{err}", parent.display()),
+    }
+}
+
+/// 原子写盘：临时文件写满 → sync → （可选）备份原文件 → rename 覆盖目标。
+///
+/// `write` 是真正往临时文件写字节的动作；抽出它只是为了单测能在「写到一半失败」
+/// 处停住，验证原文件逐字不动。任何失败路径都会删掉临时分片，目标在 rename
+/// 之前从没被打开写，所以崩溃 / 磁盘满 / 写错都不会毁掉原脚本。
+fn atomic_write<F>(target: &std::path::Path, backup: bool, write: F) -> Result<(), SaveError>
+where
+    F: FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+{
+    let temp = save_staging_path(target);
+    let displayed = target.to_string_lossy().into_owned();
+    let result = (|| -> Result<(), SaveError> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| io_error(&displayed, e))?;
+        write(&mut file).map_err(|e| io_error(&displayed, e))?;
+        file.sync_all().map_err(|e| io_error(&displayed, e))?;
+        drop(file); // Windows 上句柄占着时 rename 会失败
+
+        if backup && target.exists() {
+            let bak = backup_path(target);
+            // 备份失败就不许覆盖：调用方要的是「原文件不丢」，备份做不到时
+            // 宁可这次保存失败，也不能悄悄丢掉唯一那份旧内容。
+            std::fs::copy(target, &bak).map_err(|e| io_error(&bak.to_string_lossy(), e))?;
+        }
+        std::fs::rename(&temp, target).map_err(|e| io_error(&displayed, e))?;
+        sync_parent_dir(target);
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
 /// 把编辑好的脚本写回磁盘。路径为空时拒绝（调用方应先「另存为」）。
 ///
 /// 与 [`read_source`] 对称：错误里必须带**路径**。写文件是 OS 资源，所以它留在
@@ -861,7 +943,18 @@ fn io_error(path: &str, source: std::io::Error) -> SaveError {
 /// **写之前按需创建父目录**：脚本库目录（`profile_dir()/scripts`）在第一次
 /// 保存时还不存在；用户在「另存为」里手打一级新目录也是常事。不建目录的话，这两种
 /// 情况都会得到一句 `No such file or directory`——而用户想要的只是「保存」。
+///
+/// 原子落地：写好同目录临时文件、`sync_all`、再 `rename` 覆盖目标。**只有 rename
+/// 成功才返回 `Ok`**，编辑器据此才 `mark_saved()`；中途失败时原脚本逐字不动。
 pub fn save_source(path: &str, text: &str) -> Result<(), SaveError> {
+    save_source_with_backup(path, text, false)
+}
+
+/// 同 [`save_source`]，但 `backup` 为真时先把原文件复制成 `路径.bak` 再覆盖。
+///
+/// 备份是**可选的**：默认保存不产生 `.bak`，免得脚本库里每次保存都多一份副本；
+/// 需要「留旧版」的调用方显式打开。备份失败按保存失败处理（见 [`atomic_write`]）。
+pub fn save_source_with_backup(path: &str, text: &str, backup: bool) -> Result<(), SaveError> {
     let path = path.trim();
     if path.is_empty() {
         return Err(SaveError::NoPath);
@@ -872,7 +965,9 @@ pub fn save_source(path: &str, text: &str) -> Result<(), SaveError> {
             std::fs::create_dir_all(parent).map_err(|e| io_error(path, e))?;
         }
     }
-    std::fs::write(path, text).map_err(|source| io_error(path, source))
+    atomic_write(std::path::Path::new(path), backup, |file| {
+        file.write_all(text.as_bytes())
+    })
 }
 
 /// 新建脚本的默认落点：脚本库目录下的 `untitled.rhai`，重名就加序号。
@@ -1385,6 +1480,72 @@ mod tests {
         let path = dir.join("scripts").join("nested").join("a.rhai");
         save_source(path.to_str().expect("UTF-8 路径"), "1 + 1").expect("写盘");
         assert_eq!(std::fs::read_to_string(&path).expect("回读"), "1 + 1");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn tmp_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .expect("列目录")
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+            .collect()
+    }
+
+    #[test]
+    fn an_interrupted_save_leaves_the_original_script_byte_for_byte() {
+        // 崩溃 / 磁盘满的确定性替身：写到一半返回 IO 错误。旧实现用
+        // `std::fs::write` 就地截断，这里会留下半截内容；原子写必须原样保留。
+        let dir = temp_dir("save-interrupted");
+        let target = dir.join("editor.rhai");
+        std::fs::write(&target, b"ORIGINAL-SCRIPT").expect("造原脚本");
+        let err = atomic_write(&target, false, |file| {
+            file.write_all(b"HALF")?;
+            Err(std::io::Error::other("磁盘满"))
+        })
+        .expect_err("写到一半失败必须报出来");
+        assert!(err.to_string().contains("磁盘满"), "{err}");
+        assert_eq!(
+            std::fs::read(&target).expect("原脚本"),
+            b"ORIGINAL-SCRIPT",
+            "rename 之前失败，原文件一个字节都不能变"
+        );
+        assert!(tmp_files(&dir).is_empty(), "临时分片必须删干净");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn saving_over_an_existing_script_leaves_no_temp_and_can_keep_a_backup() {
+        let dir = temp_dir("save-backup");
+        let path = dir.join("saved.rhai");
+        std::fs::write(&path, b"OLD").expect("造旧脚本");
+
+        // 默认不产生 .bak，正常路径也不留临时文件。
+        save_source(path.to_str().expect("UTF-8 路径"), "NEW").expect("写盘");
+        assert_eq!(std::fs::read(&path).expect("回读"), b"NEW");
+        assert!(tmp_files(&dir).is_empty(), "rename 之后不该残留 .tmp");
+        assert!(!backup_path(&path).exists(), "默认保存不留 .bak");
+
+        // 显式开备份：原内容在 .bak，目标已是新内容，临时文件仍不残留。
+        save_source_with_backup(path.to_str().expect("UTF-8 路径"), "NEWER", true)
+            .expect("带备份写盘");
+        assert_eq!(std::fs::read(&path).expect("回读"), b"NEWER");
+        assert_eq!(std::fs::read(backup_path(&path)).expect("回读备份"), b"NEW");
+        assert!(tmp_files(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn backup_failure_refuses_to_overwrite_the_original() {
+        let dir = temp_dir("save-backup-fail");
+        let path = dir.join("saved.rhai");
+        std::fs::write(&path, b"ORIGINAL").expect("造旧脚本");
+        // 让 `.bak` 指向一个目录，copy 必定失败：这时不许覆盖目标。
+        std::fs::create_dir(backup_path(&path)).expect("造备份冲突");
+        let err = save_source_with_backup(path.to_str().expect("UTF-8 路径"), "NEW", true)
+            .expect_err("备份不了就不能覆盖");
+        assert!(!err.to_string().is_empty());
+        assert_eq!(std::fs::read(&path).expect("原脚本"), b"ORIGINAL");
+        assert!(tmp_files(&dir).is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 
