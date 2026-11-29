@@ -87,6 +87,7 @@ pub(super) fn paint_session_row(
     running: bool,
     selected: bool,
     hovered: bool,
+    shell_name: &str,
 ) {
     let s = &CHROME_SCALE;
     let p = ui.painter();
@@ -107,6 +108,7 @@ pub(super) fn paint_session_row(
         ICON_R,
         protocol,
         color,
+        shell_name,
     );
     p.text(
         egui::pos2(rect.left() + SESSION_TEXT_X, rect.center().y),

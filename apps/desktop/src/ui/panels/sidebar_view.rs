@@ -134,7 +134,7 @@ impl TerminalWindow {
                     })
                     .map(|(i, _)| i)
                     .collect();
-                if members.is_empty() && group != term_core::config::DEFAULT_GROUP {
+                if members.is_empty() {
                     continue;
                 }
                 shown += members.len();
@@ -163,7 +163,7 @@ impl TerminalWindow {
                         egui::vec2(ui.available_width(), ROW_H),
                         egui::Sense::click(),
                     );
-                    paint_session_row(ui, rect, &name, protocol, color, running, selected == i, resp.hovered());
+                    paint_session_row(ui, rect, &name, protocol, color, running, selected == i, resp.hovered(), &name);
 
                     if resp.clicked() {
                         self.selected_session = i;
