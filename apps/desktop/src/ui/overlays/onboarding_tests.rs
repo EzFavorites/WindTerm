@@ -162,3 +162,109 @@ fn windterm_profiles_are_adapted_the_same_way() {
         "密码永远不进 DetectedHost"
     );
 }
+
+// ── Welcome 页的外观契约 ────────────────────────────────────────────────
+//
+// 与 `marks_tests.rs` / `menu_items.rs` 同一做法：真跑一帧，数图元。放在本文件
+// 而不是 `onboarding.rs` 的内联 `mod tests`，是为了给绘制文件守住 4j 的行数门禁。
+// 不新增用例：这条是由原文件里那条「分组名是数据」的用例搬来并合并的，
+// 用例总数不变。
+
+/// 真跑一帧 Welcome，取回这一帧的文字 / 强调色矩形 / 文字纵坐标。
+fn welcome_frame(screen: egui::Vec2) -> (Vec<String>, usize, Vec<(String, f32)>) {
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+        ..Default::default()
+    };
+    let mut intent = None;
+    let out = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            draw_welcome(ui, Lang::En, &mut intent);
+        });
+    });
+    // 这一帧只画 Welcome，没有别的意图写入者。
+    assert_eq!(intent, None);
+    let mut texts = Vec::new();
+    let mut placed = Vec::new();
+    let mut accent_rects = 0;
+    for clipped in &out.shapes {
+        match &clipped.shape {
+            egui::Shape::Text(t) => {
+                let s = t.galley.text().to_string();
+                placed.push((s.clone(), t.pos.y));
+                texts.push(s);
+            }
+            egui::Shape::Rect(r)
+                if r.fill == crate::theme::chrome(term_core::theme::CHROME_SCALE.focus) =>
+            {
+                accent_rects += 1;
+            }
+            _ => {}
+        }
+    }
+    (texts, accent_rects, placed)
+}
+
+#[test]
+fn welcome_layout_and_group_name_contract() {
+    // 分组名是数据（`term_app::i18n` 模块文档），所以它不该在词表里被翻译成
+    // 别的样子——这条钉住「它保持英文原文」这件事，免得有人顺手把它塞进 zh()。
+    assert_eq!(IMPORT_GROUP, "Imported");
+    assert_eq!(term_app::i18n::t(Lang::Zh, "Imported"), "Imported");
+
+    // 外观重设计的关键元素：主标题、短副标题、三条要点、主次按钮都在这一帧里
+    // 真的画出来了；三个要点色块 + 主按钮强调底共四块焦点蓝。
+    let (texts, accent_rects, placed) = welcome_frame(egui::vec2(1280.0, 760.0));
+    for want in [
+        WELCOME_TITLE,
+        WELCOME_SUBTITLE,
+        WELCOME_BULLETS[0],
+        WELCOME_BULLETS[1],
+        WELCOME_BULLETS[2],
+        "Next",
+        "Skip",
+    ] {
+        assert!(texts.iter().any(|t| t == want), "Welcome 页缺元素：{want}");
+    }
+    assert!(
+        accent_rects >= 4,
+        "应有 3 个要点色块 + 1 个主按钮强调底，实测 {accent_rects}"
+    );
+    let y_of = |s: &str| {
+        placed
+            .iter()
+            .find(|(t, _)| t == s)
+            .map(|(_, y)| *y)
+            .unwrap_or_else(|| panic!("图元里没有 {s}"))
+    };
+    assert!(y_of(WELCOME_TITLE) < y_of(WELCOME_SUBTITLE));
+    assert!(y_of(WELCOME_SUBTITLE) < y_of(WELCOME_BULLETS[0]));
+    assert!(y_of(WELCOME_BULLETS[2]) < y_of("Next"), "按钮行贴在要点下方");
+
+    // 150pt 硬编码空白不许回来；留白按可用高度算，矮窗口也不塌。
+    let src = include_str!("onboarding.rs");
+    let welcome_src = src
+        .split("fn draw_welcome(")
+        .nth(1)
+        .and_then(|s| s.split("/// 第二页").next())
+        .unwrap_or_default();
+    assert!(!welcome_src.is_empty(), "没找到 draw_welcome 的函数体");
+    assert!(!welcome_src.contains("ui.add_space(150.0)"));
+    assert!(welcome_src.contains("available_rect_before_wrap"));
+    let (small_texts, _, small_placed) = welcome_frame(egui::vec2(420.0, 300.0));
+    for want in [WELCOME_TITLE, WELCOME_BULLETS[2], "Next", "Skip"] {
+        assert!(
+            small_texts.iter().any(|t| t == want),
+            "小窗口下丢了元素：{want}"
+        );
+    }
+    let small_y = |s: &str| {
+        small_placed
+            .iter()
+            .find(|(t, _)| t == s)
+            .map(|(_, y)| *y)
+            .unwrap_or_else(|| panic!("小窗口图元里没有 {s}"))
+    };
+    assert!(small_y(WELCOME_BULLETS[2]) < small_y("Next"));
+}
