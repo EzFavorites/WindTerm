@@ -249,6 +249,12 @@ pub(in crate::ui) fn paint(
     let wrap_col = to_color32(Rgb::from_u32(pal.wrap));
     let band = to_color32(Rgb::from_u32(pal.current_bg));
 
+    // 「这一行确实写过」的上界：row_times 里最大的绝对行号。内核按绝对行升序
+    // 插入（见 `vt::insert_time`），表头会被 `cap_marks` 裁掉，但表尾始终是最后一
+    // 次打点的行——拿它做上界，老行号码不会因为被裁出表而消失。行号与时间戳
+    // 共用这一个判据：两列在同一刻出现，也在同一刻消失。
+    let written_through = snap.row_times.last().map(|(row, _)| *row);
+
     // 按段循环而非按逻辑行：软折时一条逻辑行占多段，正文按段序号算 y，边栏
     // 必须同口径（否则行号 / 提示符 / 当前行条带与正文错行）。
     // 行号 / 时间戳 / 提示符 / 折叠头 / 当前行底色只在**首段**画（用户裁定），
@@ -271,6 +277,9 @@ pub(in crate::ui) fn paint(
         // 溢出与负历史处与旧式不等价，那是行为修正，不在「零行为变化」这一刀里。
         // 两列共用这一次换算（见 `row_identity`）。
         let (abs, stamped) = row_identity(image, snap, line);
+        // 两列共用的「已写到哪」判据：绝对行号在上界以内才算真有输出。
+        // 未来 / 空行（上界之外）两列一起留空，行号不再超前显示。
+        let written = written_through.is_some_and(|through| abs <= through);
         let y = start_y + i as f32 * cell_h;
         let is_current = current_row == Some(abs);
         // 当前行：整行铺一条淡底（含边栏），时间戳与行号换成强调色。
@@ -285,26 +294,30 @@ pub(in crate::ui) fn paint(
                 band,
             );
         }
-        // 行号 / 时间戳只在首段画（续段那一行边栏留空，避免重复号码）。
-        if m.timestamp && !soft_cont {
-            if let Some(epoch) = stamped {
+        // 行号 / 时间戳只在首段画（续段那一行边栏留空，避免重复号码），且
+        // 两列共用上面的 `written` 判据——同一刻出现、同一刻消失。关掉时间戳
+        // 只影响那一列本身，已输出行的行号照常画。
+        if written && !soft_cont {
+            if m.timestamp {
+                if let Some(epoch) = stamped {
+                    painter.text(
+                        egui::pos2(area.min.x + met.stamp_x, y),
+                        Align2::LEFT_TOP,
+                        stamp_text(epoch),
+                        font.clone(),
+                        if is_current { current_col } else { time_col },
+                    );
+                }
+            }
+            if m.number {
                 painter.text(
-                    egui::pos2(area.min.x + met.stamp_x, y),
-                    Align2::LEFT_TOP,
-                    stamp_text(epoch),
+                    egui::pos2(area.min.x + met.num_right, y),
+                    Align2::RIGHT_TOP,
+                    format!("{}", abs + 1),
                     font.clone(),
-                    if is_current { current_col } else { time_col },
+                    if is_current { current_col } else { number_col },
                 );
             }
-        }
-        if m.number && !soft_cont {
-            painter.text(
-                egui::pos2(area.min.x + met.num_right, y),
-                Align2::RIGHT_TOP,
-                format!("{}", abs + 1),
-                font.clone(),
-                if is_current { current_col } else { number_col },
-            );
         }
         if m.fold && is_fold_head(folds, abs) {
             // `▸`：两条线段画的三角，不依赖字体有没有这个字形（与 `›` 同一做法）。
@@ -397,32 +410,58 @@ mod tests {
             )),
             ..Default::default()
         };
-        let out = ctx_run_margin(&image, &snap, &m, &met, &font, raw);
-        let stamps: Vec<String> = out
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(t) => {
-                    let text = t.galley.text().to_string();
-                    text.starts_with('[').then_some(text)
-                }
-                _ => None,
-            })
-            .collect();
+        let out = ctx_run_margin(&image, &snap, &m, &met, &font, raw.clone());
+        // 从一帧里取某一列的文字（时间戳 / 行号）。
+        let texts = |out: &egui::FullOutput, stamp: bool| -> Vec<String> {
+            out.shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(t) => {
+                        let text = t.galley.text().to_string();
+                        let hit = if stamp {
+                            text.starts_with('[')
+                        } else {
+                            text.chars().all(|c| c.is_ascii_digit())
+                        };
+                        hit.then_some(text)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let stamps = texts(&out, true);
+        let nums = texts(&out, false);
         assert_eq!(stamps, vec!["[01:02:03]", "[01:02:04]"]);
-        // 空行只画行号，绝不出现时间戳（未来时间）。
-        let nums: Vec<String> = out
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(t) => {
-                    let text = t.galley.text().to_string();
-                    text.chars().all(|c| c.is_ascii_digit()).then_some(text)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(nums, vec!["1", "2", "3", "4"]);
+        // 空行不再画行号：两列共用「这一行确实写过」判据，未来行两列都留空。
+        assert_eq!(nums, vec!["1", "2"]);
+        // 行号与时间戳同步出现 / 同步消失：同一帧里两列落在完全相同的行上。
+        // 用图元的 y 坐标逐行对齐，任何一列单独多画或少画一行都会在这里红。
+        let rows_of = |stamp: bool| -> Vec<f32> {
+            out.shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(t) => {
+                        let text = t.galley.text().to_string();
+                        let hit = if stamp {
+                            text.starts_with('[')
+                        } else {
+                            text.chars().all(|c| c.is_ascii_digit())
+                        };
+                        hit.then_some(t.pos.y)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(rows_of(true), rows_of(false), "行号与时间戳必须逐行同步出现/消失");
+
+        // 关掉时间戳只砍那一列：已输出行的行号照常画，未来行仍两列都空。
+        let mut m_off = MarginState::default();
+        m_off.timestamp = false;
+        let met_off = MarginMetrics::new(&m_off, 10.0, snap.rows as i64 - 1);
+        let out_off = ctx_run_margin(&image, &snap, &m_off, &met_off, &font, raw);
+        assert!(texts(&out_off, true).is_empty(), "时间戳关掉就一列都不画");
+        assert_eq!(texts(&out_off, false), vec!["1", "2"], "已输出行的行号照常画，未来行仍留空");
     }
 
     /// 跑一帧真实 `paint`，把这一帧的图元交回断言（与 `marks_tests::drawn` 同型）。
