@@ -30,7 +30,7 @@ mod plan;
 mod rows;
 
 // `↻` 画在地址栏右端（tool_bar.rs 调用），图元与候选行同住 rows.rs。
-pub(in crate::ui) use rows::paint_reconnect;
+pub(in crate::ui) use rows::{display_target, normalize_input, paint_reconnect};
 
 /// 激活态全选底色（浅蓝）。渲染级测试按这枚令牌钉色。
 pub(in crate::ui) const ACTIVE_SELECTION_BG: egui::Color32 =
@@ -137,9 +137,7 @@ pub(in crate::ui) fn config_crumbs(config: &term_core::session::SessionConfig) -
         .unwrap_or_default()
         .to_string();
     let mut out = Vec::new();
-    if !protocol.is_empty() {
-        out.push(protocol);
-    }
+    if !protocol.is_empty() { out.push(protocol); }
     out.extend(
         config
             .group
@@ -155,9 +153,8 @@ pub(in crate::ui) fn config_crumbs(config: &term_core::session::SessionConfig) -
     out
 }
 
-/// 激活态：在面板段原位画紧贴文字行的 URL 输入框（浅蓝全选 + 深字 + 主题蓝焦点框）。
-///
-/// 框高只包文字行（字号 + 5），不铺满整条工具行；`ⓘ |` 由 `paint_panel` 画在框外。
+/// 激活态：整条地址区就是一个输入框（浅蓝全选 + 深字），主题蓝外框铺满整条；
+/// `ⓘ |` 与右端三颗画在框内/框侧，不另造一个小输入框。
 pub(in crate::ui) fn draw_active_input(
     ui: &mut egui::Ui,
     panel: egui::Rect,
@@ -166,18 +163,14 @@ pub(in crate::ui) fn draw_active_input(
     id: egui::Id,
     clicked: &mut bool,
     changed: &mut bool,
+    lost_focus: &mut bool,
 ) {
     const FG: egui::Color32 = egui::Color32::from_rgb(0x1C, 0x1C, 0x1C);
-    let w = ui
-        .painter()
-        .layout_no_wrap(text.clone(), font.clone(), FG)
-        .size()
-        .x;
-    let h = font.size + 5.0;
-    let field = egui::Rect::from_min_size(
-        egui::pos2(panel.left() + 33.0, panel.center().y - h / 2.0),
-        egui::vec2(w + 16.0, h),
-    );
+    // owner 素材：整条地址区**就是输入框**，蓝色是它的外框；浅蓝全选只包文字。
+    // 框从竖线右侧起、铺到面板右缘，右端三颗按钮画在框之上。
+    let field = egui::Rect::from_min_max(
+        egui::pos2(panel.left() + 31.0, panel.top() + 1.0),
+        egui::pos2(panel.right() - 2.0, panel.bottom() - 1.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| {
         ui.set_width(field.width());
         ui.visuals_mut().selection.bg_fill = ACTIVE_SELECTION_BG;
@@ -186,7 +179,7 @@ pub(in crate::ui) fn draw_active_input(
             .frame(false)
             .font(font.clone())
             .text_color(FG)
-            .margin(egui::Margin::symmetric(8.0, 1.0))
+            .margin(egui::Margin::symmetric(10.0, 1.0))
             .min_size(field.size())
             .show(ui);
         let resp = out.response.clone();
@@ -202,9 +195,10 @@ pub(in crate::ui) fn draw_active_input(
             out.state.store(ui.ctx(), resp.id);
             ui.memory_mut(|m| m.data.insert_temp(id, true));
             *clicked = true;
-        } else if !resp.has_focus() {
-            resp.request_focus();
         }
+        // 失焦即收起：点别处要把地址行还原成面包屑，不能永远停在编辑态。
+        if resp.lost_focus() { *lost_focus = true; }
+        if !resp.has_focus() && !selected && !*lost_focus { resp.request_focus(); }
         *changed |= resp.changed();
         ui.painter().rect_stroke(
             field,
@@ -273,7 +267,7 @@ impl TerminalWindow {
             .iter()
             .find(|tab| tab.identity == session)
             .or_else(|| self.tabs.first())
-            .map(|tab| plan::config_target(&tab.config))
+            .map(|tab| display_target(&tab.config))
             .unwrap_or_default()
     }
 
@@ -486,7 +480,7 @@ impl TerminalWindow {
     /// 返回 `true` = 已经完成一次落地（连接 / 切换标签），调用方应当结束本帧；
     /// 返回 `false` = 地址解析不了，报错已经写在 `problem` 上，浮层继续留着让人改。
     fn commit_input(&mut self, list: &[Candidate], selected: usize, lang: Lang) -> bool {
-        match parse_target(&self.address.state.input) {
+        match parse_target(&normalize_input(&self.address.state.input)) {
             Ok(target) => {
                 self.quick_connect(&target);
                 true
@@ -547,7 +541,8 @@ impl TerminalWindow {
 
     /// 目标 → 连接。**瞬时**：不进会话库、不 `save_sessions()`。
     fn connect_target(&mut self, target: &Target) {
-        let config = plan::config_for(target, &plan::name_hint(target));
+        let mut config = plan::config_for(target, &plan::name_hint(target));
+        config.group.clear(); // 瞬时连接不进会话库，没有分组层级可画
         if crate::ui::panels::sidebar::uses_builtin_ssh(&config) {
             // SSH：握手是异步的（十几秒），必须先起后台线程再等结果回来建标签。
             self.begin_builtin_ssh(config, None);

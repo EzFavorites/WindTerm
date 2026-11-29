@@ -364,8 +364,9 @@ fn an_open_address_bar_paints_input_and_rows() {
     warm_tool_row(&ctx, &mut win);
     let shapes_closed = frames_of_address_bar(&mut win, 2);
     let mut clicked_candidates = false;
-    'candidates: for xi in 0..40 {
-        let pos = egui::pos2(1180.0 + xi as f32 * 2.0, 10.0);
+    // 只扫 ▾ 那一颗（panel.right()-11）：从 1180 起会先点到 `>` 并把地址栏收起。
+    'candidates: for xi in 0..10 {
+        let pos = egui::pos2(1236.0 + xi as f32, 10.0);
         click_tool(&ctx, &mut win, pos);
         if win.address.candidates_open {
             clicked_candidates = true;
@@ -398,8 +399,9 @@ fn an_open_address_bar_paints_input_and_rows() {
     warm_tool_row(&ctx, &mut win);
     let tabs_before = win.tabs.len();
     let mut clicked_go = false;
-    'go: for xi in 0..40 {
-        let pos = egui::pos2(1180.0 + xi as f32 * 2.0, 10.0);
+    // 直接点右端第一颗（panel.right()-36）；从面板空白处扫过去会先触发失焦收起。
+    'go: for xi in 0..6 {
+        let pos = egui::pos2(1215.0 + xi as f32, 10.0);
         click_tool(&ctx, &mut win, pos);
         if !win.address.state.open {
             clicked_go = true;

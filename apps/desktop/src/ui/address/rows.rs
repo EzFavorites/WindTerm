@@ -26,6 +26,26 @@ use crate::ui::shell::{action_cyan, address_blue, draw_session_glyph, group_gree
 use crate::ui::t;
 
 use super::plan;
+use term_core::session::{Protocol, SessionConfig};
+
+/// 激活态原位的 URL：照 owner 素材，空用户位的 SSH 写成 `ssh:///host`（默认端口省略）。
+pub(in crate::ui) fn display_target(config: &SessionConfig) -> String {
+    let rendered = plan::config_target(config);
+    if config.protocol != Protocol::Ssh || !config.username.trim().is_empty() {
+        return rendered;
+    }
+    let port = if config.port != 0 && config.port != Protocol::Ssh.default_port() {
+        format!(":{}", config.port)
+    } else {
+        String::new()
+    };
+    format!("ssh:///{}{}", config.host.trim(), port)
+}
+
+/// `ssh:///host` 是**展示**形态（空用户位），解析前折回 `ssh://host`。
+pub(in crate::ui) fn normalize_input(text: &str) -> String {
+    text.replace("ssh:///", "ssh://")
+}
 
 /// 断开态地址栏右端第一颗：`↻`（刷新 / 重连）。裸图标，与 `▾` / `⋮` 同档墨色。
 pub(in crate::ui) fn paint_reconnect(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {

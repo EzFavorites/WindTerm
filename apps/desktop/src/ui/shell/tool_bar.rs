@@ -185,7 +185,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
     // 未激活画面包屑、激活画原位输入框；断开态右端第一颗是 `↻`。
     let crumbs = if address_open { Vec::new() } else { win.address_crumbs(scope.session) };
     let disconnected = win.address_disconnected(scope.session);
-    let mut reconnect_clicked = false;
+    let mut reconnect_clicked = false; let mut address_lost_focus = false;
     let recent = win.address.recent.clone();
     let has_recent = !recent.is_empty();
     let (new_on, close_on, open_on) = (
@@ -326,15 +326,9 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
                 // 默认态：`ⓘ | ▸ 协议 ▸ 分组 ▸ 会话`；激活态：原位 URL 输入框。
                 paint_panel(ui.painter(), panel, &crumbs, &font);
                 if address_open {
-                    address::draw_active_input(
-                        ui,
-                        panel,
-                        font.clone(),
-                        &mut address_input,
-                        egui::Id::new(address::ADDRESS_INPUT_ID),
-                        &mut address_clicked,
-                        &mut address_changed,
-                    );
+                    let id = egui::Id::new(address::ADDRESS_INPUT_ID);
+                    address::draw_active_input(ui, panel, font.clone(), &mut address_input, id,
+                        &mut address_clicked, &mut address_changed, &mut address_lost_focus);
                 }
             }
             panel_rect = Some(panel);
@@ -447,6 +441,9 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
     }
     if reconnect_clicked {
         win.reconnect_active_tab();
+    }
+    if address_lost_focus {
+        win.close_address_bar();
     }
     if candidates_clicked {
         win.toggle_address_candidates(anchor);

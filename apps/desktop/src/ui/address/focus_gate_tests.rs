@@ -101,7 +101,7 @@ fn a_focused_window_paints_no_address_bar() {
     }
     assert_eq!(shapes, 0, "专注模式里地址栏仍然画出了输入框");
 
-    // ── 四态渲染级证据折进本用例（facts 门禁不许新增独立 #[test]）──
+    // ── 四态渲染级证据折进本用例（facts 门禁不许新增独立用例）──
     win.view.focus_mode = false;
     let pool = std::sync::Arc::new(term_session::SessionPool::new());
     let closes = crate::ui::lifecycle_test_support::CloseCount::default();
@@ -142,18 +142,19 @@ fn a_focused_window_paints_no_address_bar() {
         let _ = tool_row_shapes(&mut win, vec![]);
     }
     let shapes = tool_row_shapes(&mut win, vec![]);
-    let frame_h = shapes
+    let frame = shapes
         .iter()
         .find_map(|shape| match shape {
             egui::epaint::Shape::Rect(r)
                 if r.stroke.color == crate::theme::chrome(term_core::theme::CHROME_SCALE.focus) =>
             {
-                Some(r.rect.height())
+                Some(r.rect)
             }
             _ => None,
         })
         .expect("激活态必须有主题蓝焦点框");
-    assert!((14.0..=20.0).contains(&frame_h), "焦点框只包文字行，实测 {frame_h}");
+    assert!(frame.width() > 900.0, "蓝框必须铺满整条地址区，实测 {frame:?}");
+    assert!(frame.height() >= 12.0, "蓝框必须包住整条文字行，实测 {frame:?}");
     let selected = shapes.iter().any(|shape| match shape {
         egui::epaint::Shape::Text(t) => t.galley.rows.iter().any(|row| {
             row.visuals
@@ -166,7 +167,14 @@ fn a_focused_window_paints_no_address_bar() {
     });
     assert!(selected, "全选底色必须是浅蓝 #D6E8F9");
 
-    // ③ 断开态点右端 ↻：真触发一次重连（全局代数多领一号）。
+    // ③ 点别处（左端 + 按钮）必须失焦收起，地址行还原成面包屑。
+    let away = egui::pos2(32.0, 10.0);
+    let _ = tool_row_shapes(&mut win, vec![egui::Event::PointerMoved(away)]);
+    let _ = tool_row_shapes(&mut win, vec![pointer_at(away, true)]);
+    let _ = tool_row_shapes(&mut win, vec![pointer_at(away, false)]);
+    assert!(!win.address.state.open, "点别处必须收起地址栏、还原面包屑");
+
+    // ④ 断开态点右端 ↻：真触发一次重连（全局代数多领一号）。
     let before = win.reconnect.next_gen();
     let at = egui::pos2(1219.0, 13.0);
     let _ = tool_row_shapes(&mut win, vec![egui::Event::PointerMoved(at)]);
