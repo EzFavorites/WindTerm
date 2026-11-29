@@ -23,6 +23,9 @@ mod window_tabs;
 mod startup_defaults;
 mod dialogs; mod dispatch; mod lifecycle_events; mod trigger_intents;
 mod effects; mod harness;
+// 统一图标注册中心：Lucide 折线常量 + 唯一绘制入口（见 icons.rs 模块头）。
+mod icons;
+mod icons_generated;
 pub(crate) mod kit;
 pub(crate) use kit::type_scale;
 mod layout;

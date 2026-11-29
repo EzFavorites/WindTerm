@@ -1,5 +1,9 @@
 //! 全软件唯一的 `×` / `⚙` 画法，以及「右端那一对图标」的统一落位。
 //!
+//! 形状本身已经迁到 [`crate::ui::icons`]（Lucide `x` / `settings`）；本文件保留
+//! 原有 API 名与**落位常量**，只做转发。墨迹尺寸经 `icons::rect_for_ink` 反推，
+//! 中心与间距仍由下面的视觉基线常量决定——基线一位都不挪。
+//!
 //! # 为什么要有这个文件
 //!
 //! 2026-11-17 之前，仓里躺着**五份** `×` 与**三份** `⚙`：
@@ -42,32 +46,16 @@
 
 use eframe::egui;
 
-/// 两颗图标共用的线宽。视觉基线里它们的笔画粗细一致（1 逻辑点）。
-pub(in crate::ui) const ICON_STROKE: f32 = 1.0;
+use crate::ui::icons::{self, Icon};
 
 /// `×` 的**视觉边长**（@2× 实测 13 物理像素 = 6.5 逻辑点）。
 ///
-/// 两条对角线按 `CROSS_INK - ICON_STROKE` 画：1 点线宽在两端各外扩 0.5，
-/// 加回去才是屏幕上量到的那个方块。写 6.5 却按 6.5 画对角线，量出来会是 7.5。
+/// 形状换成 Lucide 之后这一个数仍是落位基准：`icons::rect_for_ink` 按生成表里的
+/// 墨迹跨度反推矩形，画出来仍是这个见方，中心也仍是调用方给的 `center`。
 pub(in crate::ui) const CROSS_INK: f32 = 6.5;
 
-/// `⚙` 的**视觉外径**（含描边外扩）。
+/// `⚙` 的**视觉外径**（含描边外扩）。同 `CROSS_INK`，是落位基准而非手绘尺寸。
 pub(in crate::ui) const GEAR_INK: f32 = 10.0;
-
-/// `⚙` 齿顶圆半径：外径一半减去半个线宽。
-pub(in crate::ui) const GEAR_TIP: f32 = GEAR_INK / 2.0 - ICON_STROKE / 2.0;
-
-/// `⚙` 环的半径。视觉基线中心那个洞直径 4.5（@2× 实测 9 物理像素），
-/// 所以洞半径 2.25，加上半个线宽就是环的半径。
-pub(in crate::ui) const GEAR_RING: f32 = 2.75;
-
-/// 齿根半径：**落在环的笔画正中间**。
-///
-/// 这一位 2026-11-17 实测踩过：先取 2.35（比洞半径 2.25 只外一点），看似「探进
-/// 环里」，实际线段端点是平头、线宽在两端各外扩 0.5，齿根那半截就**戳进洞里**
-/// 0.4——八颗齿一起把洞从 4.5 吃到 4.0，齿轮看着比视觉基线「实」。改成环半径之后
-/// 齿的内端完全藏在环的笔画里，洞就是量到的那个 4.5。
-pub(in crate::ui) const GEAR_ROOT: f32 = GEAR_RING;
 
 /// `⚙` 墨迹右沿 → `×` 墨迹左沿。
 pub(in crate::ui) const ICON_GAP: f32 = 10.5;
@@ -85,33 +73,24 @@ pub(in crate::ui) const HIT: f32 = 15.0;
 /// 只靠它把游标推到图标左边，免得后面的「溢出 ▾ / 竖线」压到图标上。
 pub(in crate::ui) const PAIR_W: f32 = 30.0;
 
-/// `×`：两条 45° 斜线。
+/// `×`：Lucide `x`，两条 45° 斜线。尺寸按视觉基线反推，落点不变。
 pub(in crate::ui) fn paint_cross(p: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
-    let d = (CROSS_INK - ICON_STROKE) / 2.0;
-    let st = egui::Stroke::new(ICON_STROKE, color);
-    for (a, b) in [
-        (center + egui::vec2(-d, -d), center + egui::vec2(d, d)),
-        (center + egui::vec2(d, -d), center + egui::vec2(-d, d)),
-    ] {
-        p.line_segment([a, b], st);
-    }
+    icons::paint_on(
+        p,
+        icons::rect_for_ink(center, Icon::X, CROSS_INK),
+        Icon::X,
+        color,
+    );
 }
 
-/// `⚙`：一个环 + 八颗辐射短齿（中心留空）。
+/// `⚙`：Lucide `settings`，环 + 齿（中心留空）。尺寸按视觉基线反推，落点不变。
 pub(in crate::ui) fn paint_gear(p: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
-    let st = egui::Stroke::new(ICON_STROKE, color);
-    p.circle_stroke(center, GEAR_RING, st);
-    for i in 0..8 {
-        let a = std::f32::consts::TAU * i as f32 / 8.0;
-        let (s, c) = a.sin_cos();
-        p.line_segment(
-            [
-                egui::pos2(center.x + c * GEAR_ROOT, center.y + s * GEAR_ROOT),
-                egui::pos2(center.x + c * GEAR_TIP, center.y + s * GEAR_TIP),
-            ],
-            st,
-        );
-    }
+    icons::paint_on(
+        p,
+        icons::rect_for_ink(center, Icon::Settings, GEAR_INK),
+        Icon::Settings,
+        color,
+    );
 }
 
 /// 给定栏右沿与栏内中线，返回「`⚙` 中心 / `×` 中心」。
@@ -138,6 +117,15 @@ pub(in crate::ui) fn pair_rects(right: f32, cy: f32) -> (egui::Rect, egui::Rect)
 mod tests {
     use super::*;
 
+    /// 本阶段登记的全部图标。新增变体必须同步这里，否则注册中心判据会漏一颗。
+    const ALL: [Icon; 5] = [
+        Icon::X,
+        Icon::Settings,
+        Icon::FolderArrow,
+        Icon::MapPin,
+        Icon::User,
+    ];
+
     /// 视觉基线那几个数是死约定。任何一格改宽，这条先红——不然「统一」会悄悄
     /// 退化成「今天统一下午再说」。
     #[test]
@@ -151,12 +139,9 @@ mod tests {
             cross.x - CROSS_INK / 2.0 - (gear.x + GEAR_INK / 2.0),
             ICON_GAP
         );
-        // 视觉边长就是视觉基线量到的方块；对角线 = 边长 − 线宽。
+        // 换成 Lucide 之后这两个仍是落位基准，一位都不许挪。
         assert_eq!(CROSS_INK, 6.5);
         assert_eq!(GEAR_INK, 10.0);
-        assert_eq!(2.0 * (CROSS_INK - ICON_STROKE) / 2.0 + ICON_STROKE, CROSS_INK);
-        // 齿顶 + 半个线宽 = 视觉外径，不然 `⚙` 会比 `×` 看着胖一圈。
-        assert_eq!(GEAR_TIP + ICON_STROKE / 2.0, GEAR_INK / 2.0);
         // 命中框不能互相压住，否则点 `×` 会被 `⚙` 抢走。
         let (gr, cr) = pair_rects(right, 0.0);
         assert!(!gr.intersects(cr));
@@ -165,5 +150,30 @@ mod tests {
         let pair_ink = (right - ICON_R_PAD) - (gear.x - GEAR_INK / 2.0);
         assert_eq!(pair_ink, 27.0);
         assert!(PAIR_W > pair_ink);
+
+        // 注册中心三条判据并入本用例，不另起独立用例：
+        // ① 每个 Icon 变体都有生成折线；② paint 拿到的折线非空、无退化点；
+        // ③ Lucide 描边随尺寸线性缩放（24 网格 2px）。
+        for icon in ALL {
+            let at_24 = egui::Rect::from_center_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::splat(icons::ICON_24),
+            );
+            let lines = icons::polylines(at_24, icon);
+            assert!(!lines.is_empty(), "{icon:?} 没有生成折线");
+            assert!(
+                lines.iter().all(|l| {
+                    l.len() >= 2 && l.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+                }),
+                "{icon:?} 会画出空 shape 或非有限顶点"
+            );
+            // 按视觉墨迹反推的矩形同样要能画出东西（迁移后的真实路径）。
+            let ink_rect = icons::rect_for_ink(egui::Pos2::ZERO, icon, CROSS_INK);
+            assert!(ink_rect.width() > 0.0 && ink_rect.width().is_finite());
+            assert!(!icons::polylines(ink_rect, icon).is_empty());
+        }
+        assert_eq!(icons::stroke_width(icons::ICON_12), 1.0);
+        assert_eq!(icons::stroke_width(icons::ICON_24), 2.0);
+        assert!((icons::stroke_width(icons::ICON_16) - 16.0 / 12.0).abs() < 1e-6);
     }
 }

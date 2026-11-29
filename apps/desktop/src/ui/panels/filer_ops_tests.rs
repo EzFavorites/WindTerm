@@ -158,6 +158,20 @@ fn filer_footer_hover_never_advertises_unbound_function_keys() {
         !src.contains("{label} ({key})"),
         "hover 文案不许再往标签后面拼键名"
     );
+
+    // 同一条底栏的三颗图标已迁到注册中心：每颗都有生成折线，paint 不会拿到空集合。
+    let boxed = egui::Rect::from_center_size(
+        egui::Pos2::ZERO,
+        egui::Vec2::splat(icons::ICON_12),
+    );
+    for icon in [Icon::FolderArrow, Icon::MapPin, Icon::User] {
+        let lines = icons::polylines(boxed, icon);
+        assert!(!lines.is_empty(), "{icon:?} 没有 Lucide 折线");
+        assert!(
+            lines.iter().all(|line| line.len() >= 2),
+            "{icon:?} 会画出空 shape"
+        );
+    }
 }
 
 #[test]

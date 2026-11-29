@@ -18,6 +18,7 @@
 //! 所以 `docs/` 与菜单里都要写清楚；这里选择的是「不为了可见性去改九张基线」。
 
 use super::*;
+use crate::ui::icons::{self, Icon};
 use crate::ui::kit::window::{DialogId, DialogWindow};
 use term_core::vt::paste_bytes_for;
 
@@ -491,42 +492,18 @@ const FOOT_ACTIONS_W: f32 = 78.0;
 const FOOT_BTN_W: f32 = 16.0;
 const FOOT_BTN_PITCH: f32 = 18.0;
 
-/// 三颗图标都用绘图原语画，不依赖夹具字体里有没有这些字形（同路径栏的 `⋮`）。
+/// 底栏三颗图标：全部走统一注册中心，不再各自手画折线。
+///
+/// `kind` 仍是调用点的序号（F7 / F8 / F9），这里只负责翻成 [`Icon`] 并落位；
+/// 尺寸用统一的 `ICON_12`，描边宽度由 `icons` 按 24 网格自动缩放。
 fn paint_footer_icon(p: &egui::Painter, r: egui::Rect, kind: usize, color: egui::Color32) {
-    let stroke = egui::Stroke::new(1.0, color);
-    let c = r.center();
-    let line = |a: egui::Vec2, b: egui::Vec2| p.line_segment([c + a, c + b], stroke);
-    let circle = |radius: f32| {
-        p.circle(
-            c + egui::vec2(0.0, -1.0),
-            radius,
-            egui::Color32::TRANSPARENT,
-            stroke,
-        )
+    let icon = match kind {
+        0 => Icon::FolderArrow, // 文件夹 + 出箭头：Copy Directory Path To Terminal
+        1 => Icon::MapPin,      // 定位钉：Sync Terminal Folder
+        _ => Icon::User,        // 自动同步占位项（当前恒灰）
     };
-    match kind {
-        // 文件夹 + 出箭头：Copy Directory Path To Terminal。
-        0 => {
-            p.rect_stroke(
-                egui::Rect::from_center_size(c + egui::vec2(-2.0, 1.0), egui::vec2(8.0, 6.0)),
-                1.0,
-                stroke,
-            );
-            line(egui::vec2(-1.0, 1.0), egui::vec2(6.0, -4.0));
-            line(egui::vec2(3.0, -4.0), egui::vec2(6.0, -4.0));
-        }
-        // 定位钉：Sync Terminal Folder。
-        1 => {
-            circle(4.0);
-            line(egui::vec2(0.0, 3.0), egui::vec2(0.0, 7.0));
-        }
-        // 靶心钉：Automatically Sync Terminal Folder（当前恒灰）。
-        _ => {
-            circle(5.0);
-            circle(2.0);
-            line(egui::vec2(0.0, 4.0), egui::vec2(0.0, 7.0));
-        }
-    }
+    let boxed = egui::Rect::from_center_size(r.center(), egui::Vec2::splat(icons::ICON_12));
+    icons::paint_on(p, boxed, icon, color);
 }
 
 impl TerminalWindow {
