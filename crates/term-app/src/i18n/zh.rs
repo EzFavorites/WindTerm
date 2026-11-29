@@ -35,6 +35,9 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "New Window" => "新建窗口",
         "Disconnect Session" => "断开会话",
         "Reconnect Session" => "重新连接会话",
+        // 断开态顶部两行提示带：沿用原版英文原句，中文说清回车重连。
+        "The remote host closed the connection" => "远程主机已关闭连接",
+        "The session is disconnected, press Enter to reconnect." => "会话已断开，按回车重连。",
         "Open Session" => "打开会话",
         "Open Recent" => "最近打开",
         "Save" => "保存",
@@ -473,6 +476,14 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "Split Vertically" => "垂直分屏",
         "Copy Session URL" => "复制会话地址",
         "Tab Color" => "标签颜色",
+        // 标签右键菜单按原版 17 组对齐（缺能力的一项灰掉，不造假开关）。
+        "Set Tab Color" => "设置标签颜色",
+        "Rename View" => "重命名视图",
+        "Duplicate SSH Channel" => "复制 SSH 通道",
+        "Split To Group" => "拆分到组",
+        "Move To Group" => "移到组",
+        "Close All Views But Active" => "关闭除当前外的所有视图",
+        "Close All Views To The Right" => "关闭右侧所有视图",
         "Default" => "默认",
         // 标签配色（TAB_COLORS 的 11 个具名色，第 0 项是 Default）
         "Red" => "红",

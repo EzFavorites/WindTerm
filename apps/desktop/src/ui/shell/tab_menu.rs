@@ -10,6 +10,7 @@ use crate::ui::*;
 use crate::ui::layout::PaneGroup;
 use crate::ui::layout::mint_pane_identity;
 // 标签右键的语义现在住在纯层，这里只发强类型 Action。
+use term_app::shell::ShellAction;
 use term_app::tab::TabAction;
 use term_app::vocab::{CenterAction, CenterPage};
 // 内置 SSH 是异步连接的，「连上之后落在哪儿」要跟着连接一起存着。
@@ -36,6 +37,43 @@ pub(in crate::ui) fn rename_tab_action() -> Action {
     Action::Center(CenterAction::Open(CenterPage::SessionSettings))
 }
 
+/// 右键菜单的一行：左侧标签、右侧快捷键，禁用项照原版灰掉。
+///
+/// 不往文案里拼快捷键字符串——那样快捷键会跟着标签一起左对齐，和原版那张
+/// 右对齐的菜单对不上。按钮本体空文本、文字自己画，命中区仍是整行宽度。
+fn menu_row(ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
+    let width = ui.available_width().clamp(120.0, 320.0);
+    let resp = ui.add_enabled(
+        enabled,
+        egui::Button::new("").min_size(egui::vec2(width, 18.0)),
+    );
+    let rect = resp.rect;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let fg = if enabled { strong_text() } else { egui::Color32::from_gray(0x80) };
+    let p = ui.painter();
+    p.text(
+        egui::pos2(rect.left() + 6.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font.clone(),
+        fg,
+    );
+    if !shortcut.is_empty() {
+        p.text(
+            egui::pos2(rect.right() - 6.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            shortcut,
+            font,
+            egui::Color32::from_gray(0x99),
+        );
+    }
+    resp.clicked()
+}
+
+fn strong_text() -> egui::Color32 {
+    crate::theme::chrome(term_core::theme::CHROME_SCALE.text_strong)
+}
+
 impl TerminalWindow {
     /// 标签上的右键菜单。收集动作，循环画完再落地，避免借着 `self.tabs` 改它。
     pub(in crate::ui) fn draw_tab_context_menu(&mut self, resp: &egui::Response, index: usize, is_active: bool) {
@@ -49,18 +87,26 @@ impl TerminalWindow {
         // 的另一份只读借用混进去（借用纪律）。
         let lang = self.lang();
         let tr = |en: &'static str| t(lang, en);
-        let activate = tr("Activate");
-        let close = tr("Close");
-        let close_others = tr("Close Others");
-        let close_all = tr("Close All Views");
-        let reopen = tr("Reopen Closed");
+        // 顺序 / 分组按原版 WindTerm 的 17 组对齐；没有对应能力的行灰掉，不造假开关。
+        let set_color = tr("Set Tab Color");
+        let sync_input = tr("Sync Input");
+        let rename_view = tr("Rename View");
         let duplicate = tr("Duplicate Session");
-        let rename_tab = tr("Rename Tab");
-        let split_h = tr("Split Horizontally");
-        let split_v = tr("Split Vertically");
+        let duplicate_ssh = tr("Duplicate SSH Channel");
         let copy_name = tr("Copy Session Name");
         let copy_url = tr("Copy Session URL");
-        let tab_color = tr("Tab Color");
+        let reconnect = tr("Reconnect Session");
+        let save = tr("Save Session");
+        let split_h = tr("Split View Horizontally");
+        let split_v = tr("Split View Vertically");
+        let split_group = tr("Split To Group");
+        let move_group = tr("Move To Group");
+        let close_view = tr("Close View");
+        let close_all = tr("Close All Views");
+        let close_others = tr("Close All Views But Active");
+        let close_right = tr("Close All Views To The Right");
+        let reopen = tr("Reopen Closed View");
+        let settings = tr("Session Settings");
         let default_color = tr("Default");
         let color_names: Vec<&'static str> = term_core::config::TAB_COLORS
             .iter()
@@ -69,78 +115,19 @@ impl TerminalWindow {
             .collect();
         let closed = self.closed_sessions.last().cloned();
         let has_closed = !self.closed_sessions.is_empty();
-        // 挂在标签 Response 上：右键才出现，标签栏不会多一个可见按钮
-        // （五张视觉基线靠这一点守住）。
+        // 挂在标签 Response 上：右键才出现，标签栏不会多一个可见按钮。
         resp.context_menu(|ui| {
-            if ui.button(activate).clicked() {
-                work.push(Action::Tab(TabAction::Activate { target: Some(index) }));
-                ui.close_menu();
-            }
-            ui.separator();
-            if ui.button(close).clicked() {
-                work.push(Action::Tab(TabAction::Close { target: Some(index) }));
-                ui.close_menu();
-            }
-            if ui.button(close_others).clicked() {
-                work.push(Action::Tab(TabAction::CloseOthers { target: Some(index) }));
-                ui.close_menu();
-            }
-            if ui.button(close_all).clicked() {
-                work.push(Action::Tab(TabAction::CloseAll));
-                ui.close_menu();
-            }
-            ui.separator();
-            let reopen_label = match &closed {
-                Some(name) => format!("{reopen} ({name})"),
-                None => reopen.to_string(),
-            };
-            if ui.add_enabled(has_closed, egui::Button::new(reopen_label)).clicked() {
-                work.push(Action::Tab(TabAction::Reopen));
-                ui.close_menu();
-            }
-            if ui.button(duplicate).clicked() {
-                work.push(Action::Tab(TabAction::Duplicate { target: Some(index) }));
-                ui.close_menu();
-            }
-            // 本地标签改名：打开既有会话属性对话框，不造新设置字段。
-            if ui.button(rename_tab).clicked() {
-                rename_target = Some(index);
-                work.push(rename_tab_action());
-                ui.close_menu();
-            }
-            ui.separator();
-            if ui.button(split_h).clicked() {
-                work.push(Action::Tab(TabAction::Split { horizontal: true }));
-                ui.close_menu();
-            }
-            if ui.button(split_v).clicked() {
-                work.push(Action::Tab(TabAction::Split { horizontal: false }));
-                ui.close_menu();
-            }
-            ui.separator();
-            if ui.button(copy_name).clicked() {
-                work.push(Action::Tab(TabAction::CopyName));
-                ui.close_menu();
-            }
-            if ui.button(copy_url).clicked() {
-                work.push(Action::Tab(TabAction::CopyUrl));
-                ui.close_menu();
-            }
-            ui.separator();
-            ui.menu_button(tab_color, |ui| {
-                if ui.button(default_color).clicked() {
-                    work.push(Action::Tab(TabAction::Color {
-                        target: Some(index),
-                        slot: None,
-                    }));
+            // 1. Set Tab Color ▸ / Sync Input ▸ / Rename View
+            ui.menu_button(set_color, |ui| {
+                if menu_row(ui, default_color, "", true) {
+                    work.push(Action::Tab(TabAction::Color { target: Some(index), slot: None }));
                     ui.close_menu();
                 }
                 for (i, (_, r, g, b)) in term_core::config::TAB_COLORS.iter().enumerate().skip(1) {
                     let color = egui::Color32::from_rgb(*r, *g, *b);
-                    if ui
-                        .add(egui::Button::new(egui::RichText::new(color_names[i - 1]).color(color)))
-                        .clicked()
-                    {
+                    let name = color_names[i - 1];
+                    let resp = ui.add(egui::Button::new(egui::RichText::new(name).color(color)));
+                    if resp.clicked() {
                         work.push(Action::Tab(TabAction::Color {
                             target: Some(index),
                             slot: Some(i),
@@ -149,6 +136,93 @@ impl TerminalWindow {
                     }
                 }
             });
+            ui.menu_button(sync_input, |ui| {
+                // 同步输入通道尚未接线：只画灰掉的占位行，不给假开关。
+                let _ = menu_row(ui, tr("None"), "", false);
+            });
+            if menu_row(ui, rename_view, "", true) {
+                // 本地标签改名：打开既有会话属性对话框，不造新设置字段。
+                rename_target = Some(index);
+                work.push(rename_tab_action());
+                ui.close_menu();
+            }
+            ui.separator();
+            // 3. Duplicate Session / Duplicate SSH Channel（灰）
+            if menu_row(ui, duplicate, "Ctrl+Shift+D", true) {
+                work.push(Action::Tab(TabAction::Duplicate { target: Some(index) }));
+                ui.close_menu();
+            }
+            let _ = menu_row(ui, duplicate_ssh, "", false);
+            ui.separator();
+            // 5. Copy Session Name / Copy Session Url
+            if menu_row(ui, copy_name, "", true) {
+                work.push(Action::Tab(TabAction::CopyName));
+                ui.close_menu();
+            }
+            if menu_row(ui, copy_url, "", true) {
+                work.push(Action::Tab(TabAction::CopyUrl));
+                ui.close_menu();
+            }
+            ui.separator();
+            // 7. Reconnect Session (Return) / Save Session (Meta+S)
+            if menu_row(ui, reconnect, "Return", true) {
+                work.push(Action::Shell(ShellAction::ReconnectSession));
+                ui.close_menu();
+            }
+            if menu_row(ui, save, "Meta+S", true) {
+                work.push(Action::Center(CenterAction::Open(CenterPage::Save)));
+                ui.close_menu();
+            }
+            ui.separator();
+            // 9. Split View Horizontally / Vertically
+            if menu_row(ui, split_h, "Alt+W, Alt+H", true) {
+                work.push(Action::Tab(TabAction::Split { horizontal: true }));
+                ui.close_menu();
+            }
+            if menu_row(ui, split_v, "Alt+W, Alt+V", true) {
+                work.push(Action::Tab(TabAction::Split { horizontal: false }));
+                ui.close_menu();
+            }
+            ui.separator();
+            // 11. Split To Group ▸ / Move To Group ▸（没有对应能力时灰掉）
+            ui.menu_button(split_group, |ui| {
+                let _ = menu_row(ui, tr("None"), "", false);
+            });
+            ui.menu_button(move_group, |ui| {
+                let _ = menu_row(ui, tr("None"), "", false);
+            });
+            ui.separator();
+            // 13. Close View / Close All Views / But Active / To The Right
+            if menu_row(ui, close_view, "Meta+Shift+W", true) {
+                work.push(Action::Tab(TabAction::Close { target: Some(index) }));
+                ui.close_menu();
+            }
+            if menu_row(ui, close_all, "", true) {
+                work.push(Action::Tab(TabAction::CloseAll));
+                ui.close_menu();
+            }
+            if menu_row(ui, close_others, "", true) {
+                work.push(Action::Tab(TabAction::CloseOthers { target: Some(index) }));
+                ui.close_menu();
+            }
+            let _ = menu_row(ui, close_right, "", false);
+            ui.separator();
+            // 15. Reopen Closed View（最近一条会话名跟在后面）
+            let reopen_label = match &closed {
+                Some(name) => format!("{reopen} ({name})"),
+                None => reopen.to_string(),
+            };
+            if menu_row(ui, &reopen_label, "Meta+Shift+T", has_closed) {
+                work.push(Action::Tab(TabAction::Reopen));
+                ui.close_menu();
+            }
+            ui.separator();
+            // 17. Session Settings…
+            if menu_row(ui, settings, "", true) {
+                rename_target = Some(index);
+                work.push(rename_tab_action());
+                ui.close_menu();
+            }
             let _ = is_active;
         });
         // 属性对话框读的是 `selected_session`，所以先把右键那条标签对应的
@@ -163,10 +237,14 @@ impl TerminalWindow {
         }
         // 每一个 `Action` 都走 `reduce` → `Effect::Tab` → `apply_tab_action`。
         // 菜单这里一个字段都不写：改标签列表的只有投影层的落地方法。
-        for action in work {
-            self.dispatch_action(action);
+        // `context_menu` 每帧都要注册（菜单开着时才画得出来），所以只有真的
+        // 点了某项才落盘；否则每帧一次 `save_layout` 会把布局文件写爆。
+        if !work.is_empty() {
+            for action in work {
+                self.dispatch_action(action);
+            }
+            self.save_layout();
         }
-        self.save_layout();
     }
 
     /// 记进「最近关闭」再关。`close_tab` 是标签栏 × 与菜单共用的那条路径。
@@ -299,6 +377,26 @@ mod tests {
                 None
             ),
             vec![term_app::effect::Effect::OpenActiveSessionSettings]
+        );
+        // 原版右键菜单新增的两条也走既有强类型 Effect，落地口径不变。
+        assert_eq!(
+            term_app::action::reduce(
+                &mut term_app::state::ViewState::default(),
+                Action::Shell(ShellAction::ReconnectSession),
+                None
+            ),
+            vec![term_app::effect::Effect::Reconnect]
+        );
+        assert_eq!(
+            term_app::action::reduce(
+                &mut term_app::state::ViewState::default(),
+                Action::Tab(TabAction::CloseOthers { target: Some(2) }),
+                None
+            ),
+            vec![term_app::effect::Effect::Tab(TabAction::CloseOthers {
+                target: Some(2)
+            })],
+            "Close All Views But Active 只带目标下标，由投影层落地"
         );
     }
 
