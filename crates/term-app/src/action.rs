@@ -225,10 +225,11 @@ mod tests {
         assert_eq!(s, ViewState::default());
     }
     #[test]
-    fn close_active_view_also_disconnects() {
+    fn close_active_view_closes_the_tab_not_just_the_pty() {
+        // × / 菜单 Close View / Meta+Shift+W 三者同一条：真关标签，不是只断 PTY。
         assert_eq!(
             red(sh(ShellAction::CloseActiveView)).1,
-            vec![Effect::Disconnect]
+            vec![Effect::CloseActiveTab]
         );
     }
     #[test]
