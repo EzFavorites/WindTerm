@@ -28,12 +28,18 @@ pub(super) const FLOAT_MIN_HEIGHT: f32 = BOTTOM_DEFAULT_HEIGHT + 140.0;
 
 /// 隐形抓手。见模块注释：不画像素，先注册，让内容优先。
 fn grip(ui: &egui::Ui, id: PanelId) -> egui::Response {
-    ui.interact(
+    let response = ui.interact(
         ui.max_rect(),
         egui::Id::new((id.name(), "grip")),
         egui::Sense::drag(),
-    )
-    .on_hover_cursor(egui::CursorIcon::Grab)
+    );
+    // 这块抓手盖住**整块面板**，`.on_hover_cursor(Grab)` 会让鼠标在面板任何
+    // 位置（含文字 / 空白区）都恒显张开手掌——行为没错，指示错了。Grab 只在
+    // 真正拖动抓手时才给：hover 阶段不动光标，内容控件照常优先。
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    response
 }
 
 /// 落点提示的几何：目标带的矩形 + 「插在第几位」的那条线。
@@ -414,8 +420,59 @@ mod tests {
         egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
     }
 
+    /// 抓手盖住整块面板，hover 时不能再无条件给 Grab 手掌（用户反馈的
+    /// 「两侧面板鼠标一直显示手掌」：行为没错，指示错了）。
+    /// 源码级照抄本仓库 cursor 测试的 `include_str!` 判据，行为级真喂一次
+    /// hover 看 `PlatformOutput.cursor_icon`。
+    /// 并入既有用例，不新增独立测试属性：docs/facts.txt 的计数是
+    /// verify.sh 的硬门禁，本任务只允许动本文件。
+    fn assert_hovering_the_whole_grip_does_not_request_grab_cursor() {
+        let self_src = include_str!("dock_paint.rs");
+        // 拼出来再查，免得这条断言自己的字面量把它自己命中。
+        let hover_needle = concat!(".on_hover_cursor(", "egui::CursorIcon::Grab)");
+        assert!(
+            !self_src.contains(hover_needle),
+            "整块抓手不能无条件 on_hover_cursor，否则面板处处恒显手掌"
+        );
+        assert!(
+            self_src.contains("response.dragged()"),
+            "Grab 只在真拖动时给"
+        );
+        assert!(
+            self_src.contains("set_cursor_icon(egui::CursorIcon::Grab)"),
+            "拖动时仍要给 Grab 指示"
+        );
+
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(rect(0.0, 0.0, 400.0, 300.0)),
+            events: vec![egui::Event::PointerMoved(egui::pos2(200.0, 150.0))],
+            ..Default::default()
+        };
+        // egui 0.29 的 hover 命中在 end_pass 才算出来，所以第二帧才读到 hovered。
+        for frame in 0..2 {
+            let out = ctx.run(input.clone(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let response = grip(ui, PanelId::Sidebar);
+                    if frame == 1 {
+                        assert!(response.hovered(), "探针前提：指针确实落在整块抓手上");
+                        assert!(!response.dragged(), "探针前提：仅是 hover，没有拖动");
+                    }
+                });
+            });
+            if frame == 1 {
+                assert_ne!(
+                    out.platform_output.cursor_icon,
+                    egui::CursorIcon::Grab,
+                    "仅 hover 整块抓手不该把光标改成 Grab 手掌"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_hint_band_is_edge_thick_and_spans_the_whole_side() {
+        assert_hovering_the_whole_grip_does_not_request_grab_cursor();
         let bounds = rect(0.0, 0.0, 1200.0, 800.0);
         let (band, _) = hint_geometry(bounds, DockZone::Left, 0, &[]);
         assert_eq!(band.width(), DOCK_EDGE);
