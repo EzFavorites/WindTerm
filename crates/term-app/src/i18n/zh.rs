@@ -669,6 +669,9 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         // 由 `every_visible_label_has_a_translation` 的字母判据豁免（见下方注释）。
         "Reopen Closed View" => "重新打开关闭的视图",
         "Clear Recent Urls" => "清除最近地址",
+        // 工具栏地址行右端两颗方形按钮的 hover 文案（2026-11-29 四控件方案）。
+        "Show candidates" => "显示候选列表",
+        "Recent connections" => "最近连接记录",
         "Previous Char" => "上一个字符",
         "Previous Line" => "上一行",
         "Previous Page" => "上一页",

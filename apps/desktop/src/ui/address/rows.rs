@@ -12,9 +12,10 @@
 //!
 //! 1. 视觉基线那两行是静态图；这里每行是**可点击控件**，选中态铺
 //!    `CHROME_SCALE.selected`、悬停铺 `hover`。
-//! 2. 视觉基线 `Opened` 行右端有 `Alt+1`。本仓**没有** `Alt+n` 的标签切换绑定
-//!    （`DEFAULT_SHORTCUTS` 里没有这几条），画出来就是禁止的假快捷键，
-//!    所以这一列只留动作提示，不留快捷键。
+//! 2. 视觉基线 `Opened` / `Session` 两行右端分别有 `Alt+1` / `Alt+2`。
+//!    按用户 2026-11-29 逐字要求恢复这两列位置提示：它由候选在列表中的
+//!    序号推出（`Alt+{n}`），不是另写一份快捷键表；最近使用那段没有序号，
+//!    右端只留 `connect`。
 
 use eframe::egui;
 use term_app::address::Candidate;
@@ -47,6 +48,7 @@ pub(in crate::ui) fn draw_candidate_row(
     lang: Lang,
     candidate: &Candidate,
     selected: bool,
+    shortcut: &str,
 ) -> egui::Response {
     let row_h = ui.text_style_height(&egui::TextStyle::Button)
         + 2.0 * ui.spacing().button_padding.y;
@@ -88,9 +90,21 @@ pub(in crate::ui) fn draw_candidate_row(
         text_color,
     );
 
-    // ④ 右端动作提示（青），右对齐。
+    // ④ 右端两列：动作提示（青）+ `Alt+n` 位置快捷键（灰），都右对齐。
+    //    `n` 是候选在列表里的序号；最近使用那一段没有位置绑定，传空串。
     let hint = plan::hint_text(lang, &candidate.hint);
     let mut right = rect.right() - PAD_X;
+    if !shortcut.is_empty() {
+        right -= paint_right(
+            ui,
+            painter,
+            right,
+            mid_y,
+            shortcut,
+            &font,
+            ui.visuals().weak_text_color(),
+        ) + GAP;
+    }
     if !hint.is_empty() {
         right -= paint_right(ui, painter, right, mid_y, &hint, &font, action_cyan()) + GAP;
     }
