@@ -52,6 +52,8 @@ pub(in crate::ui) const PAD_L: f32 = 9.0;
 pub(in crate::ui) const GAP: f32 = 8.0;
 /// 文字 / chip 用的等宽字号。
 const FONT_PT: f32 = 12.0;
+/// 悬浮表字号：比读数条再小一档（原版小字，单测钉住 ≤ [`FONT_PT`]）。
+const HOVER_FONT_PT: f32 = 11.0;
 
 /// 零内边距：细带的背景要贴住窗沿，不能被 `Frame` 的全局 margin 推走。
 pub(in crate::ui) fn tab_toolbar_frame() -> egui::Frame {
@@ -67,17 +69,25 @@ fn mem_colour() -> egui::Color32 {
     egui::Color32::from_rgb(0xFF, 0x00, 0x00)
 }
 
+/// 悬浮表色档 → 颜色。User 用橙（与 system 绿 / mem 红同属诊断色），
+/// 其余沿用读数条那两个语义色，不另起主题槽。
+fn hover_colour(tone: crate::sysmon_sample::HoverTone) -> egui::Color32 {
+    use crate::sysmon_sample::HoverTone::*;
+    match tone {
+        Plain => crate::theme::chrome(CHROME_SCALE.text),
+        User => egui::Color32::from_rgb(0xFF, 0x84, 0x00),
+        System => system_colour(),
+        Used => mem_colour(),
+    }
+}
+
 /// `used/total GiB`，两位小数，与视觉基线 `23.00/23.11 GiB` 同口径。
 fn mem_text(used_kb: u64, total_kb: u64) -> String {
     if total_kb == 0 {
         return "—/— GiB".to_string();
     }
-    const KIB_PER_GIB: f64 = 1024.0 * 1024.0;
-    format!(
-        "{:.2}/{:.2} GiB",
-        used_kb as f64 / KIB_PER_GIB,
-        total_kb as f64 / KIB_PER_GIB
-    )
+    const KIB: f64 = 1024.0 * 1024.0;
+    format!("{:.2}/{:.2} GiB", used_kb as f64 / KIB, total_kb as f64 / KIB)
 }
 
 /// 一段读数：`(字母 chip, 文字, 状态色)`。
@@ -94,6 +104,7 @@ fn current_reading() -> crate::sysmon_sample::Reading {
             uptime_secs: 12_345,
             net_rx_bytes: 1_234_567_890,
             net_tx_bytes: 98_765_432,
+            ..Default::default()
         }
     } else {
         crate::sysmon_sample::reading()
@@ -111,14 +122,10 @@ fn remote_reading() -> Option<crate::sysmon_sample::Reading> {
 
 /// R 方块的文字。`off` 时用 `—`：这是「没开远端」，不是「远端占用 0%」。
 fn remote_text(on: bool, reading: Option<&crate::sysmon_sample::Reading>) -> String {
-    if on {
-        reading.map_or_else(
-            || "—".to_string(),
-            |r| term_session::sysmon::fmt_pct(r.cpu_pct),
-        )
-    } else {
-        "—".to_string()
+    if !on {
+        return "—".to_string();
     }
+    reading.map_or_else(|| "—".to_string(), |r| term_session::sysmon::fmt_pct(r.cpu_pct))
 }
 
 /// 三段文字一次性算好：命中区宽度与绘制都读它，避免两帧采样不一致。
@@ -208,6 +215,35 @@ fn set_remote_target(key: Option<&str>) -> bool {
         crate::sysmon_remote::clear();
     }
     changed
+}
+
+/// 原版 sysmon 悬浮表：`Area` + `Order::Tooltip`，细边框 / 深色底 / 等宽小字。
+/// 文本与色档都来自 `sysmon_sample::hover_rows`，这里只排格、描边、落笔。
+fn draw_sysmon_hover(ctx: &egui::Context, at: egui::Pos2, reading: &crate::sysmon_sample::Reading) {
+    let rows = crate::sysmon_sample::hover_rows(reading);
+    let y = at.y.min(ctx.screen_rect().bottom() - 140.0);
+    egui::Area::new(egui::Id::new("sysmon_hover"))
+        .order(egui::Order::Tooltip)
+        .anchor(egui::Align2::LEFT_TOP, egui::vec2(at.x, y))
+        .show(ctx, |ui| {
+            let f = egui::FontId::monospace(HOVER_FONT_PT);
+            // 先量完所有单元格再 allocate：量宽度借 `&Ui`，分配矩形要 `&mut Ui`。
+            let widths: Vec<Vec<f32>> = rows.iter().map(|(l, cs)| std::iter::once(*l).chain(cs.iter().map(|(t, _)| t.as_str())).map(|s| label_width(ui, s, &f) + 8.0).collect()).collect();
+            let width = widths.iter().map(|ws| ws.iter().sum::<f32>()).fold(0.0f32, f32::max);
+            let rect = ui.allocate_exact_size(egui::vec2(width, rows.len() as f32 * 14.0), egui::Sense::hover()).0;
+            let (p, edge) = (ui.painter(), egui::Stroke::new(1.0, egui::Color32::from_rgb(0x66, 0x66, 0x66)));
+            p.rect_filled(rect, 0.0, egui::Color32::from_rgb(0x1A, 0x1A, 0x1A)); p.rect_stroke(rect, 0.0, edge);
+            for (ri, ((label, cells), ws)) in rows.iter().zip(&widths).enumerate() {
+                let (ry, mut x) = (rect.top() + ri as f32 * 14.0, rect.left());
+                p.text(egui::pos2(x + 4.0, ry + 7.0), egui::Align2::LEFT_CENTER, *label, f.clone(), crate::theme::chrome(CHROME_SCALE.text)); x += ws[0];
+                for ((text, tone), cw) in cells.iter().zip(ws.iter().skip(1)) {
+                    p.line_segment([egui::pos2(x, ry), egui::pos2(x, ry + 14.0)], edge);
+                    p.text(egui::pos2(x + 4.0, ry + 7.0), egui::Align2::LEFT_CENTER, text.as_str(), f.clone(), hover_colour(*tone));
+                    x += cw;
+                }
+                if ri > 0 { p.line_segment([egui::pos2(rect.left(), ry), egui::pos2(rect.right(), ry)], edge); }
+            }
+        });
 }
 
 impl TerminalWindow {
@@ -376,17 +412,10 @@ impl TerminalWindow {
                 None => button_rect(ui, rect, sysmon_left, self.tr("Sysmon")),
             };
             let resp = ui.interact(hit, id, egui::Sense::click());
-            // 官网 page/11 的 uptime / network 不挤占视觉基线的三段读数，放悬停详情。
-            let resp = if expanded {
-                resp.on_hover_text(format!(
-                    "Uptime: {}\nNetwork down: {}\nNetwork up: {}",
-                    fmt_uptime(reading.uptime_secs),
-                    fmt_bytes(reading.net_rx_bytes),
-                    fmt_bytes(reading.net_tx_bytes),
-                ))
-            } else {
-                resp
-            };
+            // 原版悬浮提示：紧凑表格 + 小字，不再用 egui 默认 tooltip 的大字三行。
+            if expanded && resp.hovered() {
+                draw_sysmon_hover(ui.ctx(), egui::pos2(hit.left(), hit.bottom()), &reading);
+            }
 
             // 展开态左端多一枚 R 方块：它是监控源开关，有独立的命中区与 ID，
             // 与「点读数条收起细带」互不抢。收起态不画，基线一个像素都不动。

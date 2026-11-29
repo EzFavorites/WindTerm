@@ -47,6 +47,35 @@ use super::*;
         let total = 24_776_704u64;
         assert_eq!(mem_text(used, total), "23.00/23.63 GiB");
         assert_eq!(mem_text(0, 0), "—/— GiB");
+
+        // 悬浮表并入本用例，不新增 #[test]（facts.txt 的用例计数门禁）。
+        // 五个标题 + 对应数值必须齐；字号档不得超过读数条的 12pt。
+        let r = crate::sysmon_sample::Reading {
+            time_text: "2026/11/29 11:15:56".to_string(),
+            load: [94.98, 58.20, 44.50],
+            cpu_user_pct: 6.2,
+            cpu_system_pct: 1.5,
+            cpu_idle_pct: 91.8,
+            mem_used_kb: used,
+            mem_total_kb: total,
+            net_rx_bytes: 1_234_567_890,
+            net_tx_bytes: 98_765_432,
+            ..Default::default()
+        };
+        let table = crate::sysmon_sample::hover_table_text(&r);
+        for title in ["Time", "Load average", "Cpu", "Memory", "Network"] {
+            assert!(table.contains(title), "缺标题 {title}：\n{table}");
+        }
+        assert!(table.contains("2026/11/29 11:15:56"), "Time 要完整日期到秒");
+        assert!(table.contains("94.98, 58.20, 44.50"), "Load average 三档");
+        assert!(table.contains("User") && table.contains("System") && table.contains("Idle"));
+        assert!(table.contains("6.2%") && table.contains("1.5%") && table.contains("91.8%"));
+        assert!(table.contains("Total") && table.contains("Unused") && table.contains("Used"));
+        assert!(table.contains("23.63 GiB") && table.contains("0.63 GiB"));
+        assert!(table.contains("23.00 GiB (97%)"), "Used 带百分比");
+        assert!(table.contains("In packages") && table.contains("Out packages"));
+        assert!(table.contains("(1G)") && table.contains("(0G)"), "网络量级");
+        assert!(HOVER_FONT_PT <= FONT_PT, "悬浮表字号不许超过读数条");
     }
 
     #[test]
