@@ -103,6 +103,7 @@ pub fn parse_output(target: Target, text: &str, now_secs: u64) -> Reading {
         Target::Linux | Target::Windows => {
             let sample = term_session::sysmon::parse_top(cpu);
             out.cpu_pct = sample.cpu_pct;
+            out.load = sample.load;
             let (used, total) = term_session::sysmon::parse_free(mem);
             out.mem_used_kb = used;
             out.mem_total_kb = total;
@@ -114,6 +115,7 @@ pub fn parse_output(target: Target, text: &str, now_secs: u64) -> Reading {
         }
         Target::MacOs => {
             let sample = term_session::sysmon::parse_top_darwin(cpu);
+            out.load = sample.load;
             let (used, total) = term_session::sysmon::parse_vm_stat(mem);
             out.cpu_pct = term_session::sysmon_parse::parse_top_darwin_cpu(cpu);
             if total > 0 {
@@ -132,6 +134,12 @@ pub fn parse_output(target: Target, text: &str, now_secs: u64) -> Reading {
             }
         }
     }
+    // 悬浮表多出来的三格：分片与完整时间也只从这一段采样文本 + 宿主给的 now 来。
+    let split = crate::sysmon_sample::cpu_split(cpu, out.cpu_pct);
+    out.cpu_user_pct = split[0];
+    out.cpu_system_pct = split[1];
+    out.cpu_idle_pct = split[2];
+    out.time_text = crate::sysmon_sample::stamp_from_epoch(now_secs);
     out
 }
 

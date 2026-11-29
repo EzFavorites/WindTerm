@@ -205,6 +205,45 @@ fn cpu_busy(body: &str) -> Option<f32> {
     }
 }
 
+/// `CPU usage: 6.25% user, 12.50% sys, 81.25% idle`（macOS）或
+/// `%Cpu(s): 6.2 us, 1.5 sy, 91.8 id`（Linux）→ `[user, system, idle]`。
+///
+/// 多帧的 macOS `top -l2` 取**最后一帧**（瞬时值，与 `parse_top_darwin_cpu`
+/// 同一口径）；三项缺一即返回 `None`，让上层退回 `cpu_pct` 的已知占用口径，
+/// 不拿 0 冒充「确实采到了 0% system」。
+pub fn parse_cpu_split(text: &str) -> Option<[f32; 3]> {
+    let mut found = None;
+    for line in text.lines() {
+        let l = line.trim();
+        // macOS 的 `top -l2` 把 `Load Avg:` 与 `CPU usage:` 放在同一行。
+        let marker = "CPU usage:";
+        let Some(body) = l
+            .strip_prefix(marker)
+            .or_else(|| l.strip_prefix("%Cpu(s):"))
+            .or_else(|| l.strip_prefix("Cpu(s):"))
+            .or_else(|| l.find(marker).map(|i| &l[i + marker.len()..]))
+        else {
+            continue;
+        };
+        let (mut user, mut system, mut idle) = (None, None, None);
+        for piece in body.split(',') {
+            let Some((v, unit)) = cpu_piece(piece) else {
+                continue;
+            };
+            match unit {
+                "user" | "us" => user = Some(v),
+                "sys" | "sy" => system = Some(v),
+                "idle" | "id" => idle = Some(v),
+                _ => {}
+            }
+        }
+        if let (Some(u), Some(s), Some(i)) = (user, system, idle) {
+            found = Some([u, s, i]);
+        }
+    }
+    found
+}
+
 /// 一个 CPU 分片：`"6.2 us"`（procps-ng）或 `"12.5%us"`（老版本）。
 fn cpu_piece(piece: &str) -> Option<(f32, &str)> {
     let p = piece.trim();
@@ -435,6 +474,8 @@ Swapouts:                                     0.
         assert_eq!(s.mem_total_kb, 16_308_838, "15926.6 MiB → KiB");
         assert_eq!(s.mem_used_kb, 8_235_110, "8042.1 MiB → KiB");
         assert!(s.procs.is_empty(), "进程表只从 ps 来");
+        // 悬浮表的 CPU 三列直接复用这行里的 user / system / idle。
+        assert_eq!(parse_cpu_split(TOP_LINUX), Some([6.2, 1.5, 91.8]));
     }
 
     #[test]
@@ -521,6 +562,8 @@ Swapouts:                                     0.
         );
         assert_eq!(s.cpu_pct, 0.0, "首帧 CPU 是累计均值，不冒充实时值");
         assert!(s.procs.is_empty());
+        // 分片却取最后一帧：悬浮表要的是瞬时 user/sys/idle，不是累计均值。
+        assert_eq!(parse_cpu_split(TOP_DARWIN), Some([6.25, 12.5, 81.25]));
     }
 
     #[test]
@@ -576,6 +619,7 @@ Swapouts:                                     0.
         let text = "Cpu(s): 10.0%us,  5.0%sy,  0.0%ni\n";
         let s = parse_top(text);
         assert!(close(s.cpu_pct, 15.0), "没有 id 列时退化为求和");
+        assert_eq!(parse_cpu_split(text), None, "三列不齐就不给分片读数");
     }
 
 }

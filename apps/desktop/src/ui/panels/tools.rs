@@ -286,6 +286,7 @@ pub(in crate::ui) fn draw_sysmon(win: &mut TerminalWindow, ui: &mut egui::Ui) {
             uptime_secs: 12_345,
             net_rx_bytes: 1_234_567_890,
             net_tx_bytes: 98_765_432,
+            ..Default::default()
         }
     } else {
         crate::sysmon_sample::reading()
