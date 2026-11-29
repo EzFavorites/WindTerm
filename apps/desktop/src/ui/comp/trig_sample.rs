@@ -96,9 +96,8 @@ pub(super) fn sample_triggers() -> Vec<crate::ui::dialogs::triggers::model::Rule
 /// - `Play sound` 类型固定注入视觉基线里的声音与时长（图 `21` / `29` 的
 ///   `Dige's Cat.mp3` / `00:00:01.368`），空态另由 `WINDTERM_TRIG_EMPTY` 控制。
 fn apply_reference_state(v: &mut [crate::ui::dialogs::triggers::model::Rule], main_kind: crate::ui::dialogs::triggers::model::TriggerKind) {
-    use crate::ui::dialogs::triggers::model::{ActionKind, SendMode, TriggerKind};
+    use crate::ui::dialogs::triggers::model::{ActionKind, TriggerKind};
     let action = std::env::var("WINDTERM_TRIG_ACTION").unwrap_or_default();
-    let tip_script = std::env::var_os("WINDTERM_TRIG_TIP_SCRIPT").is_some();
     let action_kind = ActionKind::ALL.iter().find(|k| format!("{k:?}") == action).copied();
     if let Some(first) = v.first_mut() {
         if let Some(kind) = action_kind {
@@ -110,9 +109,6 @@ fn apply_reference_state(v: &mut [crate::ui::dialogs::triggers::model::Rule], ma
         if main_kind == TriggerKind::PlaySound || action_kind == Some(ActionKind::PlaySound) {
             first.config.action.sound = "Dige's Cat.mp3".to_owned();
             first.config.action.sound_secs = 1.368;
-        }
-        if main_kind == TriggerKind::ShowTooltip && tip_script {
-            first.config.tooltip.mode = SendMode::Script;
         }
         // 视觉基线 `10` / `23` / `30` 的 `Mark Style` 都是 `Solid`、`Mark Color`
         // 都是 `Ansi Bright Black`（带色块）。夹具钉住这两项。

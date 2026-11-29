@@ -54,7 +54,12 @@ fn pin_kind(view: &mut View) {
 }
 
 /// 按 `WINDTERM_TRIG_OPEN` 预置视图状态。
-pub(in crate::ui) fn preset(view: &mut View, ctx: &egui::Context, o: egui::Pos2) {
+pub(in crate::ui) fn preset(
+    view: &mut View,
+    rules: &mut [super::model::Rule],
+    ctx: &egui::Context,
+    o: egui::Pos2,
+) {
     // 先钉类型：这一步与「打开哪个浮层」无关，且必须在 `WINDTERM_TRIG_OPEN`
     // 缺失时也生效，否则空态只能出 Highlight Text 一种页。
     pin_kind(view);
@@ -152,8 +157,12 @@ pub(in crate::ui) fn preset(view: &mut View, ctx: &egui::Context, o: egui::Pos2)
                 spec::send::MODE_TABS_H,
             ),
         ),
-        // Script 选项卡（`18`）。
-        "script" => view.script = true,
+        // Script 选项卡（`18`）：模式是规则数据，不是瞬时视图态。
+        "script" => {
+            if let Some(rule) = view.sel.and_then(|i| rules.get_mut(i)) {
+                rule.config.send.mode = super::model::SendMode::Script;
+            }
+        }
         // ── 第二批视觉基线（`19`~`31`）──
         //
         // `Play sound` 的修改弹窗（图 `29`）。

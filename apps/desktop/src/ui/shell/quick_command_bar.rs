@@ -78,6 +78,9 @@ pub(super) struct CmdView<'a> {
     pub label: &'a str,
     pub send: &'a str,
     pub mark: QuickMark,
+    /// 非空 = 这条按钮运行嵌入式片段（源码 + 摘要同存于配置里）。
+    pub script_source: Option<&'a str>,
+    pub script_sha256: Option<&'a str>,
 }
 
 pub(super) struct GroupView<'a> {
@@ -131,6 +134,8 @@ fn group_views<'a>(config: &'a QuickBarConfig, lang: Lang, display: &QuickBarDis
                     label: label_for(&c.label, &c.label_zh, lang),
                     send: &c.send,
                     mark: parse_mark(&c.mark),
+                    script_source: (!c.script_source.is_empty()).then_some(c.script_source.as_str()),
+                    script_sha256: (!c.script_source.is_empty()).then_some(c.script_sha256.as_str()),
                 })
                 .collect();
             if display.alphabetical {
@@ -338,10 +343,23 @@ fn command_button(
         m.font.clone(),
         text,
     );
-    let tip = tr::t(lang, "Send `{cmd}` to the current session (no Enter)")
-        .replace("{cmd}", cmd.send);
+    let tip = match (cmd.script_source, cmd.script_sha256) {
+        (Some(_), Some(_)) => tr::t(lang, "Run script fragment `{cmd}` (self-checked)")
+            .replace("{cmd}", cmd.label),
+        _ => tr::t(lang, "Send `{cmd}` to the current session (no Enter)")
+            .replace("{cmd}", cmd.send),
+    };
     if response.on_hover_text(tip).clicked() && click_not_consumed(ui) {
-        actions.push(Action::QuickCommand(cmd.send.to_string()));
+        if let (Some(source), Some(sha256)) = (cmd.script_source, cmd.script_sha256) {
+            // 源码随按钮走，不进 `send` 文本；派发层先自校验再按可信运行。
+            actions.push(Action::QuickScript {
+                label: cmd.label.to_string(),
+                source: source.to_string(),
+                sha256: sha256.to_string(),
+            });
+        } else {
+            actions.push(Action::QuickCommand(cmd.send.to_string()));
+        }
     }
 }
 
@@ -380,7 +398,7 @@ fn overflow_menu(
     if !ui.memory(|mem| mem.is_popup_open(id)) {
         return;
     }
-    let mut sent: Vec<String> = Vec::new();
+    let mut picked: Vec<Action> = Vec::new();
     let area = egui::Area::new(id.with("area"))
         .order(egui::Order::Foreground)
         .fixed_pos(rect.right_top())
@@ -394,14 +412,22 @@ fn overflow_menu(
                     ui.set_width(OVERFLOW_MENU_W);
                     for cmd in overflow {
                         if ui.button(cmd.label).clicked() {
-                            sent.push(cmd.send.to_string());
+                            if let (Some(source), Some(sha256)) =
+                                (cmd.script_source, cmd.script_sha256)
+                            {
+                                picked.push(Action::QuickScript {
+                                    label: cmd.label.to_string(),
+                                    source: source.to_string(),
+                                    sha256: sha256.to_string(),
+                                });
+                            } else {
+                                picked.push(Action::QuickCommand(cmd.send.to_string()));
+                            }
                         }
                     }
                 });
         });
-    for text in sent {
-        actions.push(Action::QuickCommand(text));
-    }
+    actions.extend(picked);
     quick_config_menu::close_on_click_outside(ui, area.response.rect, rect);
 }
 
@@ -578,7 +604,13 @@ mod tests {
             let mut actions: Vec<Action> = Vec::new();
             let config = QuickBarConfig::default();
             let visible = [true; QUICK_GROUP_COUNT];
-            let cmd = CmdView { label: "ping ", send: "ping ", mark: QuickMark::Square };
+            let cmd = CmdView {
+                label: "ping ",
+                send: "ping ",
+                mark: QuickMark::Square,
+                script_source: None,
+                script_sha256: None,
+            };
             for click in [false, true] {
                 let _ = ctx.run(
                     egui::RawInput { screen_rect: Some(screen), events: events(click), ..Default::default() },

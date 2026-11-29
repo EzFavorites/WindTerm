@@ -142,8 +142,11 @@ mod tests {
         "More commands", "Send `{cmd}` to the current session (no Enter)",
         "Edit commands", "Open the quick command editor",
         "Default group is always shown",
-        // 快捷命令的 Run Script 类型：只填路径，前缀由界面补。
+        // 快捷命令的 Run Script 类型：只填路径，前缀由界面补（按路径的入口仍在）。
         "Script file:",
+        // ADR-0031：嵌入式片段。触发器的 Run script 动作 + 快捷命令的源码编辑器。
+        "Run script", "Script source:", "Run script fragment `{cmd}` (self-checked)",
+        "Send Text", "Type:", "Text:",
         // 脚本面板的录制按钮与单次授权折叠面板。
         "Record", "Stop Recording", "Nothing recorded (no keystrokes captured)",
         "Permissions (this run only)", "Run programs", "Read clipboard", "Control window",

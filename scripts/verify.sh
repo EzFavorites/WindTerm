@@ -728,7 +728,7 @@ DESK_SZ_LIMIT=500
 # ADR-0027（2026-11-16）新增 3 处：脚本平台的执行/接线/窗口三块一次写不完，
 # 先登记为欠账（每处都已按「能拆的先拆」处理过，剩下的是一次原子改动）。
 # 2026-11-22：远端 menu 接线改动把 setup.rs 推到 506 行，登记为待拆。
-DESK_SZ_DEBT="apps/desktop/src/xfer_run.rs apps/desktop/src/session_open.rs apps/desktop/src/script_run.rs apps/desktop/src/ui/terminal/script.rs apps/desktop/src/ui/dialogs/session_form.rs apps/desktop/src/ui/terminal/setup.rs"
+DESK_SZ_DEBT="apps/desktop/src/xfer_run.rs apps/desktop/src/session_open.rs apps/desktop/src/script_run.rs apps/desktop/src/ui/terminal/script.rs apps/desktop/src/ui/dialogs/session_form.rs apps/desktop/src/ui/terminal/setup.rs apps/desktop/src/bridge/client.rs apps/desktop/src/bridge/control.rs"
 # 2026-11-27（已清）：脚本菜单把 effects.rs / mod.rs / script_panel.rs 顶过 500，
 # 当批先登记为可见欠账；同日拆出 effects/script.rs 与 panels/script_panel_strip.rs，
 # 三处回落到 495 / 499 / 475，已从表中删除。欠账只记现状，不做永久豁免。

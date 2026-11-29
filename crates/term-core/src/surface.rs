@@ -662,6 +662,14 @@ pub static METHODS: &[MethodSpec] = &[
         exposure: Exposure::Script,
     },
     MethodSpec {
+        name: "request",
+        summary: "发一次 HTTP(S) 请求并返回状态码、响应体与响应头。可信运行（ADR-0031）无需逐项授权；超时、响应体上限与取消由动词保证。",
+        params_schema: r#"{"type":"object","properties":{"url":{"type":"string","minLength":1},"method":{"type":"string"},"headers":{"type":"object","additionalProperties":{"type":"string"}},"body":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1},"max_bytes":{"type":"integer","minimum":1},"follow_redirects":{"type":"boolean"},"proxy":{"type":"string"}},"required":["url"]}"#,
+        result_schema: r#"{"type":"object","properties":{"status":{"type":"integer"},"body":{"type":"string"},"headers":{"type":"array","items":{"type":"array","items":{"type":"string"}}}},"required":["status","body","headers"]}"#,
+        kind: MethodKind::Write,
+        exposure: Exposure::Script,
+    },
+    MethodSpec {
         name: "app_quit",
         summary: "退出应用（需要 ui 授权）：save=true 时先保存布局与会话库。无界面宿主显式报不支持。",
         params_schema: r#"{"type":"object","properties":{"save":{"type":"boolean","description":"缺省 true"}},"required":[]}"#,

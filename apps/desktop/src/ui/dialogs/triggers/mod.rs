@@ -168,8 +168,6 @@ pub(in crate::ui) struct View {
     pub anchor: Option<egui::Rect>,
     /// 当前选中的 OS 选项卡（0 macOS / 1 Linux / 2 Windows）。
     pub os: usize,
-    /// Send 区当前是 Text 还是 Script。
-    pub script: bool,
     /// 改名输入行是否开着。
     pub renaming: bool,
     /// 改名草稿。
@@ -214,7 +212,6 @@ impl Default for View {
             open: None,
             anchor: None,
             os: 0,
-            script: false,
             renaming: false,
             rename_buf: String::new(),
             new_dialog: false,
@@ -312,9 +309,18 @@ pub(in crate::ui) fn set_kind(rule: &mut Rule, kind: TriggerKind) {
 /// `apply_trigger`）。`Open hyperlink` **目前没有执行通道**（要调平台 opener，
 /// 的待办里有记录。
 pub(in crate::ui) fn sync_actions(rule: &mut Rule) {
-    use crate::ui::dialogs::triggers::model::ActionKind;
+    use crate::ui::dialogs::triggers::model::{ActionKind, SendMode};
     let action_of = |kind: ActionKind, cfg: &RuleConfig, text: &str| match kind {
-        ActionKind::SendText => vec![UiAction::SendText(text.to_owned())],
+        ActionKind::SendText | ActionKind::RunScript => {
+            if cfg.send.mode == SendMode::Script {
+                vec![UiAction::ScriptFragment {
+                    source: text.to_owned(),
+                    sha256: String::new(),
+                }]
+            } else {
+                vec![UiAction::SendText(text.to_owned())]
+            }
+        }
         ActionKind::PlaySound => vec![UiAction::Beep],
         ActionKind::OpenHyperlink => Vec::new(),
         ActionKind::RunCommand => {
@@ -327,7 +333,9 @@ pub(in crate::ui) fn sync_actions(rule: &mut Rule) {
             vec![UiAction::Highlight]
         }
         TriggerKind::PlaySound => vec![UiAction::Beep],
-        TriggerKind::SendText => vec![UiAction::SendText(rule.config.send.text.clone())],
+        TriggerKind::SendText => {
+            action_of(ActionKind::SendText, &rule.config, &rule.config.send.text)
+        }
         // `Show tooltip` 的提示文本只落在本地视图，**不能**当发送文本写进终端
         // （旧实现就是这么干的，选一次工具提示等于往远端敲一段 HTML）。
         TriggerKind::ShowTooltip => vec![UiAction::Highlight],
@@ -380,7 +388,7 @@ pub(in crate::ui) fn show(
 
     // 仅调试：直接把某个浮层 / 弹窗摆出来截图核对（`WINDTERM_TRIG_OPEN`）。
     #[cfg(debug_assertions)]
-    demo::preset(&mut view, ui.ctx(), o);
+    demo::preset(&mut view, &mut win.triggers, ui.ctx(), o);
 
     list::left_pane(win, ui, o, &mut view);
     list::tab_bar(ui, o, &mut view);

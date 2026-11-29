@@ -5,7 +5,8 @@
 //! 落盘文件与兼容终端同名，都是 `quickbar.config`：**一个扁平的 JSON 数组**，
 //! 每条命令 5 个格式键 `quick.group` / `quick.icon` / `quick.label` / `quick.type`
 //! / `quick.uuid`。兼容终端读这份文件即可直接打开本应用写出的配置。本应用额外写入
-//! `send` / `label_zh` / `group_label_zh` 三个键；兼容终端解析时（serde 忽略未知键）自动
+//! `send` / `label_zh` / `group_label_zh` 三个键，外加嵌入式脚本片段的
+//! `script_source` / `script_sha256`；兼容终端解析时（serde 忽略未知键）自动
 //! 跳过，不影响它读取命令表——这就是用户要的「同一份配置文件」。
 //!
 //! 组在扁平格式里是**隐式**的：靠 `quick.group` 同名聚合；组色编码进 `quick.icon`
@@ -28,6 +29,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+#[path = "quick_color.rs"]
+mod quick_color;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -83,6 +86,15 @@ pub struct QuickCommandConfig {
     /// 命令的稳定 uuid（兼容终端 `quick.uuid`）。出厂项用确定性哈希生成（可复现、
     /// 不依赖时钟/随机数，便于组件基线稳定）；用户新建项用 [`new_uuid`] 取唯一值。
     pub uuid: String,
+    /// 嵌入式 Rhai 源码。非空 = 这是一条「运行脚本片段」按钮（与 `send` 互斥）。
+    ///
+    /// 源码直接存进 `quickbar.config`，不是 `Script.RunFile:<路径>` 那种外部引用：
+    /// 路径可被改、文件可被替换，源码连同摘要同存才挡得住篡改（ADR-0031）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub script_source: String,
+    /// `script_source` 精确字节的 SHA-256 十六进制串，每次运行前重算比对。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub script_sha256: String,
 }
 
 impl QuickCommandConfig {
@@ -93,6 +105,8 @@ impl QuickCommandConfig {
             send: send.to_owned(),
             mark: mark.to_owned(),
             uuid: stable_uuid(group, label),
+            script_source: String::new(),
+            script_sha256: String::new(),
         }
     }
 }
@@ -230,6 +244,8 @@ fn flat_to_config(entries: &[FlatEntry]) -> QuickBarConfig {
             send,
             mark,
             uuid: e.uuid.clone(),
+            script_source: e.script_source.clone(),
+            script_sha256: e.script_sha256.clone(),
         };
         match index.get(&e.group) {
             Some(&i) => groups[i].commands.push(cmd),
@@ -279,6 +295,8 @@ fn save_to(path: &Path, config: &QuickBarConfig) -> bool {
                 send: c.send.clone(),
                 label_zh: c.label_zh.clone(),
                 group_label_zh: g.label_zh.clone(),
+                script_source: c.script_source.clone(),
+                script_sha256: c.script_sha256.clone(),
             })
         })
         .collect();
@@ -294,7 +312,7 @@ fn save_to(path: &Path, config: &QuickBarConfig) -> bool {
 fn parse_icon(icon: &str) -> (String, String) {
     let inner = icon.strip_prefix("session::").unwrap_or(icon);
     match inner.split_once('-') {
-        Some((mark, color)) => (mark.to_owned(), named_to_hex(color)),
+        Some((mark, color)) => (mark.to_owned(), quick_color::named_to_hex(color)),
         None => (inner.to_owned(), default_color()),
     }
 }
@@ -304,51 +322,6 @@ fn build_icon(mark: &str, color: &str) -> String {
     format!("session::{mark}-{color}")
 }
 
-/// CSS 颜色名 → `#RRGGBB`。只收一小撮常见名（含 WindTerm 样例里出现的
-/// deeppink / rosybrown / coral），认不出的回落出厂蓝——颜色是装饰，读兼容终端
-/// 文件时丢了色也不该让命令表读不出来。
-fn named_to_hex(name: &str) -> String {
-    let trimmed = name.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let hex = match lower.as_str() {
-        "black" => 0x000000,
-        "white" => 0xFFFFFF,
-        "red" => 0xFF0000,
-        "lime" | "green" => 0x00FF00,
-        "blue" => 0x0000FF,
-        "yellow" => 0xFFFF00,
-        "aqua" | "cyan" => 0x00FFFF,
-        "fuchsia" | "magenta" => 0xFF00FF,
-        "silver" => 0xC0C0C0,
-        "gray" | "grey" => 0x808080,
-        "maroon" => 0x800000,
-        "olive" => 0x808000,
-        "navy" => 0x000080,
-        "teal" => 0x008080,
-        "purple" => 0x800080,
-        "orange" => 0xFFA500,
-        "deeppink" => 0xFF1493,
-        "rosybrown" => 0xBC8F8F,
-        "coral" => 0xFF7F50,
-        "dodgerblue" => 0x1E90FF,
-        _ => {
-            // 已经是 hex（带 #）：原样返回，保留大小写，只校验。
-            // 大小写不一致会让「嵌套→扁平→嵌套」的往返失败。
-            if let Some(rest) = lower.strip_prefix('#') {
-                if u32::from_str_radix(rest, 16).is_ok() {
-                    return trimmed.to_owned();
-                }
-                return default_color();
-            }
-            // 无 # 前缀的纯 hex 数字：补上 # 并大写归一。
-            if let Ok(v) = u32::from_str_radix(lower.as_str(), 16) {
-                return format!("#{v:06X}");
-            }
-            return default_color();
-        }
-    };
-    format!("#{hex:06X}")
-}
 
 /// 覆盖前检查：文件不在 = 无损；能解析成扁平数组 = 无损；在但解析不了 = 逐字节
 /// 另存 `quickbar.config.bad-<Unix 秒>` 再允许覆盖。备份做不到就**这一次不写**，
@@ -373,8 +346,8 @@ fn preserve_broken(path: &Path) -> bool {
 }
 
 /// 落盘格式：WindTerm 兼容终端 `quickbar.config` 的一条。serde 字段名即格式键；
-/// 额外键 `send` / `label_zh` / `group_label_zh` 兼容终端读时忽略（serde 默认填充）。
-/// 空字符串不写，保持文件干净也避免读取时误触回落。
+/// 额外键 `send` / `label_zh` / `group_label_zh` / `script_source` / `script_sha256`
+/// 兼容终端读时忽略（serde 默认填充）。空字符串不写，保持文件干净也避免读取时误触回落。
 #[derive(Serialize, Deserialize)]
 struct FlatEntry {
     #[serde(rename = "quick.group", default)]
@@ -393,6 +366,11 @@ struct FlatEntry {
     label_zh: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     group_label_zh: String,
+    /// 嵌入式脚本片段：源码与摘要同存在这一条命令上（ADR-0031）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    script_source: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    script_sha256: String,
 }
 
 static UUID_CLOCK: AtomicU64 = AtomicU64::new(0);
@@ -520,6 +498,32 @@ mod tests {
         c.groups[0].label_zh = "文档".into();
         assert!(save_to(&p, &c));
         assert_eq!(load_from(&p), c, "嵌套→扁平→嵌套必须原样回来");
+        std::fs::remove_file(p).ok();
+    }
+
+    #[test]
+    fn an_embedded_script_fragment_round_trips_through_the_flat_file() {
+        let p = temp("fragment");
+        let mut c = QuickBarConfig::default();
+        let cmd = &mut c.groups[0].commands[0];
+        cmd.label = "Ping script".into();
+        cmd.send.clear();
+        cmd.script_source = "write(\"ping\\n\");".into();
+        cmd.script_sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into();
+        assert!(save_to(&p, &c));
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("script_source"), "源码必须落进 quickbar.config");
+        assert!(text.contains("script_sha256"), "摘要必须落进 quickbar.config");
+        assert!(!text.contains("Script.RunFile:"), "不再写路径形式");
+        let back = load_from(&p);
+        let cmd = &back.groups[0].commands[0];
+        assert_eq!(cmd.label, "Ping script");
+        assert_eq!(cmd.script_source, "write(\"ping\\n\");", "源码原样回来");
+        assert_eq!(
+            cmd.script_sha256,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "摘要原样回来"
+        );
         std::fs::remove_file(p).ok();
     }
 

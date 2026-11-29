@@ -294,20 +294,9 @@ impl TerminalWindow {
     /// 没有活动 PTY（夹具 / 已断开）时静默，与既有粘贴路径一致。
     pub(super) fn send_command(&mut self, text: &str) {
         if text.is_empty() { return; }
-        // 「按钮栏」：快速命令里写一条 `Script.RunFile:<路径>`，点它就
-        // 是一个脚本按钮——与映射键同一个命令 ID，三条入口一套写法。
-        //
-        // 在这里拦而不是在快速命令栏那一层：那一层只产出 `Action`（`ui/` 里也不许
-        // 出现命令 ID 字面量），而这里是「一串要发出去的文字」的唯一漏斗。
-        //
-        // 走**后台**路径：与命令面板 / 映射键 / 触发器共用同一个漏斗。兼容终端
-        // 没有前台/后台之分，这是本项目自己定的自动化安全规则——按钮是「顺手
-        // 点一下」，不该占住会话的前台脚本名额；只有对话框 / 面板 / 编辑器里
-        // 显式按下 Run 才算前台。
-        if let Some(path) = crate::script_run::run_file_target(text) {
-            self.open_script_for_path_background(path);
-            return;
-        }
+        // 快捷命令里的脚本不再是 `Script.RunFile:<路径>` 字符串：嵌入式片段走
+        // `Action::QuickScript`，源码与摘要在 quickbar.config 里，派发层自校验后
+        // 直接跑（见 `ui/dispatch.rs`）。这里只负责纯文本发送，不再识别路径前缀。
         if let Some(tab) = self.tabs.get(self.active_slot()) {
             // 快捷命令是一次有意输入的按键序列，不是粘贴文本：`\n` / `\x03`
             // 等转义要解码成真字节。paste_bytes_for 会剥掉控制字符，不能走那条。

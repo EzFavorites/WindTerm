@@ -42,6 +42,20 @@ const DEFAULT_OPEN_ROWS: usize = 24;
 /// 省掉超时参数时用的秒数（30s，与能力面 `timeout_ms` 的缺省 30000 同一个数）。
 const DEFAULT_WAIT_SECS: f64 = 30.0;
 
+/// 纯语法检查：只编译，不注册原语、不执行。
+///
+/// 供嵌入式片段在**保存**与**装载**两处做健康检查。关掉优化器很关键：
+/// 默认优化会常量折叠并尝试解析函数调用，把尚未注册的 `write(...)` 之类误报成
+/// 未知函数；这里只回答「Rhai 语法是否成立」，运行期原语是否存在由引擎保证。
+pub fn check_syntax(script: &str) -> Result<(), ScriptError> {
+    let mut engine = Engine::new();
+    engine.set_optimization_level(rhai::OptimizationLevel::None);
+    engine.compile(script).map_err(|e| {
+        ScriptError::Syntax(e.to_string(), ScriptEngine::position_of(e.position()))
+    })?;
+    Ok(())
+}
+
 /// 脚本引擎。持有沙箱配置；`&self` 可跨线程共享。
 pub struct ScriptEngine {
     sandbox: SandboxConfig,
@@ -817,6 +831,20 @@ impl ScriptEngine {
                     Ok(proc_output_map(output))
                 },
             );
+            let s = ws.clone();
+            engine.register_fn("request", move |url: &str| -> Result<Dynamic, Box<EvalAltResult>> {
+                let response = s.request(&net_request(url, None)?).map_err(primitive_to_rhai)?;
+                Ok(net_response_map(response))
+            });
+            let s = ws.clone();
+            engine.register_fn(
+                "request",
+                move |url: &str, opts: Map| -> Result<Dynamic, Box<EvalAltResult>> {
+                    let request = net_request(url, Some(&opts))?;
+                    let response = s.request(&request).map_err(primitive_to_rhai)?;
+                    Ok(net_response_map(response))
+                },
+            );
 
             // ── 远端文件 ────────────────────────────────────
             let s = ws.clone();
@@ -1237,6 +1265,65 @@ fn proc_output_map(output: ProcOutput) -> Dynamic {
     );
     map.insert("stdout".into(), Dynamic::from(output.stdout));
     map.insert("stderr".into(), Dynamic::from(output.stderr));
+    Dynamic::from(map)
+}
+
+fn net_request(url: &str, spec: Option<&Map>) -> Result<crate::net::NetRequest, Box<EvalAltResult>> {
+    use crate::net::NetRequest;
+    let mut request = NetRequest {
+        url: url.to_string(),
+        ..NetRequest::default()
+    };
+    let Some(spec) = spec else {
+        return Ok(request);
+    };
+    let text = |key: &str| -> Option<String> {
+        spec.get(key).and_then(|v| v.clone().into_string().ok())
+    };
+    let int = |key: &str| -> Option<i64> {
+        spec.get(key).and_then(|v| v.clone().try_cast::<i64>())
+    };
+    let boolean = |key: &str| -> Option<bool> {
+        spec.get(key).and_then(|v| v.clone().try_cast::<bool>())
+    };
+    if let Some(method) = text("method") {
+        request.method = method.trim().to_uppercase();
+    }
+    request.body = text("body");
+    request.timeout = int("timeout_ms")
+        .filter(|ms| *ms > 0)
+        .map(|ms| std::time::Duration::from_millis(ms as u64))
+        .unwrap_or(request.timeout);
+    request.max_bytes = int("max_bytes")
+        .filter(|n| *n > 0)
+        .map(|n| n as usize)
+        .unwrap_or(request.max_bytes);
+    request.follow_redirects = boolean("follow_redirects").unwrap_or(false);
+    request.proxy = text("proxy");
+    if let Some(headers) = spec.get("headers").and_then(|v| v.clone().try_cast::<Map>()) {
+        for (key, value) in headers.iter() {
+            let value = value
+                .clone()
+                .into_string()
+                .map_err(|_| string_to_rhai("request 的 headers 值必须是字符串".to_string()))?;
+            request.headers.push((key.to_string(), value));
+        }
+    }
+    Ok(request)
+}
+
+fn net_response_map(response: crate::net::NetResponse) -> Dynamic {
+    let mut map = Map::new();
+    map.insert("status".into(), Dynamic::from(response.status as i64));
+    map.insert("body".into(), Dynamic::from(response.body));
+    let headers: Array = response
+        .headers
+        .into_iter()
+        .map(|(key, value)| {
+            Dynamic::from(Array::from(vec![Dynamic::from(key), Dynamic::from(value)]))
+        })
+        .collect();
+    map.insert("headers".into(), Dynamic::from(headers));
     Dynamic::from(map)
 }
 
@@ -1672,6 +1759,14 @@ mod tests {
             max_global_depth: 32,
             execution_timeout: Duration::from_secs(5),
         }
+    }
+
+    #[test]
+    fn check_syntax_accepts_real_fragments_and_rejects_broken_ones() {
+        // 未注册的原语调用不该被当成语法错——检查只管语法，不管原语是否存在。
+        assert!(check_syntax("write(\"hi\"); let x = 1 + 2;").is_ok());
+        let err = check_syntax("let = ;").expect_err("坏语法必须失败");
+        assert!(matches!(err, ScriptError::Syntax(..)), "实得 {err:?}");
     }
 
     // ── 绝对墙钟截止点：等待 / sleep / 语句间检查共用同一条时间线 ────────

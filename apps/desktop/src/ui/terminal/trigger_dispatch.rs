@@ -131,11 +131,14 @@ pub(in crate::ui) struct CredentialIntent {
     pub field: CredentialField,
 }
 
-/// 脚本意图：路径 + 参数，授权按次由统一脚本入口决定。
+/// 脚本意图：嵌入式源码 + 参数 + 摘要。运行前必须自校验，可信Run 只在通过后设置。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::ui) struct ScriptIntent {
-    pub path: String,
+    /// 规则名，用于校验失败时点名是哪一条。
+    pub label: String,
+    pub source: String,
     pub args: Vec<String>,
+    pub sha256: String,
 }
 
 /// 一条命中产出的、待窗口层派发的意图。
@@ -210,9 +213,15 @@ pub(in crate::ui) fn intent_from_effect(effect: &Effect, ctx: DispatchCtx) -> Op
             scheme: scheme.clone(),
             field: *field,
         }),
-        Action::RunScript { path, args } => IntentKind::Script(ScriptIntent {
-            path: path.clone(),
+        Action::ScriptFragment {
+            source,
+            args,
+            sha256,
+        } => IntentKind::Script(ScriptIntent {
+            label: ctx.source.clone(),
+            source: source.clone(),
             args: args.clone(),
+            sha256: sha256.clone(),
         }),
     };
     Some(FrameIntent {

@@ -4,26 +4,22 @@ use super::*;
 use crate::script_run::ScriptRun;
 use crate::ui::terminal::trigger_dispatch::ScriptIntent;
 use eframe::egui;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use term_core::automation::{Priority, Release, Ticks};
 use term_core::session_runtime::SessionId;
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
 struct Fixture {
     win: crate::ui::TerminalWindow,
     session: SessionId,
     pool: Arc<term_session::SessionPool>,
-    dir: std::path::PathBuf,
-    path: String,
+    source: String,
+    sha256: String,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.pool.close(self.session);
-        std::fs::remove_dir_all(&self.dir).ok();
     }
 }
 
@@ -31,14 +27,6 @@ fn fixture(source: &str) -> Fixture {
     let ctx = egui::Context::default();
     let pool = Arc::new(term_session::SessionPool::new());
     let session = pool.open_exec("cat", 80, 24).expect("起会话");
-    let dir = std::env::temp_dir().join(format!(
-        "desk-trigger-script-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).expect("建临时目录");
-    let file = dir.join("rule.rhai");
-    std::fs::write(&file, source).expect("写脚本");
     let tab = crate::ui::terminal::setup::tab_from(
         &pool,
         term_core::session::SessionConfig::new_local_shell("tester"),
@@ -51,12 +39,12 @@ fn fixture(source: &str) -> Fixture {
         win,
         session,
         pool,
-        dir,
-        path: file.to_string_lossy().into_owned(),
+        source: source.to_string(),
+        sha256: crate::script_integrity::sha256_hex(source.as_bytes()),
     }
 }
 
-/// 走帧末派发的真实路径起一次 `RunScript`，返回这一帧攒下的提示。
+/// 走帧末派发的真实路径起一次嵌入式片段，返回这一帧攒下的提示。
 fn fire(f: &mut Fixture) -> Option<String> {
     f.win.tabs[0].pending_intents.push(FrameIntent {
         ctx: DispatchCtx {
@@ -67,8 +55,10 @@ fn fire(f: &mut Fixture) -> Option<String> {
             grant: None,
         },
         kind: IntentKind::Script(ScriptIntent {
-            path: f.path.clone(),
+            label: "rule-script".into(),
+            source: f.source.clone(),
             args: Vec::new(),
+            sha256: f.sha256.clone(),
         }),
         release: Release::Immediate,
         since: Ticks::ZERO,

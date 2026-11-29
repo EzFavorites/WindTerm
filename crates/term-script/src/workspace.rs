@@ -1043,6 +1043,25 @@ impl ScriptWorkspace {
         Ok(output)
     }
 
+    /// 发一次 HTTP 请求（ADR-0031）。取消前后各查一次；超时被墙钟预算钳制，
+    /// 否则一条慢请求能把「脚本执行超时」架空。
+    pub fn request(&self, request: &crate::net::NetRequest) -> Result<crate::net::NetResponse, PrimitiveError> {
+        self.check_cancel()?;
+        let mut bounded = request.clone();
+        let remaining = self.deadline().saturating_duration_since(Instant::now());
+        bounded.timeout = bounded.timeout.min(remaining);
+        if bounded.timeout.is_zero() {
+            return Err(PrimitiveError::Timeout);
+        }
+        let response = self
+            .inner
+            .env
+            .net
+            .request_cancellable(&bounded, self.cancel())?;
+        self.check_cancel()?;
+        Ok(response)
+    }
+
     // ── 远端文件（SFTP） ────────────────────────────────────────────────
 
     fn remote(

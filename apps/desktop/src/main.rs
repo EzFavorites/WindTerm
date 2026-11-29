@@ -30,6 +30,8 @@ mod script_env;
 mod script_fs;
 mod script_host;
 mod script_human;
+mod script_integrity;
+mod script_net;
 mod python_run;
 mod script_proc;
 mod script_recorder;

@@ -167,13 +167,35 @@ fn assert_background_run_then_reset(win: &mut TerminalWindow, entry: &str) {
     assert_eq!(win.script_runs.background_count(), 0, "句柄丢了名额要还回来");
 }
 
-/// 命令面板 / 映射键 / 快捷命令按钮 / 触发器四条路径驱动入口都走后台。
+/// 嵌入式片段不打开运行窗口：句柄直接挂在 `trigger_script_runs` 上。
+fn assert_embedded_fragment_then_reset(win: &mut TerminalWindow, entry: &str) {
+    assert_eq!(
+        win.trigger_script_runs.len(),
+        1,
+        "{entry} 必须留下一个后台片段句柄"
+    );
+    assert_eq!(
+        win.script_runs.background_count(),
+        1,
+        "{entry} 占的是后台名额"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !win.trigger_script_runs.is_empty() {
+        let mut note = None;
+        win.poll_trigger_script_runs(&mut note);
+        assert!(std::time::Instant::now() < deadline, "{entry} 10 秒没结果");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(win.script_runs.background_count(), 0, "句柄丢了名额要还回来");
+}
+
+/// 命令面板 / 映射键 / 触发器三条按路径的入口，以及快捷命令的嵌入式片段，
+/// 都走后台。
 ///
-/// 四条入口在投影层汇成两个漏斗：菜单 ID 串走 `dispatch`（映射键、触发器
+/// 路径入口在投影层汇成两个漏斗：菜单 ID 串走 `dispatch`（映射键、触发器
 /// `RunCommand` 的路径），强类型 `Action::RunScript` 走 `dispatch_action`（命令
-/// 面板），快捷命令按钮从 `send_command` 的文本里认出同一个前缀。旧实现里
-/// `send_command` 调的是前台 `open_script_for_path`，是唯一漏网的一条——这条
-/// 判据把四条都钉在同一档，防止哪天又有人把它改回前台。
+/// 面板）。快捷命令不带路径：源码与摘要走 `Action::QuickScript`，先自校验再
+/// 后台起跑。这条判据把它们钉在同一档，防止哪天又有人改回前台。
 #[test]
 fn every_path_driven_script_entry_dispatches_in_the_background() {
     with_temp_profile(|| {
@@ -194,9 +216,15 @@ fn every_path_driven_script_entry_dispatches_in_the_background() {
         win.dispatch(&spec);
         assert_background_run_then_reset(&mut win, "mapped key");
 
-        // 快捷命令按钮：一串要发出去的文字，由 `send_command` 认前缀。
-        win.send_command(&spec);
-        assert_background_run_then_reset(&mut win, "quick command");
+        // 快捷命令按钮：源码 + 摘要随 `Action::QuickScript` 走 dispatch_action，
+        // 不再把 `Script.RunFile:<路径>` 塞进 `send` 文本。
+        let source = "1 + 1";
+        win.dispatch_action(Action::QuickScript {
+            label: "quick command".into(),
+            source: source.into(),
+            sha256: crate::script_integrity::sha256_hex(source.as_bytes()),
+        });
+        assert_embedded_fragment_then_reset(&mut win, "quick command");
 
         // 触发器：`RunCommand` 落成的 `AppAction::Dispatch` 最终同样汇到
         // `dispatch(id)`；这里按它的入口再走一遍，确认也留在后台。

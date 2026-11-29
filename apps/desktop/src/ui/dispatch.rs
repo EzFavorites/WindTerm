@@ -158,6 +158,17 @@ impl TerminalWindow {
             self.open_script_for_path_background(&path);
             return;
         }
+        // 快捷命令的嵌入式片段：源码随按钮从 quickbar.config 带出来，
+        // 先自校验再运行，不经过 `send` 文本，也不引用任何外部文件。
+        if let Action::QuickScript {
+            label,
+            source,
+            sha256,
+        } = action
+        {
+            self.run_embedded_fragment(&label, &source, &sha256);
+            return;
+        }
         // reducer 拿到的输入是「当前事实窗口」，与渲染同源——
         // 菜单里点「查找下一个」和屏幕上看到的那一屏是同一个坐标系。
         let window = self.tabs.get(self.active_slot()).map(|t| &t.view);

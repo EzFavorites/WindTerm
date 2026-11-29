@@ -78,6 +78,8 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: C
                                             send: String::new(),
                                             mark: "square".into(),
                                             uuid: term_runtime::quickbar::new_uuid(),
+                                            script_source: String::new(),
+                                            script_sha256: String::new(),
                                         }],
                                     },
                                 ],

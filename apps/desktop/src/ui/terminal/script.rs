@@ -714,6 +714,49 @@ impl TerminalWindow {
         self.open_script(path, true);
     }
 
+    /// 快捷命令按钮：直接运行配置里嵌入的 Rhai 片段（不经过 `send` 文本）。
+    ///
+    /// 先自校验（摘要 + 语法），通过后才把 `trusted` 置真；失败显式报出是哪条
+    /// 快捷命令坏了。与触发器后台脚本共用 `trigger_script_runs` 句柄列表。
+    pub(in crate::ui) fn run_embedded_fragment(
+        &mut self,
+        label: &str,
+        source: &str,
+        sha256: &str,
+    ) {
+        let unverified = self
+            .script_run_options(label)
+            .with_no_confirm()
+            .with_background()
+            .with_trusted(false);
+        let checked = crate::script_integrity::verify_fragment(label, source, sha256)
+            .map_err(|fault| fault.to_string());
+        let started = checked.and_then(|_| {
+            let tab = self.tabs.get(self.active_slot());
+            let session = tab.and_then(|t| t.session);
+            let Some(session) = session else {
+                return Err("当前标签没有活会话".to_string());
+            };
+            if tab.is_some_and(|t| t.local_mode) {
+                return Err("只读会话（Local mode）不执行快捷命令脚本".to_string());
+            }
+            ScriptRun::start(
+                self.pool.clone(),
+                session,
+                source.to_string(),
+                unverified.with_trusted(true),
+            )
+            .map(|run| (session, run))
+        });
+        match started {
+            Ok((session, run)) => {
+                self.trigger_script_runs.push((session, run));
+                self.ctx.request_repaint();
+            }
+            Err(message) => self.commit_note(Some(format!("快捷命令 {label}：{message}"))),
+        }
+    }
+
     fn open_script(&mut self, path: &str, background: bool) {
         // CRT 没有前台 / 后台，也没有「拒绝排队」这套说法——这两条都是
         // 本项目额外的自动化安全设计。上一次按路径起跑的句柄还留在 `self.script`

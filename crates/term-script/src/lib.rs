@@ -86,6 +86,7 @@ mod error;
 mod filter;
 mod human;
 mod localfs;
+mod net;
 mod proc;
 mod sandbox;
 mod script_sessions;
@@ -104,7 +105,7 @@ pub use app_ui::{AppControl, AppDelta, AppError, CatalogEntry, CommandAck, Layou
 pub use cancel::{CancelToken, Cancelled};
 pub use clip_ui::{ClipError, Clipboard, NoClipboard, NoUi, Ui, UiError};
 pub use editor::{lex, ScriptDoc, Token, TokenKind};
-pub use engine::ScriptEngine;
+pub use engine::{check_syntax, ScriptEngine};
 pub use env::{HostEnv, ScriptContext};
 pub use error::{PrimitiveError, ScriptError};
 pub use filter::{GrepHandle, LineFilter};
@@ -112,6 +113,7 @@ pub use human::{
     Answer, Ask, AskError, HeadlessHuman, HumanChannel, MessageButton, MessageIcon, PickFile,
 };
 pub use localfs::{normalize_for, DirEntry, FileStat, FsError, LocalFs, NoFiles, RemoteFiles};
+pub use net::{Net, NetError, NetRequest, NetResponse, NoNet};
 pub use proc::{NoProcess, ProcError, ProcOutput, ProcRun, Process};
 pub use sandbox::{BudgetKind, SandboxConfig, ScriptBudget};
 pub use script_sessions::ScriptSessions;

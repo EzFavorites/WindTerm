@@ -89,6 +89,9 @@ pub fn reduce(state: &mut ViewState, action: Action, window: Option<&ScreenImage
         // 脚本运行与地址栏同形：reducer 不碰状态、不产 Effect，读文件与起线程
         // 都在投影层。命令 ID 走的是同一条 `Action::parse`，不是字符串旁路。
         Action::RunScript(_) => Vec::new(),
+        // 嵌入式脚本片段与路径脚本同形：reducer 不碰状态、不产 Effect，
+        // 校验与起线程都在投影层（先自校验，通过后才按可信运行）。
+        Action::QuickScript { .. } => Vec::new(),
         Action::Center(a) => {
             // `Default Session Settings…` 与 `Session Settings…` 都不打开中心面板
             // 占位页，而是改开对应的会话弹窗（与 New/Edit 共用），由 Effect 落到

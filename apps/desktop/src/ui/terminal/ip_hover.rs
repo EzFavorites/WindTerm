@@ -72,6 +72,10 @@ fn menu_action(item: &crate::ui::dialogs::triggers::model::MenuItem, rule: &Rule
             };
             Some(UiAction::OpenLink(url))
         }
+        ActionKind::RunScript => Some(UiAction::ScriptFragment {
+            source: rule.config.send.text.clone(),
+            sha256: crate::script_integrity::sha256_hex(rule.config.send.text.as_bytes()),
+        }),
     }
 }
 

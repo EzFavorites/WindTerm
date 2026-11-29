@@ -68,6 +68,11 @@ sha2 = "0.11"
 # chrono 0.4.45 已由 SSH / SFTP 栈间接锁在 Cargo.lock 里，提成直接依赖不新增
 # crate、也不开新 feature。不自己解析 /etc/localtime：夏令时与历史偏移全是坑。
 chrono = "0.4"
+# 脚本 `request()` 的阻塞 HTTP 客户端（ADR-0031）：纯 Rust 的 rustls 后端，
+# 不引入 OpenSSL / pkg-config（ADR-0004），也不把 tokio 带进 apps 源码（ADR-0017）。
+# `platform-verifier` 用系统证书库校验 HTTPS；`socks-proxy` 支持全局 SOCKS5 代理。
+# 只放在 apps/desktop：term-script 只声明端口 trait，核心零 IO 依赖。
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "socks-proxy", "gzip"] }
 # Windows 命名管道实现已删除：控制端点改为全平台统一的 loopback TCP，
 # Windows key 文件继承用户目录 ACL，不再需要 windows-sys 的 Win32 FFI。
 # 原生 SSH 只有桌面端用（`api` / `mcp` 是薄客户端，不建会话）。这是全仓唯一

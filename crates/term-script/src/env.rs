@@ -84,6 +84,8 @@ pub struct HostEnv {
     pub human: Arc<dyn HumanChannel>,
     pub files: Arc<dyn LocalFs>,
     pub process: Arc<dyn Process>,
+    /// 网络端口（ADR-0031）。缺省 [`NoNet`] 显式 `Unsupported`。
+    pub net: Arc<dyn crate::net::Net>,
     pub clipboard: Arc<dyn Clipboard>,
     pub ui: Arc<dyn Ui>,
     /// 应用控制面（面板 / 布局 / 偏好，ADR-0027）。缺省 [`AppControl`] 的
@@ -113,6 +115,7 @@ impl HostEnv {
             human: Arc::new(HeadlessHuman),
             files: Arc::new(NoFiles),
             process: Arc::new(NoProcess),
+            net: Arc::new(crate::net::NoNet),
             clipboard: Arc::new(NoClipboard),
             ui: Arc::new(NoUi),
             app: Arc::new(NoApp),
@@ -137,6 +140,11 @@ impl HostEnv {
 
     pub fn with_process(mut self, process: Arc<dyn Process>) -> Self {
         self.process = process;
+        self
+    }
+
+    pub fn with_net(mut self, net: Arc<dyn crate::net::Net>) -> Self {
+        self.net = net;
         self
     }
 

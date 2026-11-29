@@ -7,7 +7,7 @@
 //!
 //! 拆出时代码与注释逐字未改（两处可见性/路径适配除外），行为与公开接口不变。
 
-use term_core::automation::{validate_rules, Effect, Priority, Release, Rule as CoreRule, Ticks};
+use term_core::automation::{validate_rules, Action, Effect, Priority, Release, Rule as CoreRule, Ticks};
 use term_core::session::ReconnectPolicy;
 
 use crate::ui::*;
@@ -40,6 +40,23 @@ fn validate_core_rules(
     mut core_rules: Vec<CoreRule>,
     note: &mut Option<String>,
 ) -> Vec<CoreRule> {
+    // 内核只认形状（大小 / 摘要格式）；Rhai 语法与摘要比对在宿主层做。
+    // 装载期就剔掉被改过的片段，别等命中那一帧才失败。
+    core_rules.retain(|rule| {
+        for action in &rule.actions {
+            if let Action::ScriptFragment { source, sha256, .. } = action {
+                if let Err(fault) =
+                    crate::script_integrity::verify_fragment(&rule.name, source, sha256)
+                {
+                    if note.is_none() {
+                        *note = Some(format!("规则 {} 装载期片段校验失败：{fault}", rule.id));
+                    }
+                    return false;
+                }
+            }
+        }
+        true
+    });
     loop {
         match validate_rules(&core_rules) {
             Ok(()) => return core_rules,

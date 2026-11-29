@@ -113,6 +113,8 @@ pub(in crate::ui) enum ActionKind {
     PlaySound,
     OpenHyperlink,
     SendText,
+    /// 运行一段嵌入的 Rhai 片段（源码 + 摘要同存），取代路径形式的 RunScript。
+    RunScript,
 }
 
 impl ActionKind {
@@ -122,14 +124,16 @@ impl ActionKind {
             Self::PlaySound => "Play sound",
             Self::OpenHyperlink => "Open hyperlink",
             Self::SendText => "Send text",
+            Self::RunScript => "Run script",
         }
     }
 
-    pub(in crate::ui) const ALL: [Self; 4] = [
+    pub(in crate::ui) const ALL: [Self; 5] = [
         Self::RunCommand,
         Self::PlaySound,
         Self::OpenHyperlink,
         Self::SendText,
+        Self::RunScript,
     ];
 }
 
@@ -217,7 +221,6 @@ pub(in crate::ui) struct ActionConfig {
     pub kind: ActionKind,
     pub os: [OsCommand; 3],
     pub hyperlink: String,
-    pub mode: SendMode,
     pub sound: String,
     pub sound_secs: f32,
     pub hide_console: bool,
@@ -233,7 +236,6 @@ impl Default for ActionConfig {
             kind: ActionKind::default(),
             os: default_os(),
             hyperlink: String::new(),
-            mode: SendMode::default(),
             sound: String::new(),
             sound_secs: 0.0,
             hide_console: false,
@@ -256,7 +258,6 @@ pub(in crate::ui) struct MenuConfig {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::ui) struct TooltipConfig {
     pub text: String,
-    pub mode: SendMode,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -316,22 +317,7 @@ pub(in crate::ui) enum UiAction {
     RunCommand(String),
     LocalSendLine(String),
     OpenLink(String),
-}
-
-/// `Script` 模式的最小求值：只认 `return "..."` 字面量，其它原样当文本发。
-pub(in crate::ui) fn eval_script_template(script: &str) -> String {
-    let trimmed = script.trim();
-    let Some(rest) = trimmed.strip_prefix("return") else {
-        return script.to_string();
-    };
-    let rest = rest.trim();
-    if rest.len() < 2 {
-        return script.to_string();
-    }
-    let quote = rest.as_bytes()[0];
-    if (quote == b'"' || quote == b'\'') && rest.as_bytes()[rest.len() - 1] == quote {
-        return rest[1..rest.len() - 1].to_string();
-    }
-    script.to_string()
+    /// 嵌入式 Rhai 片段：源码 + SHA-256（在 `ViewRule::to_core` 里重算并校验）。
+    ScriptFragment { source: String, sha256: String },
 }
 

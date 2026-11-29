@@ -163,10 +163,16 @@ pub struct MenuSpec {
 pub struct TextSpec {
     #[serde(default)]
     pub text: String,
-    /// `true` = 文本要当 Rhai 片段求值。
-    #[serde(default)]
-    pub is_script: bool,
 }
+
+/// 嵌入在规则 / 快捷命令配置里的 Rhai 片段的大小上限（64 KiB）。
+///
+/// 片段与源码同存在 prefs / quickbar 配置里，不是外部文件引用；没有这个上限，
+/// 一份手改坏的配置能在装载期吃掉任意内存。
+pub const SCRIPT_FRAGMENT_MAX_BYTES: usize = 64 * 1024;
+
+/// SHA-256 十六进制串的十六进制字符数。校验摘要形状用，不需要哈希 crate。
+pub const SHA256_HEX_LEN: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AlertKind {
@@ -176,8 +182,8 @@ pub enum AlertKind {
     SystemNotice,
 }
 
-/// 应用面动作：没有对应的会话动词。授权不属于这里——`RunScript` 只带路径与
-/// 参数，一次运行的实际授权由宿主在运行前决定，绝不持久化进规则。
+/// 应用面动作：没有对应的会话动词。授权不属于这里——脚本片段的源码与摘要
+/// 一起持久化在规则里，一次运行的实际授权由宿主在运行前决定。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum AppAction {
     Mark(MarkSpec),
@@ -205,10 +211,15 @@ pub enum Action {
         scheme: String,
         field: CredentialField,
     },
-    /// 跑一段脚本：路径 + 参数，授权在运行时决定。
-    RunScript {
-        path: String,
+    /// 跑一段嵌入的 Rhai 片段：源码 + 参数 + 精确字节的 SHA-256。
+    ///
+    /// 源码就住在 prefs.json 里（不是外部文件引用），摘要与它同存。宿主在每次
+    /// 无人值守运行前重算摘要并比对；不符即拒绝，错误点名规则。没有路径形式：
+    /// 这是触发器引用脚本的唯一形态。
+    ScriptFragment {
+        source: String,
         args: Vec<String>,
+        sha256: String,
     },
 }
 
@@ -346,11 +357,8 @@ impl Action {
                 // 字段是枚举：未知值在反序列化时就已被拒，这里只剩形状可用的保证。
                 Ok(())
             }
-            Action::RunScript { path, .. } => {
-                if path.trim().is_empty() {
-                    return Err(RuleFault("脚本路径不能为空".to_string()));
-                }
-                Ok(())
+            Action::ScriptFragment { source, sha256, .. } => {
+                super::fragment::validate_fragment(source, sha256)
             }
         }
     }
@@ -575,16 +583,18 @@ mod tests {
         };
         assert!(blank.validate().is_err());
 
-        let script = Action::RunScript {
-            path: "/tmp/a.rhai".into(),
+        let script = Action::ScriptFragment {
+            source: "write(\"hi\");".into(),
             args: vec![],
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
         };
         assert!(script.validate().is_ok());
-        let no_path = Action::RunScript {
-            path: String::new(),
+        let no_source = Action::ScriptFragment {
+            source: String::new(),
             args: vec![],
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
         };
-        assert!(no_path.validate().is_err());
+        assert!(no_source.validate().is_err());
     }
 
     #[test]
@@ -593,7 +603,7 @@ mod tests {
             AppAction::Mark(MarkSpec::default()),
             AppAction::Link(LinkSpec::default()),
             AppAction::Menu(MenuSpec::default()),
-            AppAction::Tooltip(TextSpec::default()),
+            AppAction::Tooltip(TextSpec { text: String::new() }),
             AppAction::Alert(AlertKind::Beep),
             AppAction::Alert(AlertKind::SystemNotice),
             AppAction::Dispatch("Terminal.ClearScreen".into()),

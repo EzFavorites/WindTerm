@@ -3,7 +3,7 @@
 //! 从 `panels.rs` 拆出（单文件 500 行上限）。两者共用「Match 框 + flag bar」
 //! 那段（[`match_box`]），差别在下半页。
 
-use super::fields::{combo, field, flag_bar, label, label_ul, mono, multiline, rgb, text_w};
+use super::fields::{combo, field, flag_bar, label, label_ul, mono, multiline, rgb, script_multiline, text_w};
 use super::{sync_actions, Open, View};
 use crate::ui::view::trigger_spec as spec;
 use crate::ui::view::trigger_spec::color as c;
@@ -155,11 +155,11 @@ pub(super) fn match_box(
 
 // ── Send text ────────────────────────────────────────────────────────────
 
-/// Script 模式的占位脚本（视觉基线 `18-script-tab.png` 的位置不变）。
+/// Script 模式的占位片段（视觉基线 `18-script-tab.png` 的位置不变）。
 ///
-/// 后端只支持 `return "字面量"`（先展开 `${match}`）或纯文本；JS 箭头函数会被
-/// 原样当成文本发出去，所以占位必须用真能跑的写法。
-const SCRIPT_HINT: &str = "E.g.:\nreturn \"echo ${match}\"";
+/// 这里编辑的是真会被执行的 Rhai 片段，保存时做语法检查并固化摘要；不是
+/// `return "字面量"` 那种假求值，所以占位本身就是可运行代码。
+const SCRIPT_HINT: &str = "// Rhai fragment\nwrite(\"echo hi\\n\");";
 
 /// `Send Text` 页面：Match + Send + Text/Script + Condition + Later + Captures。
 pub(super) fn send(ui: &mut egui::Ui, o: egui::Pos2, view: &mut View, rule: &mut crate::ui::dialogs::triggers::model::Rule) {
@@ -172,9 +172,10 @@ pub(super) fn send(ui: &mut egui::Ui, o: egui::Pos2, view: &mut View, rule: &mut
         base + egui::vec2(0.0, spec::send::SEND_TOP),
         egui::vec2(spec::BODY.2, spec::send::SEND_H),
     );
-    if view.script {
-        // 视觉基线 `18`：Script 模式给一段占位脚本，不是空白框。
-        multiline(ui, send_r, &mut rule.config.send.text, SCRIPT_HINT, true);
+    let is_script = rule.config.send.mode == super::model::SendMode::Script;
+    if is_script {
+        // 视觉基线 `18`：Script 模式是真会跑的 Rhai 片段，带词法着色。
+        script_multiline(ui, send_r, &mut rule.config.send.text, SCRIPT_HINT, true);
     } else {
         // 文本模式：带占位示例的两行提示。
         multiline(
@@ -194,23 +195,22 @@ pub(super) fn send(ui: &mut egui::Ui, o: egui::Pos2, view: &mut View, rule: &mut
             base + egui::vec2(x, tabs_top),
             egui::vec2(w, spec::send::MODE_TABS_H),
         );
-        let active = view.script == (i == 1);
+        let active = is_script == (i == 1);
         p.rect_filled(r, egui::Rounding::ZERO, rgb(if active { 0x3a3a3a } else { c::BG }));
         p.rect_stroke(r, egui::Rounding::ZERO, egui::Stroke::new(0.6, rgb(c::LINE)));
         p.text(r.center(), egui::Align2::CENTER_CENTER, *name, mono(crate::ui::type_scale::SIZE_SMALL), rgb(if active { c::TEXT } else { c::TEXT_2 }));
         if ui.allocate_rect(r, egui::Sense::click()).clicked() {
-            view.script = i == 1;
             rule.config.send.mode = if i == 1 {
-                crate::ui::dialogs::triggers::model::SendMode::Script
+                super::model::SendMode::Script
             } else {
-                crate::ui::dialogs::triggers::model::SendMode::Text
+                super::model::SendMode::Text
             };
         }
         x += w + 2.0;
     }
     // Text 模式右侧只是一个 `Captures` 文字标签（视觉基线 `15`）；Script 模式
     // 换成蓝底的值下拉，显示 `captures.match`（视觉基线 `18`）。
-    let cap = if view.script {
+    let cap = if is_script {
         // 视觉基线 `18` 实测 137×26，比 Text 模式的 `Captures` 标签宽得多。
         let r = egui::Rect::from_min_size(
             base + egui::vec2(spec::BODY.2 - 137.0, tabs_top - 3.0),
@@ -305,11 +305,9 @@ mod tests {
     use super::SCRIPT_HINT;
 
     #[test]
-    fn the_script_hint_uses_syntax_the_trigger_backend_actually_evaluates() {
-        // 占位若写 JS 箭头函数，用户照抄后会被原样当文本发出去——那是「写了跑不起来」。
-        assert!(!SCRIPT_HINT.contains("=>"), "占位不能是 JS 箭头函数：{SCRIPT_HINT}");
-        let body = SCRIPT_HINT.lines().nth(1).expect("第二行是示例表达式");
-        assert_eq!(crate::ui::dialogs::triggers::model::eval_script_template(body), "echo ${match}");
+    fn the_script_hint_is_a_valid_rhai_fragment() {
+        let body = SCRIPT_HINT.lines().nth(1).expect("第二行是示例片段");
+        assert!(term_script::check_syntax(body).is_ok(), "占位必须能跑：{body}");
     }
 }
 

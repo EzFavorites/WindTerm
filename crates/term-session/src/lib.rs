@@ -298,6 +298,12 @@ impl SessionPool {
         *guard = proxy;
     }
 
+    /// 当前全局代理（`Preferences ▸ Proxy` 推进来的那份）。脚本 `request()`
+    /// 在装配时读它，保证界面 / 脚本 / API 的连接路径不会一边走代理一边直连。
+    pub fn global_proxy(&self) -> Option<GlobalProxy> {
+        lock_or_recover(&self.global_proxy).clone()
+    }
+
     /// 注册 BeforeConnect / BeforeDisconnect 的求值钩子。重复注册以最后一次为准。
     pub fn set_event_sink(&self, sink: Option<Arc<dyn Fn(Lifecycle) + Send + Sync>>) {
         let mut guard = lock_or_recover(&self.event_sink);

@@ -8,7 +8,7 @@
 //! `Test`。旧实现只画 `Run command` 的三行命令字段，选另外三项等于「下拉变了、
 //! 字段没变」——这是本次修的主缺陷。
 
-use super::fields::{bevel, combo, field, label, label_ul, mnemonic_at, mono, multiline, rgb};
+use super::fields::{bevel, combo, field, label, label_ul, mnemonic_at, mono, multiline, rgb, script_multiline};
 use super::fields::{text_w, toggle, FS};
 use super::{sync_actions, Open, View};
 use crate::ui::view::trigger_pages_spec as ps;
@@ -101,7 +101,7 @@ pub(super) fn fields(
     match rule.config.action.kind {
         ActionKind::RunCommand => os_rows(ui, base, view, rule, os),
         ActionKind::PlaySound => sound_block(ui, base, sound.0, sound.1, view, rule),
-        ActionKind::SendText => {
+        ActionKind::SendText | ActionKind::RunScript => {
             let hint = format!("{}\n{}", ps::action_extra::SEND_HINT[0], ps::action_extra::SEND_HINT[1]);
             let (v, m) = (&mut rule.config.send.text, &mut rule.config.send.mode);
             text_block(ui, base, text.0, text.1, v, m, &hint);
@@ -112,8 +112,11 @@ pub(super) fn fields(
                 ps::action_extra::HYPERLINK_HINT[0],
                 ps::action_extra::HYPERLINK_HINT[1]
             );
-            let (v, m) = (&mut rule.config.action.hyperlink, &mut rule.config.action.mode);
-            text_block(ui, base, text.0, text.1, v, m, &hint);
+            let box_r = egui::Rect::from_min_size(
+                base + egui::vec2(0.0, text.0),
+                egui::vec2(spec::BODY.2, text.1 - text.0),
+            );
+            multiline(ui, box_r, &mut rule.config.action.hyperlink, &hint, false);
         }
     }
 }
@@ -209,6 +212,10 @@ pub(super) fn os_tabs(ui: &mut egui::Ui, base: egui::Pos2, top: f32, h: f32, vie
 }
 
 /// 多行框 + 底部 `Text`/`Script` 选项卡（视觉基线 `19` / `20`）。
+///
+/// `Script` 选项卡不是占位：`SendMode::Script` 时这里编辑的是一段真正的 Rhai
+/// 片段，保存时经 `script_integrity::prepare_fragment` 做大小 / 语法检查并固化
+/// SHA-256，落地成 `Action::ScriptFragment`。没有第二套「假脚本求值」路径。
 pub(super) fn text_block(
     ui: &mut egui::Ui,
     base: egui::Pos2,
@@ -223,8 +230,11 @@ pub(super) fn text_block(
         base + egui::vec2(0.0, top),
         egui::vec2(spec::BODY.2, (bottom - top - tabs_h).max(20.0)),
     );
-    let shown = if *mode == SendMode::Script { SCRIPT_HINT } else { hint };
-    multiline(ui, box_r, value, shown, true);
+    if *mode == SendMode::Script {
+        script_multiline(ui, box_r, value, SCRIPT_HINT, true);
+    } else {
+        multiline(ui, box_r, value, hint, true);
+    }
 
     let tabs = egui::Rect::from_min_size(
         egui::pos2(box_r.left(), box_r.bottom()),
@@ -250,11 +260,8 @@ pub(super) fn text_block(
     }
 }
 
-/// Script 模式的占位脚本（视觉基线 `18` / `31` 同源）。
-///
-/// 与 `edit.rs` 一致：触发器 Script 模式只求值 `return "字面量"` 或纯文本，
-/// 不认 JS 箭头函数；`${match}` 在求值前由命中内核替换。
-const SCRIPT_HINT: &str = "E.g.:\nreturn \"echo ${match}\"";
+/// Script 模式的占位片段：一段真能跑的 Rhai，不是 `return "字面量"` 假求值。
+const SCRIPT_HINT: &str = "// Rhai fragment\nwrite(\"echo hi\\n\");";
 
 /// `Play sound` 分支：分组框 + `Sound Name` 下拉 + 时长 + `Test`。
 pub(super) fn sound_block(
@@ -336,9 +343,8 @@ mod tests {
     use super::SCRIPT_HINT;
 
     #[test]
-    fn the_script_hint_uses_syntax_the_trigger_backend_actually_evaluates() {
-        assert!(!SCRIPT_HINT.contains("=>"), "占位不能是 JS 箭头函数：{SCRIPT_HINT}");
-        let body = SCRIPT_HINT.lines().nth(1).expect("第二行是示例表达式");
-        assert_eq!(crate::ui::dialogs::triggers::model::eval_script_template(body), "echo ${match}");
+    fn the_script_hint_is_valid_rhai_that_can_run_as_a_fragment() {
+        let body = SCRIPT_HINT.lines().nth(1).expect("第二行是示例片段");
+        assert!(term_script::check_syntax(body).is_ok(), "占位必须能跑：{body}");
     }
 }

@@ -456,16 +456,27 @@ pub(in crate::ui) fn drain(
         // 只用事先手勾的能力；需要额外能力的规则动作会被 ScriptRun 拒绝并留痕。
         // 同时走后台：不占会话的前台名额（用户仍可在同会话跑自己的前台脚本），
         // 但仍受后台并发上限约束。
-        let options = win.script_run_options(&who).with_no_confirm().with_background();
-        match crate::script_run::read_source(&script.path)
-            .map_err(|e| e)
-            .and_then(|source| crate::script_run::ScriptRun::start(
+        // 嵌入式片段：源码就在规则里，不读文件。先自校验（摘要 + 语法），
+        // **通过之后**才把 trusted 置真——校验前一律按不可信运行，绝不先信后查。
+        let unverified = win
+            .script_run_options(&who)
+            .with_no_confirm()
+            .with_background()
+            .with_trusted(false);
+        let checked = crate::script_integrity::verify_fragment(
+            &script.label,
+            &script.source,
+            &script.sha256,
+        )
+        .map_err(|fault| fault.to_string());
+        match checked.and_then(|_| {
+            crate::script_run::ScriptRun::start(
                 win.pool.clone(),
                 id,
-                source,
-                options,
-            ))
-        {
+                script.source.clone(),
+                unverified.with_trusted(true),
+            )
+        }) {
             Ok(run) => {
                 // 句柄要留在窗口上：提前 drop 会把刚起来的脚本收掉。会话 id
                 // 一并记下，帧末收尸时据此剪掉已经不属于任何标签的残留 run。
@@ -474,7 +485,7 @@ pub(in crate::ui) fn drain(
             }
             Err(message) => {
                 if note.is_none() {
-                    *note = Some(format!("触发器脚本 {}: {message}", script.path));
+                    *note = Some(format!("触发器 {who} 的脚本片段：{message}"));
                 }
             }
         }
@@ -491,19 +502,36 @@ mod trigger_script_runs_tests;
 
 #[cfg(test)]
 mod rule_header_caps_tests {
-    /// 规则的 RunScript 走的是 `with_no_confirm()`：头部请求不授予、也不弹窗，
-    /// 当场拒绝并说清怎么补；手勾能力仍照常生效（下一帧的手勾路径另测）。
+    /// ADR-0031：完整性校验通过后，规则脚本是可信运行，头部声明只作文档提示，
+    /// 不再因「没弹确认框」被拒绝。
     #[test]
-    fn a_rule_run_does_not_inherit_the_script_header() {
+    fn a_trusted_rule_run_accepts_the_script_header() {
+        let pool = std::sync::Arc::new(term_session::SessionPool::new());
+        let id = pool.open_exec("cat", 80, 24).expect("起会话");
+        let run = crate::script_run::ScriptRun::start(
+            std::sync::Arc::clone(&pool),
+            id,
+            "// @cap process\n1".to_string(),
+            crate::script_run::RunOptions::default().with_no_confirm(),
+        );
+        assert!(run.is_ok(), "可信的规则脚本不该被头部声明拒绝");
+        assert!(pool.close(id));
+    }
+
+    /// 未接完整性校验的兼容路径仍保留旧语义：头部请求当场拒绝并说清怎么补。
+    #[test]
+    fn an_untrusted_rule_run_does_not_inherit_the_script_header() {
         let pool = std::sync::Arc::new(term_session::SessionPool::new());
         let id = pool.open_exec("cat", 80, 24).expect("起会话");
         let err = match crate::script_run::ScriptRun::start(
             std::sync::Arc::clone(&pool),
             id,
             "// @cap process\n1".to_string(),
-            crate::script_run::RunOptions::default().with_no_confirm(),
+            crate::script_run::RunOptions::default()
+                .with_no_confirm()
+                .with_trusted(false),
         ) {
-            Ok(_) => panic!("规则不能继承头部请求"),
+            Ok(_) => panic!("不可信的规则不能继承头部请求"),
             Err(err) => err,
         };
         assert!(err.contains("规则") && err.contains("process"), "{err}");

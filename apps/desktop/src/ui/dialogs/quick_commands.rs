@@ -141,6 +141,8 @@ impl TerminalWindow {
                                     send: String::new(),
                                     mark: "square".into(),
                                     uuid: quickbar::new_uuid(),
+                                    script_source: String::new(),
+                                    script_sha256: String::new(),
                                 }],
                             });
                             gi = cfg.groups.len() - 1;
@@ -273,47 +275,43 @@ impl TerminalWindow {
                                     egui::RichText::new("✦").color(parse_color(&group_color)).strong(),
                                 );
                             });
-                            let script_prefix = crate::script_run::RUN_FILE_PREFIX;
                             ui.horizontal(|ui| {
                                 ui.label("Type:");
-                                // 类型不另存一个字段：`send` 是否带 `Script.RunFile:`
-                                // 就是唯一事实源，手改配置也不会出现「类型说脚本、
-                                // 内容却是文本」的两份真相。
-                                let was_script = crate::script_run::run_file_target(&c.send).is_some();
+                                // 类型由 `script_source` 是否为空决定：源码与摘要同存，
+                                // 没有 `Script.RunFile:<路径>` 那种可被替换的外部引用。
+                                let is_script = !c.script_source.is_empty();
                                 let w = ui.available_width();
                                 egui::ComboBox::from_id_salt("qc_type_combo")
-                                    .selected_text(if was_script { "Run Script" } else { "Send Text" })
+                                    .selected_text(if is_script { "Run Script" } else { "Send Text" })
                                     .width(w)
                                     .show_ui(ui, |ui| {
-                                        if ui.selectable_label(!was_script, "Send Text").clicked() {
-                                            if let Some(path) = crate::script_run::run_file_target(&c.send) {
-                                                c.send = path.to_string();
-                                            }
+                                        if ui.selectable_label(!is_script, "Send Text").clicked() {
+                                            c.script_source.clear();
+                                            c.script_sha256.clear();
                                         }
-                                        if ui.selectable_label(was_script, "Run Script").clicked()
-                                            && crate::script_run::run_file_target(&c.send).is_none()
+                                        if ui.selectable_label(is_script, "Run Script").clicked()
+                                            && c.script_source.is_empty()
                                         {
-                                            c.send = format!("{script_prefix}{}", c.send);
+                                            c.script_source = "// Rhai fragment\nwrite(\"hi\\n\");".into();
+                                            c.send.clear();
                                         }
                                     });
                             });
                             // 切换类型后重算：这一帧的标签与输入框就要跟着换。
-                            let is_script = crate::script_run::run_file_target(&c.send).is_some();
+                            let is_script = !c.script_source.is_empty();
                             let w = ui.available_width();
                             if is_script {
-                                // 只让用户填路径；前缀由这里补，避免他手写错一个
-                                // 字符就成了「往终端发一段怪文本」而不是跑脚本。
-                                ui.label("Script file:");
-                                let mut path = crate::script_run::run_file_target(&c.send)
-                                    .unwrap_or_default()
-                                    .to_string();
+                                // 真源码编辑器。保存时做大小 + Rhai 语法检查并固化摘要，
+                                // 失败则不落盘且状态栏给原因（见 Ok 分支）。
+                                ui.label("Script source:");
                                 ui.add(
-                                    egui::TextEdit::singleline(&mut path)
-                                        .id_source("qc_script_path")
-                                        .desired_width(w)
-                                        .hint_text("/path/to/script.rhai"),
+                                    egui::TextEdit::multiline(&mut c.script_source)
+                                        .id_source("qc_script_source")
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_rows(12)
+                                        .desired_width(w),
                                 );
-                                c.send = format!("{script_prefix}{}", path.trim());
+                                c.script_sha256.clear();
                             } else {
                                 ui.label("Text:");
                                 ui.add(
@@ -374,6 +372,8 @@ impl TerminalWindow {
                     send: String::new(),
                     mark: "square".into(),
                     uuid: quickbar::new_uuid(),
+                    script_source: String::new(),
+                    script_sha256: String::new(),
                 });
                 ci = g.commands.len() - 1;
             }
@@ -406,6 +406,28 @@ impl TerminalWindow {
         // 草稿只活在 `cfg` 里：`self.quick_bar` 是底栏每帧读的渲染副本，
         // 过去每帧都把未确认的编辑写回去，Cancel / 关窗后底栏就留着一份
         // 「没保存却生效」的命令表。现在只有 Ok 才写内存副本并落盘。
+        if ok {
+            // 作者保存前做真实的健康检查：大小 + Rhai 语法，通过后固化摘要。
+            // 任何一个片段不合法就整批不落盘，原因写进状态栏——不许「假成功」。
+            let mut fault: Option<String> = None;
+            for g in &mut cfg.groups {
+                for c in &mut g.commands {
+                    if c.script_source.is_empty() {
+                        c.script_sha256.clear();
+                        continue;
+                    }
+                    match crate::script_integrity::prepare_fragment(&c.label, &c.script_source) {
+                        Ok(digest) => c.script_sha256 = digest,
+                        Err(e) if fault.is_none() => fault = Some(e.to_string()),
+                        Err(_) => {}
+                    }
+                }
+            }
+            if let Some(msg) = fault {
+                self.commit_note(Some(format!("快捷命令未保存：{msg}")));
+                ok = false;
+            }
+        }
         if ok {
             self.quick_bar = cfg;
             quickbar::save(&self.quick_bar);

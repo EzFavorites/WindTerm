@@ -293,6 +293,10 @@ pub struct RunOptions {
     /// 本次运行**已确认**的头部请求（测试 / 无界面调用方显式给出）。
     /// `None` = 走正常确认路径（有界面时弹确认框，无界面时按未确认拒绝）。
     pub approved_header: Option<Vec<CapRequest>>,
+    /// 本次运行是否可信（ADR-0031）：手动运行恒为 `true`；无人值守通道
+    /// （触发器 / 快捷命令）只有在完整性校验通过后才能置 `true`。
+    /// `false` 只留给兼容路径与单测，用来验证「没授权就拒绝」的旧语义。
+    pub trusted: bool,
 }
 
 impl RunOptions {
@@ -326,6 +330,7 @@ impl Default for RunOptions {
             foreground: true,
             confirm_header: true,
             approved_header: None,
+            trusted: true,
         }
     }
 }
@@ -362,9 +367,17 @@ impl RunOptions {
         self
     }
 
-    /// 自动运行（规则）：脚本头的请求不弹窗、不授予，只用手勾能力。
+    /// 自动运行（规则）：没有界面可问，不弹确认框。可信运行不需要确认；
+    /// 不可信运行仍按旧语义拒绝未授权的头部请求。
     pub fn with_no_confirm(mut self) -> Self {
         self.confirm_header = false;
+        self
+    }
+
+    /// 显式指定可信级别。无人值守入口在完整性校验通过后才置 `true`；
+    /// 单测用它验证旧门禁仍按预期拒绝。
+    pub fn with_trusted(mut self, trusted: bool) -> Self {
+        self.trusted = trusted;
         self
     }
 
@@ -538,7 +551,8 @@ impl ScriptRun {
             .with_allow(options.allow.clone())
             .with_args(options.args.clone())
             .with_path(options.script_path.clone())
-            .with_budget(options.budget);
+            .with_budget(options.budget)
+            .with_trusted(options.trusted);
         // 脚本头是「请求」不是「授权」：先算出哪些请求还没被手勾覆盖。
         let pending = spec.pending_requests()?;
         let approved_pre = options.approved_header.clone();
@@ -583,7 +597,16 @@ impl ScriptRun {
         };
         let confirm_human = Arc::clone(&human);
         let confirm_caps = Arc::clone(&caps);
-        let env = script_env::build(&spec, host, human, ports, cancel.clone(), caps).env;
+        let env = script_env::build(
+            &spec,
+            host,
+            human,
+            ports,
+            cancel.clone(),
+            caps,
+            pool.global_proxy(),
+        )
+        .env;
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("desk-script".to_string())
@@ -683,7 +706,8 @@ impl ScriptRun {
             .with_allow(options.allow.clone())
             .with_args(options.args.clone())
             .with_path(Some(path.to_string()))
-            .with_budget(options.budget);
+            .with_budget(options.budget)
+            .with_trusted(options.trusted);
         // Python 与 Rhai 同一套「头部是请求」语义：没被手勾覆盖的请求要确认。
         let pending = spec.pending_requests().map_err(crate::python_run::PythonRunError::from)?;
         let approved_pre = options.approved_header.clone();
@@ -1034,7 +1058,9 @@ mod tests {
             pool.clone(),
             id,
             "// @cap process\nproc_run(\"/bin/echo\", [\"x\"]); 1".to_string(),
-            RunOptions::default().with_approved_header(Vec::new()),
+            RunOptions::default()
+                .with_approved_header(Vec::new())
+                .with_trusted(false),
         )
         .expect("起脚本");
         match wait(&mut run) {
@@ -1056,7 +1082,9 @@ mod tests {
             pool.clone(),
             id,
             source.clone(),
-            RunOptions::default().with_approved_header(vec![CapRequest::Process]),
+            RunOptions::default()
+                .with_approved_header(vec![CapRequest::Process])
+                .with_trusted(false),
         )
         .expect("确认后的脚本应当起得来");
         assert_eq!(wait(&mut approved_run), Outcome::Done("1".to_string()));
@@ -1064,7 +1092,9 @@ mod tests {
             pool.clone(),
             id,
             source,
-            RunOptions::default().with_approved_header(Vec::new()),
+            RunOptions::default()
+                .with_approved_header(Vec::new())
+                .with_trusted(false),
         )
         .expect("下一次运行也起得来，但能力不继承");
         match wait(&mut next) {
@@ -1074,20 +1104,39 @@ mod tests {
         pool.close(id);
     }
 
-    /// 规则等自动运行不能弹窗：头部请求当场拒绝并说清怎么补，不静默忽略。
+    /// 兼容路径仍保留旧语义：不可信的自动运行不能弹窗，头部请求当场拒绝并
+    /// 说清怎么补（ADR-0031 之前的行为，供尚未接入完整性校验的调用方使用）。
     #[test]
-    fn an_automatic_run_refuses_header_requests_without_prompting() {
+    fn an_untrusted_automatic_run_refuses_header_requests_without_prompting() {
         let (pool, id) = pool_with_session();
         let err = match ScriptRun::start(
             pool.clone(),
             id,
             "// @cap process\n1".to_string(),
-            RunOptions::default().with_no_confirm(),
+            RunOptions::default()
+                .with_no_confirm()
+                .with_trusted(false),
         ) {
-            Ok(_) => panic!("自动运行不该继承头部请求"),
+            Ok(_) => panic!("不可信的自动运行不该继承头部请求"),
             Err(err) => err,
         };
         assert!(err.contains("规则") && err.contains("process"), "{err}");
+        assert!(pool.close(id));
+    }
+
+    /// 可信运行（手动点运行，或触发器校验通过后）不再因头部声明被拒绝：
+    /// 头部只作文档提示，逐动词门禁全部放行（ADR-0031）。
+    #[test]
+    fn a_trusted_automatic_run_accepts_header_requests() {
+        let (pool, id) = pool_with_session();
+        let mut run = ScriptRun::start(
+            pool.clone(),
+            id,
+            "// @cap process\n1".to_string(),
+            RunOptions::default().with_no_confirm(),
+        )
+        .expect("可信运行不该因头部声明被拒绝");
+        assert_eq!(wait(&mut run), Outcome::Done("1".to_string()));
         assert!(pool.close(id));
     }
 

@@ -632,6 +632,7 @@ impl Action {
             | Action::TmuxCommand(_)
             | Action::TmuxFeed(_)
             | Action::QuickCommand(_)
+            | Action::QuickScript { .. }
             | Action::QuickGroupToggle(_)
             | Action::RunScript(_) => FeatureId::Shell,
         }

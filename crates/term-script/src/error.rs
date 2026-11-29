@@ -155,6 +155,21 @@ impl From<crate::proc::ProcError> for PrimitiveError {
     }
 }
 
+impl From<crate::net::NetError> for PrimitiveError {
+    fn from(e: crate::net::NetError) -> Self {
+        use crate::net::NetError;
+        match e {
+            NetError::Invalid(why) => PrimitiveError::Failed(why),
+            NetError::Timeout => PrimitiveError::Timeout,
+            NetError::Cancelled => PrimitiveError::Cancelled,
+            NetError::TooLarge(n) => PrimitiveError::Failed(format!("响应体超过 {n} 字节上限")),
+            NetError::RedirectDenied(url) => PrimitiveError::Denied(format!("重定向目标被拒绝：{url}")),
+            NetError::Io(why) => PrimitiveError::Failed(why),
+            NetError::Unsupported(why) => PrimitiveError::Unsupported(why),
+        }
+    }
+}
+
 impl From<crate::clip_ui::ClipError> for PrimitiveError {
     fn from(e: crate::clip_ui::ClipError) -> Self {
         use crate::clip_ui::ClipError;

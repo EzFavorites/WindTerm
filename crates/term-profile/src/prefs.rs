@@ -111,8 +111,9 @@ pub const RECENT_SCRIPTS_MAX: usize = 10;
 /// 脚本注册表里的一条：显示名 + 脚本文件路径 + 调用参数。
 ///
 /// 只存元数据，不存脚本源码——源码始终在 `profile/scripts/*.rhai`，由编辑器
-/// 负责读写；这里按**名字**唯一（与 OneKey 同款），因为脚本面板和触发器都按
-/// 名字引用它。
+/// 负责读写；这里按**名字**唯一（与 OneKey 同款），因为脚本面板 / 面板 / 编辑器
+/// 这些手动入口都按路径引用它。触发器和快捷命令不再引用这里：它们把源码与摘要
+/// 直接嵌在自己的配置里（ADR-0031）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptEntry {
     pub name: String,

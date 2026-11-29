@@ -27,7 +27,7 @@ mod menu_tools;
 mod pane_tools;
 /// 三个尚未挂接的视觉基线弹层（shell 下拉 / Outline 菜单 / 地址栏下拉）。
 mod popup_lists;
-mod quick_command_bar;
+pub(super) mod quick_command_bar;
 mod quick_config_menu;
 mod quick_layout;
 mod quick_mark;

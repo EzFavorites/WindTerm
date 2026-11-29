@@ -204,6 +204,10 @@ pub(in crate::ui::dialogs) fn multiline(
     })
 }
 
+#[path = "fields_script.rs"]
+mod fields_script;
+pub(in crate::ui::dialogs) use fields_script::script_multiline;
+
 /// 下拉框右端的实心下三角。
 ///
 /// 视觉基线实测：7×3.5 逻辑点、右缘距框右 4.5 点、颜色 `#606060`（不是描边线）。

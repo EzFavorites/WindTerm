@@ -49,6 +49,9 @@ pub struct RunSpec {
     pub budget: ScriptBudget,
     pub cols: usize,
     pub rows: usize,
+    /// 可信运行（ADR-0031）：能力门禁全部放行。默认 `true`，因为脚本执行
+    /// 入口要么由用户点运行、要么已通过完整性校验；单测可显式关掉。
+    pub trusted: bool,
 }
 
 impl RunSpec {
@@ -62,7 +65,13 @@ impl RunSpec {
             budget: ScriptBudget::of(term_script::BudgetKind::Interactive),
             cols: 80,
             rows: 24,
+            trusted: true,
         }
+    }
+
+    pub fn with_trusted(mut self, trusted: bool) -> Self {
+        self.trusted = trusted;
+        self
     }
 
     pub fn with_allow(mut self, allow: impl Into<String>) -> Self {
@@ -115,6 +124,11 @@ impl RunSpec {
     /// 空表 = 这是一份「脚本没要额外能力」的运行，不该弹确认框（保留既有交互：
     /// 只有头部请求了手勾之外的能力才多一步）。
     pub fn pending_requests(&self) -> Result<Vec<CapRequest>, String> {
+        // ADR-0031：可信运行（完整性校验 / 手动授权已通过）不需要逐项点头，
+        // 头部声明降级为文档提示，不产生待确认请求。
+        if self.trusted {
+            return Ok(Vec::new());
+        }
         let granted = self.granted()?;
         Ok(self
             .header_requests()?
@@ -177,6 +191,7 @@ pub fn envelope_with(spec: &RunSpec, approved: &[CapRequest]) -> Result<Envelope
         caps.grant(request);
     }
     caps.merge(&spec.granted()?);
+    caps.trusted = spec.trusted;
     Ok(Arc::new(Mutex::new(caps)))
 }
 
@@ -218,6 +233,7 @@ pub fn build(
     ports: WindowPorts,
     cancel: CancelToken,
     caps: Envelope,
+    global_proxy: Option<term_core::session::GlobalProxy>,
 ) -> BuiltEnv {
     let context = Arc::new(ScriptContext::new(
         spec.script_path.clone(),
@@ -245,6 +261,7 @@ pub fn build(
     env = env.with_files(Arc::new(LocalFiles::new(move || snapshot(&files_env))));
     let process_env = Arc::clone(&caps);
     env = env.with_process(Arc::new(LocalProcess::new(move || snapshot(&process_env))));
+    env = env.with_net(Arc::new(crate::script_net::LocalNet::new(global_proxy)));
     BuiltEnv { env, caps }
 }
 
@@ -258,7 +275,8 @@ mod tests {
 
     #[test]
     fn the_header_only_asks_it_does_not_grant() {
-        let spec = RunSpec::new("// @cap fs=read:/tmp\n// @cap process\nprint(1);\n");
+        let spec = RunSpec::new("// @cap fs=read:/tmp\n// @cap process\nprint(1);\n")
+            .with_trusted(false);
         let requests = spec.header_requests().expect("头部合法");
         assert_eq!(requests.len(), 2);
         // 未确认：信封里什么都没有。
@@ -269,7 +287,8 @@ mod tests {
 
     #[test]
     fn confirmation_grants_only_the_approved_requests_for_this_run() {
-        let spec = RunSpec::new("// @cap fs=read:/tmp\n// @cap process\n// @cap ui\n");
+        let spec = RunSpec::new("// @cap fs=read:/tmp\n// @cap process\n// @cap ui\n")
+            .with_trusted(false);
         let requests = spec.header_requests().expect("头部合法");
         let approved = vec![requests[1].clone()];
         let caps = snapshot(&envelope_with(&spec, &approved).expect("合法"));
@@ -284,7 +303,8 @@ mod tests {
     #[test]
     fn a_request_already_covered_by_a_hand_check_does_not_need_confirmation() {
         let spec = RunSpec::new("// @cap process\n// @cap fs=read:/tmp\n")
-            .with_allow("process");
+            .with_allow("process")
+            .with_trusted(false);
         assert_eq!(
             spec.pending_requests().expect("合法"),
             vec![CapRequest::FsRead(tmp())],
@@ -297,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_forged_approval_cannot_grant_an_undeclared_capability() {
-        let spec = RunSpec::new("// @cap process\n1;\n");
+        let spec = RunSpec::new("// @cap process\n1;\n").with_trusted(false);
         let caps = snapshot(
             &envelope_with(&spec, &[CapRequest::FsWrite(std::path::PathBuf::from("/"))])
                 .expect("合法"),
@@ -316,7 +336,7 @@ mod tests {
 
     #[test]
     fn without_any_declaration_everything_is_denied() {
-        let spec = RunSpec::new("1;\n");
+        let spec = RunSpec::new("1;\n").with_trusted(false);
         assert!(spec.header_requests().expect("合法").is_empty());
         assert!(spec.pending_requests().expect("合法").is_empty());
         assert_eq!(snapshot(&envelope(&spec).expect("合法")), Capabilities::NONE);
@@ -328,7 +348,7 @@ mod tests {
         let sessions: Arc<dyn Sessions> = Arc::new(crate::script_host::PooledSessions::new(
             Arc::new(term_session::SessionPool::new()),
         ));
-        let spec = RunSpec::new("1;\n");
+        let spec = RunSpec::new("1;\n").with_trusted(false);
         let caps = envelope(&spec).expect("授权头合法");
         let env = build(
             &spec,
@@ -337,6 +357,7 @@ mod tests {
             WindowPorts::default(),
             CancelToken::new(),
             caps,
+            None,
         )
         .env;
         assert!(env.files.read("/etc/passwd").is_err(), "文件端口必须拒");

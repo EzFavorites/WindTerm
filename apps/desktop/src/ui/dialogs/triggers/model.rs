@@ -130,6 +130,13 @@ impl UiAction {
                 text: String::new(),
             }))),
             Self::Highlight => Some(Action::AppAction(AppAction::Mark(MarkSpec::default()))),
+            // 源码 + 摘要直接进 Action；`ViewRule::to_core` 会再算一遍摘要并做
+            // 大小 / 语法检查，所以这里带的 sha256 只是占位，不是信任凭据。
+            Self::ScriptFragment { source, sha256 } => Some(Action::ScriptFragment {
+                source: source.clone(),
+                args: Vec::new(),
+                sha256: sha256.clone(),
+            }),
         }
     }
 
@@ -151,6 +158,10 @@ impl UiAction {
             Action::AppAction(AppAction::Mark(_) | AppAction::Tooltip(_) | AppAction::Menu(_)) => {
                 Some(Self::Highlight)
             }
+            Action::ScriptFragment { source, sha256, .. } => Some(Self::ScriptFragment {
+                source: source.clone(),
+                sha256: sha256.clone(),
+            }),
             _ => None,
         }
     }
@@ -201,7 +212,6 @@ impl ViewRule {
         match self.kind {
             TriggerKind::ShowTooltip => actions.push(Action::AppAction(AppAction::Tooltip(TextSpec {
                 text: self.config.tooltip.text.clone(),
-                is_script: self.config.tooltip.mode == SendMode::Script,
             }))),
             TriggerKind::CustomMenu => actions.push(Action::AppAction(AppAction::Menu(MenuSpec {
                 items: self
@@ -226,12 +236,27 @@ impl ViewRule {
                                 ),
                                 ActionKind::PlaySound => Invocation::new("notify", json!({ "message": "" })),
                                 ActionKind::OpenHyperlink => Invocation::new("notify", json!({ "message": "" })),
+                                // 菜单项是单条命令调用，不承载脚本源码；片段动作走
+                                // `Action::ScriptFragment`，不塞进这张调用表。
+                                ActionKind::RunScript => Invocation::new(
+                                    "app_command",
+                                    json!({ "command": term_app::menu::context_ids::CLEAR_SCREEN }),
+                                ),
                             })
                         },
                     })
                     .collect(),
             }))),
             _ => {}
+        }
+        // 作者保存时做真实的健康检查：大小 + Rhai 语法 + 固化摘要。
+        // 摘要在这里重算，不信任 UI 投影里可能过期的那份。
+        for action in &mut actions {
+            if let Action::ScriptFragment { source, sha256, .. } = action {
+                let digest = crate::script_integrity::prepare_fragment(&self.name, source)
+                    .map_err(|fault| format!("规则 {}：{fault}", self.name))?;
+                *sha256 = digest;
+            }
         }
         for action in &mut actions {
             if let Action::AppAction(AppAction::Mark(spec)) = action {
@@ -292,6 +317,11 @@ impl ViewRule {
         };
         let mut actions = Vec::new();
         let mut kind = TriggerKind::HighlightText;
+        let mut config_send = SendConfig {
+            condition,
+            later_secs,
+            ..SendConfig::default()
+        };
         for action in &rule.actions {
             if let Some(ui) = UiAction::from_core(action) {
                 actions.push(ui);
@@ -304,7 +334,17 @@ impl ViewRule {
                 Action::AppAction(AppAction::Dispatch(_)) => kind = TriggerKind::RunCommand,
                 Action::AppAction(AppAction::Alert(_)) => kind = TriggerKind::PlaySound,
                 Action::SessionInvocation { .. } => kind = TriggerKind::SendText,
-                Action::CredentialRef { .. } | Action::RunScript { .. } => {}
+                Action::ScriptFragment { source, .. } => {
+                    // 脚本片段就住在 Send 区的 Script 选项卡里；打开+OK 时把源码
+                    // 还原回去，不能让 `sync_actions` 把它当普通文本覆盖掉。
+                    kind = TriggerKind::SendText;
+                    config_send = SendConfig {
+                        mode: SendMode::Script,
+                        text: source.clone(),
+                        ..SendConfig::default()
+                    };
+                }
+                Action::CredentialRef { .. } => {}
             }
         }
         // 事件类规则没有文本动作，按通道补回类型。
@@ -328,11 +368,7 @@ impl ViewRule {
                     systems: rule.filter.systems.clone(),
                     sessions: rule.filter.sessions.clone(),
                 },
-                send: SendConfig {
-                    condition,
-                    later_secs,
-                    ..SendConfig::default()
-                },
+                send: config_send,
                 ..RuleConfig::default()
             },
             on,

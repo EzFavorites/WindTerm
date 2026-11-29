@@ -497,6 +497,13 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "New Script" => "新建脚本",
         "Manage Scripts" => "管理脚本",
         "Script file:" => "脚本文件：",
+        // ADR-0031：触发器 / 快捷命令的嵌入式片段（源码与摘要同存配置）。
+        "Run script" => "运行脚本片段",
+        "Script source:" => "脚本源码：",
+        "Run script fragment `{cmd}` (self-checked)" => "运行脚本片段 `{cmd}`（已自校验）",
+        "Send Text" => "发送文本",
+        "Type:" => "类型：",
+        "Text:" => "文本：",
         "This session is read-only (Local mode); scripts will not run" =>
             "这条会话处于只读查看（Local mode），脚本不会执行",
         "This tab is stopping; wait for it to finish" => "这个页签正在停止，等它结束再运行",

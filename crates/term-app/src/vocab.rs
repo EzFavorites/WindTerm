@@ -1260,6 +1260,15 @@ pub enum Action {
     /// 也不带回车——点一下就执行 `reboot` 是危险的（见 `ui/quick_command_bar.rs`）。
     /// 命令表现在来自 `quickbar.json`（用户可改），所以是 owned `String`。
     QuickCommand(String),
+    /// 底部快捷命令栏里的「运行嵌入式脚本片段」按钮。源码与 SHA-256 随按钮一起
+    /// 从 `quickbar.config` 带出来，不经过 `send` 文本，也不引用外部文件路径。
+    /// reducer 不写状态、不产 Effect；消费点在 `apps/desktop` 的 `dispatch_action`
+    /// （与 `AddressBar` / `RunScript` 同一形态）。
+    QuickScript {
+        label: String,
+        source: String,
+        sha256: String,
+    },
     /// 左侧配置菜单里切换某个快捷命令组的可见性。index 是
     /// `quickbar.json` 组表的下标，与 `ViewState.quick_groups_visible` 一一对应；
     /// reducer 只翻这一位 `bool`，不产任何 Effect（纯 UI 状态）。

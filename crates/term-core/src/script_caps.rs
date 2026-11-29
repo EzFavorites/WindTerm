@@ -178,6 +178,10 @@ pub struct Capabilities {
     pub ui: bool,
     /// 应用级状态（面板 / 布局 / 偏好）。见 [`AppScope`]。
     pub app: AppScope,
+    /// 本次运行是**可信运行**（用户手动点运行，或经完整性校验的登记引用），
+    /// 逐动词门禁全部放行（ADR-0031）。这只是执行期的行为开关，不代表
+    /// 上面那些细粒度字段被改写；兼容层仍可继续维护它们。
+    pub trusted: bool,
 }
 
 impl Capabilities {
@@ -188,6 +192,7 @@ impl Capabilities {
         clipboard: false,
         ui: false,
         app: AppScope::Deny,
+        trusted: false,
     };
 
     /// 加一项授权（幂等）。
@@ -216,10 +221,14 @@ impl Capabilities {
         self.clipboard |= other.clipboard;
         self.ui |= other.ui;
         self.app = self.app.union(other.app);
+        self.trusted |= other.trusted;
     }
 
     /// 一句话描述当前授予面（界面勾选框与错误信息共用）。
     pub fn summary(&self) -> String {
+        if self.trusted {
+            return "可信运行：全部动词放行（ADR-0031）".to_string();
+        }
         let mut parts: Vec<String> = Vec::new();
         parts.push(self.fs_summary());
         parts.push(format!("进程：{}", yn(self.process)));
@@ -240,6 +249,9 @@ impl Capabilities {
     }
 
     fn check_fs(&self, path: &Path, write: bool) -> Result<(), Denied> {
+        if self.trusted {
+            return Ok(());
+        }
         let requested = path.display().to_string();
         let capability = if write { "fs.write" } else { "fs.read" };
         // 相对路径 / 含 `..` 的路径：**比较之前**拒。先比再规范会让
@@ -339,7 +351,7 @@ impl Capabilities {
 
     /// 读应用状态快照（`Tune` 起放行）。
     pub fn check_app_view(&self) -> Result<(), Denied> {
-        if self.app.allows_view() {
+        if self.trusted || self.app.allows_view() {
             Ok(())
         } else {
             Err(Denied {
@@ -352,7 +364,7 @@ impl Capabilities {
 
     /// 写偏好（只有 `Configure` 放行）。
     pub fn check_app_configure(&self) -> Result<(), Denied> {
-        if self.app.allows_configure() {
+        if self.trusted || self.app.allows_configure() {
             Ok(())
         } else {
             Err(Denied {
@@ -369,6 +381,11 @@ impl Capabilities {
     /// 用户（「只对头部请求了手勾之外能力的脚本弹确认」）。注意这是**集合覆盖**
     /// 而不是「整份信封等价」：`fs=read:/tmp` 覆盖了同根的读请求，但不覆盖写请求。
     pub fn covers(&self, request: &CapRequest) -> bool {
+        // 可信运行覆盖一切请求：脚本头声明在 L1/L2 下只作文档提示，
+        // 不再有「没确认就拒绝」这回事（ADR-0031）。
+        if self.trusted {
+            return true;
+        }
         match request {
             CapRequest::FsRead(path) => {
                 path.is_absolute()
@@ -395,7 +412,7 @@ impl Capabilities {
     }
 
     fn flag(&self, granted: bool, capability: &'static str, what: &str) -> Result<(), Denied> {
-        if granted {
+        if self.trusted || granted {
             Ok(())
         } else {
             Err(Denied {

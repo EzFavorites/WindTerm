@@ -25,6 +25,7 @@ pub mod signal;
 pub use arbiter::{
     Arbitrator, Denied, Grant, Owner, Phase, Preemption, Priority, Suppression, SuppressionReason,
 };
+mod fragment;
 pub use cursor::ScanCursor;
 pub use engine::Evaluator;
 pub use line::{apply_lines, LinePolicy};
@@ -32,6 +33,6 @@ pub use pattern::{Pattern, PatternError, Span, Syntax, WindowHint};
 pub use rule::{
     validate_rules, Action, AlertKind, AppAction, CredentialField, Effect, Filter, Guard,
     Invocation, LinkSpec, MarkSpec, MenuItemSpec, MenuSpec, OnceScope, Release, Rule, RuleFault,
-    RuleId, TextSpec,
+    RuleId, TextSpec, SHA256_HEX_LEN, SCRIPT_FRAGMENT_MAX_BYTES,
 };
 pub use signal::{CloseReason, Lifecycle, Signal, Target, Ticks, When};

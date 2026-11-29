@@ -115,6 +115,11 @@ impl TerminalWindow {
             (prefs.font_family_value(), prefs.font_weight_value())
         };
 
+        // 启动装载时就检查快捷命令里的嵌入式片段（摘要 + Rhai 语法）；
+        // 坏片段清摘要、留源码，并给一条可见提示，绝不静默放行。
+        let mut quick_bar_note = None;
+        let quick_bar = crate::script_integrity::quickbar_load_checked(&mut quick_bar_note);
+
         Self {
             pool,
             tabs,
@@ -239,7 +244,7 @@ impl TerminalWindow {
             // Default Session Settings 的落盘模板：用户没保存过时回落出厂值。
             default_session: prefs.default_session.clone().unwrap_or_else(|| SessionConfig::new(Protocol::Ssh)),
             // 快捷命令表出厂四组十五项；文件坏 / 不存在都回默认，不拦启动。
-            quick_bar: term_runtime::quickbar::load(),
+            quick_bar,
             // 三个显示开关从 prefs 读初值（兼容终端 user.config 的位置）；
             // 命令配置弹窗 Ok 时再同步这一份渲染副本。
             quick_bar_display: prefs.quick_bar_display(),
@@ -376,7 +381,7 @@ impl TerminalWindow {
             tunnels: Vec::new(),
             vault: None,
             vault_form: crate::ui::dialogs::vault::VaultForm::default(),
-            log_note: None,
+            log_note: quick_bar_note,
             // 同一份 prefs 也带着 Logging 配置页的五个字段（老文件缺项回落视觉基线默认值）。
             log_settings: dialogs::LogSettingsData::from_prefs(Some(&prefs)),
             // Filer 的隐藏项开关初值取同一份 prefs（与 `caret_style` 同一条

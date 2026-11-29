@@ -26,10 +26,11 @@
 | [0024](0024-session-addressing.md) | 会话寻址 | 已采纳 |
 | [0025](0025-session-as-unit-tab-as-projection.md) | 会话为单元、标签为投影 | 已采纳 |
 | [0026](0026-per-pane-tab-groups.md) | 每窗格一组标签 | 已采纳 |
-| [0027](0027-script-platform-architecture.md) | 脚本平台目标架构 | 已采纳 |
+| [0027](0027-script-platform-architecture.md) | 脚本平台目标架构 | 部分被取代（§4 授权信封，见 0031） |
 | [0028](0028-scrollbar-preview-window.md) | 滚动条悬停预览的第二事实窗口 | 已采纳 |
 | [0029](0029-runtime-layer-convergence.md) | 副作用会话按职责收敛：IO、档案、路径各自成层，运行时退化为兼容门面 | 已采纳（细化 0014） |
-| [0030](0030-foreground-control-plane.md) | 前台单一控制面：脚本、API 与规则共用一套动词层 | 已采纳（取代 0022） |
+| [0030](0030-foreground-control-plane.md) | 前台单一控制面：脚本、API 与规则共用一套动词层 | 已采纳（取代 0022；窄授权条款见 0031） |
+| [0031](0031-layered-script-trust-and-http.md) | 脚本分层信任与 HTTP 动词 | 已采纳（取代 0027 §4 与 0030 窄授权条款） |
 
 ## 读法
 
