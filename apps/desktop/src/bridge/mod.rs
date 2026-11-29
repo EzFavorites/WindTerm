@@ -38,6 +38,7 @@
 
 pub mod client;
 pub mod control;
+pub(crate) mod connection_gate;
 pub mod lock;
 pub mod surface;
 
