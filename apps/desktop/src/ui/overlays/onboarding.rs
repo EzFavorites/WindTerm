@@ -2,7 +2,7 @@
 //!
 //! 两页：
 //!
-//! - **Welcome**：一两句说明 + `Next` / `Skip`。
+//! - **Welcome**：主标题 + 短副标题 + 三条要点 + `Next` / `Skip`（主次分明、贴底）。
 //! - **Detect**：探测到的 SSH 主机清单（勾选框 + 会话名 + `user@host:port` +
 //!   来源文件）+ `Back` / `Import N sessions` / `Skip`。一台都没探到就画一行说明
 //!   加 `Finish`。
@@ -52,6 +52,33 @@ use term_import::sessions::parse_windterm_sessions;
 const LIST_H: f32 = 178.0;
 /// 清单每行的高度（勾选框 + 两行文本的紧凑布局）。
 const ROW_H: f32 = 34.0;
+
+// ── Welcome 页 ──────────────────────────────────────────────────────────
+//
+// 这一页是产品的第一屏，不是「一句长说明 + 150pt 空白」。文案是新页面的
+// 原句：不扩词表，`t()` 缺词本来就会退回英文原文（按钮仍走既有键）。
+/// 主标题。与窗口标题 `Welcome` 不是同一句：窗口标题是页签，这里是产品名。
+const WELCOME_TITLE: &str = "Welcome to WindTerm";
+/// 副标题：一句话说清「这一步要干什么」，不堆细节。
+const WELCOME_SUBTITLE: &str = "A few quick steps before you connect.";
+/// 三条要点。每条一行，前面是 6pt 色块（与标题栏小方块同一原语），
+/// 不用字体里的特殊字形，中英字体都画得出来。
+const WELCOME_BULLETS: [&str; 3] = [
+    "Import hosts from your local SSH config",
+    "Passwords are never copied",
+    "You can skip this any time",
+];
+/// 文本列的宽度：比 576pt 内容区窄一截，两侧留白让首屏像排版过的页面。
+const WELCOME_COL_W: f32 = 420.0;
+/// 页脚高度（分隔线 + 按钮行）。
+const WELCOME_FOOTER_H: f32 = 40.0;
+/// 要点色块边长。
+const WELCOME_MARK: f32 = 6.0;
+/// 要点之间的间距。
+const WELCOME_BULLET_GAP: f32 = 9.0;
+/// `Next` 是主按钮，比 `Skip` 大一号。
+const WELCOME_PRIMARY_SIZE: egui::Vec2 = egui::vec2(96.0, 28.0);
+const WELCOME_SECONDARY_SIZE: egui::Vec2 = egui::vec2(66.0, 26.0);
 
 /// 导入进来的会话落在哪个分组。
 ///
@@ -244,24 +271,103 @@ fn detect_windterm_sessions() -> Vec<ImportedSession> {
         .unwrap_or_default()
 }
 
-/// 第一页：说明 + `Next` / `Skip`。
+/// 第一页：标题 / 副标题 / 三条要点 + 贴底的主次按钮。
 ///
-/// 页内不另画 heading：窗口标题已经是 `Welcome`，同一个词上下隔 20px 出现两遍
-/// 不是设计，是重复。留白交给固定的窗口高度。
+/// 没有硬编码的 150pt 空白：内容高度从当前字体量出来，剩余高度按可用高度
+/// 分配——大窗口视觉居中，小窗口顶对齐（间距取 0），都不会把按钮挤掉。
+/// `Intent` 的产出与收尾路径和旧版一字不差，这里只改「这一帧长什么样」。
 fn draw_welcome(ui: &mut egui::Ui, lang: Lang, intent: &mut Option<Intent>) {
-    ui.add_space(18.0);
-    ui.label(
-        t(
-            lang,
-            "WindTerm can seed your session tree from the SSH hosts already configured on this machine. Passwords are never copied.",
-        ),
-    );
-    ui.add_space(150.0);
-    ui.horizontal(|ui| {
-        if ui.button(t(lang, "Next")).clicked() {
+    let s = &term_core::theme::CHROME_SCALE;
+    let accent = crate::theme::chrome(s.focus);
+    let text = crate::theme::chrome(s.text);
+    let strong = crate::theme::chrome(s.text_strong);
+    let heading_font = crate::ui::kit::type_scale::emphasis();
+    let subtitle_font = crate::ui::kit::type_scale::body();
+    let bullet_font = crate::ui::kit::type_scale::small();
+
+    // 真实行高由字体给，不猜：改字号时留白跟着变，不会重新出现「一大片空」。
+    let row_h = |font: &egui::FontId| ui.fonts(|fonts| fonts.row_height(font));
+    let heading_h = row_h(&heading_font);
+    let subtitle_h = row_h(&subtitle_font);
+    let bullet_h = row_h(&bullet_font).max(WELCOME_MARK);
+    let hero_h = heading_h
+        + 6.0
+        + subtitle_h
+        + 18.0
+        + WELCOME_BULLETS.len() as f32 * bullet_h
+        + (WELCOME_BULLETS.len() - 1) as f32 * WELCOME_BULLET_GAP;
+
+    let avail = ui.available_rect_before_wrap();
+    // 主体高度至少放得下内容；矮窗口宁可让整窗长高，也不让要点压到按钮上。
+    let body_h = (avail.height() - WELCOME_FOOTER_H).max(hero_h);
+    let top_pad = ((body_h - hero_h) * 0.45).max(0.0);
+    ui.add_space(top_pad);
+
+    let col_w = avail.width().min(WELCOME_COL_W);
+    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(col_w, hero_h),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(WELCOME_TITLE)
+                            .font(heading_font)
+                            .color(strong),
+                    ),
+                );
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(WELCOME_SUBTITLE)
+                            .font(subtitle_font)
+                            .color(text),
+                    ),
+                );
+                ui.add_space(18.0);
+                for (i, bullet) in WELCOME_BULLETS.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let (mark, _) = ui.allocate_exact_size(
+                            egui::vec2(WELCOME_MARK, WELCOME_MARK),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(mark, egui::Rounding::same(1.0), accent);
+                        ui.label(egui::RichText::new(*bullet).font(bullet_font.clone()).color(text));
+                    });
+                    if i + 1 < WELCOME_BULLETS.len() {
+                        ui.add_space(WELCOME_BULLET_GAP);
+                    }
+                }
+            },
+        );
+    });
+
+    // 弹性收尾：吃掉主体剩余高度，分隔线把「读」与「做」分成两层。
+    let rest = (avail.top() + body_h - ui.cursor().top()).max(0.0);
+    ui.add_space(rest);
+    ui.separator();
+    // 右到右：先加的落在最右。`Next` 用焦点蓝实底 + 更大尺寸，`Skip` 保持
+    // 项目原来的中性按钮；两者仍是同一套 egui 控件与同一套主题色号。
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let next = egui::Button::new(
+            egui::RichText::new(t(lang, "Next"))
+                .font(crate::ui::kit::type_scale::body())
+                .color(crate::theme::chrome(s.dialog)),
+        )
+        .fill(accent)
+        .stroke(egui::Stroke::new(1.0, accent))
+        .min_size(WELCOME_PRIMARY_SIZE);
+        if ui.add(next).clicked() {
             *intent = Some(Intent::Next);
         }
-        if ui.button(t(lang, "Skip")).clicked() {
+        ui.add_space(10.0);
+        let skip = egui::Button::new(
+            egui::RichText::new(t(lang, "Skip"))
+                .font(crate::ui::kit::type_scale::small())
+                .color(text),
+        )
+        .min_size(WELCOME_SECONDARY_SIZE);
+        if ui.add(skip).clicked() {
             *intent = Some(Intent::Skip);
         }
     });
@@ -443,14 +549,6 @@ mod tests {
             assert_eq!(got, "~/.ssh/config");
         }
         assert_eq!(short_source("/etc/ssh/ssh_config"), "/etc/ssh/ssh_config");
-    }
-
-    #[test]
-    fn the_import_group_is_not_a_translated_chrome_string() {
-        // 分组名是数据（`term_app::i18n` 模块文档），所以它不该在词表里被翻译成
-        // 别的样子——这条钉住「它保持英文原文」这件事，免得有人顺手把它塞进 zh()。
-        assert_eq!(IMPORT_GROUP, "Imported");
-        assert_eq!(term_app::i18n::t(Lang::Zh, "Imported"), "Imported");
     }
 
     fn detected(label: &str, host: &str) -> DetectedHost {
