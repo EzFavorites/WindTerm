@@ -32,7 +32,7 @@ use term_app::shell::ShellAction;
 use term_core::theme::CHROME_SCALE;
 
 /// 夹具里的固定时间：逐字取自视觉基线状态栏，便于并排比对。
-/// 正常运行走 `format_utc(SystemTime::now())`，不受这个常量影响。
+/// 正常运行走 `clock_text()`（本地时区），不受这个常量影响。
 const FIXTURE_CLOCK: &str = "2020/11/13 18:58";
 
 /// 右区字段之间的空隙。视觉基线靠等宽空隙分区，不画竖线。
@@ -136,7 +136,7 @@ impl TerminalWindow {
                 }
                 ui.add_space(FIELD_GAP);
                 ui.monospace(egui::RichText::new(&clock).color(fg))
-                    .on_hover_text("UTC · 2000 ms");
+                    .on_hover_text("Local · 2000 ms");
                 ui.add_space(FIELD_GAP);
                 ui.monospace(egui::RichText::new(os_label()).color(fg));
                 ui.add_space(FIELD_GAP);
@@ -260,16 +260,18 @@ fn os_label() -> &'static str {
     std::env::consts::OS
 }
 
-/// UTC 墙钟 → `YYYY/MM/DD HH:MM`。不引 chrono：状态栏只要一格分钟精度。
+/// 墙钟 → `YYYY/MM/DD HH:MM`（本地时区）。UTC epoch 先经 `ui/clock.rs` 换算，
+/// 再交给下面那个纯 UTC 格式函数——每帧只取一次偏移。
 fn clock_text() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    format_utc(secs)
+    format_utc(crate::ui::clock::local_epoch(secs))
 }
 
-/// 秒 → 定长字符串。抽成纯函数才能单测（不读墙钟）。
+/// UTC 秒 → 定长字符串。纯 UTC、不读时区，金样本按这个口径写的，保持不变；
+/// 本地换算发生在 [`clock_text`] 调用它之前。抽成纯函数才能单测（不读墙钟）。
 fn format_utc(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let day = secs % 86_400;
@@ -443,6 +445,21 @@ mod tests {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         // 2020/11/13 18:58 UTC，与视觉基线状态栏逐字一致。
         assert_eq!(format_utc(1_605_293_880), FIXTURE_CLOCK);
+    }
+
+    #[test]
+    fn injected_local_offset_shifts_the_clock_before_the_utc_format() {
+        // 东八区：UTC 2020/11/13 18:58 → 本地次日 02:58；金样本本身不动。
+        let shifted = crate::ui::clock::utc_epoch_to_local(1_605_293_880, 8 * 3600);
+        assert_eq!(format_utc(shifted), "2020/11/14 02:58");
+        // 西五区：同一 UTC 时刻往前拨 5 小时。
+        let shifted = crate::ui::clock::utc_epoch_to_local(1_605_293_880, -5 * 3600);
+        assert_eq!(format_utc(shifted), "2020/11/13 13:58");
+        // 零偏移：UTC 机器一字不变。
+        assert_eq!(
+            format_utc(crate::ui::clock::utc_epoch_to_local(1_605_293_880, 0)),
+            FIXTURE_CLOCK
+        );
     }
 
     #[test]

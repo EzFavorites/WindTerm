@@ -64,6 +64,10 @@ getrandom = "0.2"
 # 栈间接进来），提为直接依赖不引入新的 crate、也不给 apps 带来 async 面。
 hmac = "0.13"
 sha2 = "0.11"
+# 本地时区偏移（`chrono::Local::now().offset().fix().local_minus_utc()`）：
+# chrono 0.4.45 已由 SSH / SFTP 栈间接锁在 Cargo.lock 里，提成直接依赖不新增
+# crate、也不开新 feature。不自己解析 /etc/localtime：夏令时与历史偏移全是坑。
+chrono = "0.4"
 # Windows 命名管道实现已删除：控制端点改为全平台统一的 loopback TCP，
 # Windows key 文件继承用户目录 ACL，不再需要 windows-sys 的 Win32 FFI。
 # 原生 SSH 只有桌面端用（`api` / `mcp` 是薄客户端，不建会话）。这是全仓唯一
