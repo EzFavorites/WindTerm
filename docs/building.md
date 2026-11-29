@@ -45,8 +45,9 @@ cargo build -p term-desk --release
 ## 无窗口子命令
 
 `term-desk` 在窗口起来之前先处理这些子命令，适合 CI 与排障现场；它们不建
-会话池，`api` / `mcp` 只是前台 TCP loopback 控制端点的薄客户端（默认端口
-`47653`，可由 `WINDTERM_CONTROL_PORT` 覆盖）：
+会话池，`api` / `mcp` 只是前台控制端点的薄客户端。客户端默认连回环地址 +
+默认端口 `47653`（可由 `WINDTERM_CONTROL_PORT` 覆盖），也可显式给
+`--api-host` / `--api-port` 指向别处：
 
 ```sh
 term-desk doctor                  # 环境体检（shell / profile / 主题 / 能力面）
@@ -56,6 +57,20 @@ term-desk api call <method> '{"json":"params"}'
 term-desk mcp                     # stdio MCP server（tools 来自 describe）
 term-desk --version
 ```
+
+**GUI 默认不开 API**：只有显式给 `--api-port` 才监听，`--api-host` 可选（默认
+`127.0.0.1`），非回环地址会在 stderr 警告；端口占用报 `PortInUse`。CI 需要
+前台时，要么先按参数启动主窗口，要么让客户端显式 `--launch` 拉起：
+
+```sh
+term-desk --api-port 47653                       # 默认 host 127.0.0.1（发布包里叫 windterm）
+term-desk --api-host 0.0.0.0 --api-port 47653    # 非回环：stderr 警告
+term-desk api describe --api-port 47653 --launch  # 连不上才拉起同参数主窗口
+term-desk mcp --api-port 47653 --launch
+```
+
+`--launch` 用 `current_exe()` 而非 PATH 找可执行文件，等待 key 文件与监听就绪
+（上限 20 秒）后重试；不带它时前台未运行就报错退出，绝不悄悄拉起。
 
 ## 完整门禁（发布前置）
 
