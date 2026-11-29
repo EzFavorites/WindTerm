@@ -18,6 +18,7 @@
 //! 所以 `docs/` 与菜单里都要写清楚；这里选择的是「不为了可见性去改九张基线」。
 
 use super::*;
+use crate::ui::icons::{self, Icon};
 use crate::ui::kit::window::{DialogId, DialogWindow};
 use term_core::vt::paste_bytes_for;
 
@@ -491,51 +492,18 @@ const FOOT_ACTIONS_W: f32 = 78.0;
 const FOOT_BTN_W: f32 = 16.0;
 const FOOT_BTN_PITCH: f32 = 18.0;
 
-/// 三颗图标都用绘图原语画，不依赖夹具字体里有没有这些字形（同路径栏的 `⋮`）。
+/// 底栏三颗图标：全部走统一注册中心，不再各自手画折线。
 ///
-/// 参考图是三颗彼此协调的小图标：① 文件夹轮廓 + 文件夹**内部**朝右的箭头
-/// （复制目录路径）；② 水滴形定位钉 + 中间带孔（同步终端文件夹）；③ 人形
-/// （头圆 + 肩部轮廓，自动同步、当前恒灰）。三者共用同一条 1px stroke，外廓
-/// 都收在 `FOOT_BTN_W` 的方盒里，视觉重心对齐同一个 `Rect::center()`。
+/// `kind` 仍是调用点的序号（F7 / F8 / F9），这里只负责翻成 [`Icon`] 并落位；
+/// 尺寸用统一的 `ICON_12`，描边宽度由 `icons` 按 24 网格自动缩放。
 fn paint_footer_icon(p: &egui::Painter, r: egui::Rect, kind: usize, color: egui::Color32) {
-    let stroke = egui::Stroke::new(1.0, color);
-    let c = r.center();
-    let line = |a: egui::Vec2, b: egui::Vec2| p.line_segment([c + a, c + b], stroke);
-    let ring = |at: egui::Vec2, radius: f32| {
-        p.circle(c + at, radius, egui::Color32::TRANSPARENT, stroke);
+    let icon = match kind {
+        0 => Icon::FolderArrow, // 文件夹 + 出箭头：Copy Directory Path To Terminal
+        1 => Icon::MapPin,      // 定位钉：Sync Terminal Folder
+        _ => Icon::User,        // 自动同步占位项（当前恒灰）
     };
-    match kind {
-        // ① 文件夹轮廓 + 内部朝右箭头。
-        0 => {
-            let folder: Vec<_> = [
-                (-6.0, -2.0), (-6.0, -3.5), (-2.0, -3.5), (-1.0, -2.0),
-                (6.0, -2.0), (6.0, 4.0), (-6.0, 4.0), (-6.0, -2.0),
-            ]
-            .iter()
-            .map(|&(x, y)| c + egui::vec2(x, y))
-            .collect();
-            p.add(egui::Shape::line(folder, stroke));
-            line(egui::vec2(-3.5, 1.0), egui::vec2(3.0, 1.0));
-            line(egui::vec2(1.0, -1.0), egui::vec2(3.0, 1.0));
-            line(egui::vec2(1.0, 3.0), egui::vec2(3.0, 1.0));
-        }
-        // ② 水滴定位钉：上圆 + 两条收拢到尖端的斜线 + 中间的孔。
-        1 => {
-            ring(egui::vec2(0.0, -2.0), 3.2);
-            line(egui::vec2(-2.1, 0.5), egui::vec2(0.0, 6.5));
-            line(egui::vec2(2.1, 0.5), egui::vec2(0.0, 6.5));
-            ring(egui::vec2(0.0, -2.0), 1.1);
-        }
-        // ③ 人形：头圆 + 肩部半圆弧。
-        _ => {
-            ring(egui::vec2(0.0, -3.2), 2.0);
-            let arc = |i: i32| {
-                let t = std::f32::consts::PI * (1.0 - i as f32 / 8.0);
-                c + egui::vec2(5.0 * t.cos(), 5.0 - 4.5 * t.sin())
-            };
-            p.add(egui::Shape::line((0..=8).map(arc).collect::<Vec<_>>(), stroke));
-        }
-    }
+    let boxed = egui::Rect::from_center_size(r.center(), egui::Vec2::splat(icons::ICON_12));
+    icons::paint_on(p, boxed, icon, color);
 }
 
 impl TerminalWindow {
