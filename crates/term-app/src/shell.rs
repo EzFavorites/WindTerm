@@ -41,7 +41,10 @@ pub fn reduce(state: &mut ViewState, action: ShellAction) -> Vec<Effect> {
             state.show_about = true;
             vec![Effect::ShowAbout]
         }
-        ShellAction::DisconnectSession | ShellAction::CloseActiveView => vec![Effect::Disconnect],
+        // `Terminal.DisconnectSession` 只断 PTY、标签还在；`Window.CloseActiveView`
+        // （tooltip 的「Close View Meta+Shift+W」）真关标签，与 `Window.Close` 同落点。
+        ShellAction::DisconnectSession => vec![Effect::Disconnect],
+        ShellAction::CloseActiveView => vec![Effect::CloseActiveTab],
         ShellAction::ReconnectSession => vec![Effect::Reconnect],
         ShellAction::ToggleMenuBar => {
             state.show_menu_bar = !state.show_menu_bar;

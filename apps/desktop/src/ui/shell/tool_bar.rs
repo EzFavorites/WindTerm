@@ -422,8 +422,9 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
     }
     if close_view_clicked {
         // 从菜单树按 label 取 ID，投影层零命令字面量；落到既有的
-        // `ShellAction::Close → Effect::CloseActiveTab → close_active_view()`
-        // 路径，标签真的消失（而非只断 PTY 后挂着「按 Enter 重连」）。
+        // `ShellAction::CloseActiveView → Effect::CloseActiveTab → close_active_view()`
+        // 路径，标签真的消失（而非只断 PTY 后挂着「按 Enter 重连」），与 tooltip
+        // 的「Close View Meta+Shift+W」和快捷键三者语义一致。
         if let Some(id) = close_view_command() {
             win.dispatch(id);
         }
@@ -562,16 +563,15 @@ fn paint_combo(
 
 /// 按菜单树的 label 找命令 ID（和右键菜单的 `menu_id` 同一口径，不写死 ID）。
 ///
-/// 用的是「Close Window」那条：`parse` → `ShellAction::Close` →
+/// 用的是「Close View」那条：`parse` → `ShellAction::CloseActiveView` →
 /// `Effect::CloseActiveTab` → `close_active_view()` → `close_tab()`，
-/// 才是用户要的「关掉当前 view」。菜单里那条叫「Close View」的
-/// `Window.CloseActiveView` 目前只映射到 `Effect::Disconnect`（断线但留标签），
-/// 不能拿来兑现 tooltip 的承诺。
+/// 标签真的消失，与 tooltip 的「Close View Meta+Shift+W」和快捷键三者一致。
+/// 「Close Window」是 `Window.Close`（Meta+Shift+Q），语义是关窗口，不拿来兑现 ×。
 fn close_view_command() -> Option<&'static str> {
     fn find(items: &[term_app::menu::Item]) -> Option<&'static str> {
         items.iter().find_map(|item| match item {
             term_app::menu::Item::Action { label, id }
-            | term_app::menu::Item::Check { label, id, .. } if *label == "Close Window" => Some(*id),
+            | term_app::menu::Item::Check { label, id, .. } if *label == "Close View" => Some(*id),
             term_app::menu::Item::Submenu { items, .. } => find(items),
             _ => None,
         })
@@ -694,6 +694,14 @@ mod tests {
         assert!(
             source.contains("Meta+N  (Meta+N)") && source.contains("Meta+Shift+W"),
             "+ 与 × 的 hover 文案必须带原版快捷键"
+        );
+        // × 派发的 id 解析后必须是 CloseActiveView（数据表里它唯一对应
+        // Window.CloseActiveView），不是关窗口那条。字面量不写进 ui/（4e 判据）。
+        let dispatched = term_app::shell::parse(close_view_command().expect("× 必须有接线命令"));
+        assert_eq!(
+            dispatched,
+            Some(term_app::shell::ShellAction::CloseActiveView),
+            "× 必须派发 Close View（真关标签），与 tooltip / Meta+Shift+W 三者同源"
         );
         // 真渲染点击（+ / ▾ / ×）折进 address_tests.rs 既有用例，避免本文件
         // 顶破 4j 的 500 代码行门禁；这里只留几何与源码判据。
