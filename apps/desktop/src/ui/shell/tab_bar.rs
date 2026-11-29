@@ -139,11 +139,15 @@ pub(in crate::ui) fn right_click_action(_mode: usize) -> TabRightClick {
 
 /// 弹层是否抢占了标签浮层与 hover 激活（右键菜单优先的**唯一**判据）。
 ///
-/// egui 0.29.1 有两条互不相通的弹层状态，少查一条就会让浮层盖住菜单：
-/// - `resp.context_menu` 挂在 `ctx.data` 的 `BarState` 上，**不进** `Memory::popup`，
-///   所以右键菜单必须走 [`egui::Context::is_context_menu_open`]；
-/// - combo / color picker / 菜单按钮走 `Memory::popup`，用 `any_popup_open()` 查。
-/// 任一打开即返回 `true`：菜单开着时既不画缩略图，也不让 hover 切活动标签。
+/// 当前判据只覆盖两类，且这两类正是会盖住标签浮层的：
+/// - 标签右键菜单：`resp.context_menu` 挂在 `ctx.data` 的 `BarState` 上，键固定为
+///   `__egui::context_menu`，**不进** `Memory::popup`，所以必须走
+///   [`egui::Context::is_context_menu_open`]；
+/// - combo / color picker 等真 popup：走 `Memory::popup`，用 `any_popup_open()` 查。
+///
+/// 顶部菜单栏的 `menu_button` / `menu_custom_button` 用的是以 `ui.id()` 为键的**另一份**
+/// `BarState`，上面两条都查不到它——但那种菜单弹开时指针在菜单栏上、不在标签上，
+/// 缩略图本来就不会显示，不需要为「全覆盖」再引一条判据或一份依赖。
 pub(in crate::ui) fn popup_claims_tab(ui: &egui::Ui) -> bool {
     ui.ctx().is_context_menu_open() || ui.memory(|m| m.any_popup_open())
 }
@@ -589,6 +593,7 @@ mod tests {
             assert_eq!(right_click_action(mode), TabRightClick::TabMenu, "mode={mode}");
         }
         mutex_frames::check_popup_mutex_with_real_frames();
+        mutex_frames::check_hover_activation_suppressed_while_menu_open();
     }
 
     #[test]

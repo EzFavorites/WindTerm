@@ -36,11 +36,13 @@ const FONT_PER_CELL: f32 = 1.6;
 /// 行距 / 字号比。
 const LINE_HEIGHT_PER_FONT: f32 = 1.25;
 
-/// 仅测试用：`paint` 真正画出浮层的次数。
-/// 互斥回归靠它证明「弹层打开那一帧根本没画」，而不是只看一个布尔判据。
+// 仅测试用：`paint` 真正画出浮层的次数。
+// 互斥回归靠它证明「弹层打开那一帧根本没画」，而不是只看一个布尔判据。
+// 用线程局部而不是进程级 static：每个单测各跑一个线程，并行时计数互不扰动。
 #[cfg(test)]
-pub(crate) static PAINT_COUNT: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+std::thread_local! {
+    pub(crate) static PAINT_COUNT: std::cell::Cell<usize> = std::cell::Cell::new(0);
+}
 
 /// 悬停浮层的六行信息（原版顺序，逐行「标签 + 右对齐值」）。
 pub(in crate::ui) struct HoverInfo {
@@ -157,7 +159,7 @@ pub(in crate::ui) fn paint(
         return;
     }
     #[cfg(test)]
-    PAINT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    PAINT_COUNT.with(|c| c.set(c.get() + 1));
     let screen = ui.ctx().screen_rect();
     let (width, height, cell) = preview_metrics(pct, image.cols, screen.size());
     let font_size = preview_font_size(cell);

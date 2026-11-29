@@ -45,14 +45,13 @@ pub(super) fn check_popup_mutex_with_real_frames() {
         vec![Event::PointerMoved(at)],
     ];
 
-    let order = std::sync::atomic::Ordering::Relaxed;
     let counter = &crate::ui::tab_thumbnail::PAINT_COUNT;
-    counter.store(0, order);
+    counter.with(|c| c.set(0));
     let mut painted = [0usize; 8];
     let mut menu_after = [false; 8];
     let mut claimed_in_frame = [false; 8];
     for (n, events) in frames.into_iter().enumerate() {
-        let before = counter.load(order);
+        let before = counter.with(|c| c.get());
         let _ = ctx.run(
             RawInput { screen_rect: Some(screen), events, ..Default::default() },
             |ctx| {
@@ -62,7 +61,7 @@ pub(super) fn check_popup_mutex_with_real_frames() {
                 });
             },
         );
-        painted[n] = counter.load(order) - before;
+        painted[n] = counter.with(|c| c.get()) - before;
         menu_after[n] = ctx.is_context_menu_open();
     }
 
@@ -84,4 +83,77 @@ pub(super) fn check_popup_mutex_with_real_frames() {
     assert!(!claimed_in_frame[5] && !claimed_in_frame[6]);
     assert_eq!(painted[5], 0, "菜单刚关、hover 未恢复时不许抢画");
     assert_eq!(painted[6], 1, "菜单关闭后 hover 恢复才重新画缩略图");
+}
+
+/// 证伪 hover 激活那条：菜单开着时把指针移到**另一条**标签，活动标签不许被切走。
+///
+/// 这里让第 1 条处于活动态、右键它弹菜单，再把指针移到第 0 条；并预置一个「已停够
+/// 延时」的计时起点，这样去掉 `tab_hover.rs` 的 `popup_open` 判据后，下一帧会真的
+/// 切活动标签——断言因此是可证伪的，而不是恒真。
+pub(super) fn check_hover_activation_suppressed_while_menu_open() {
+    let pool = std::sync::Arc::new(SessionPool::new());
+    let ctx = egui::Context::default();
+    let closes = CloseCount::default();
+    let tabs = vec![fake_tab(&pool, &ctx, 0, &closes), fake_tab(&pool, &ctx, 1, &closes)];
+    let hovered_session = tabs[0].identity;
+    let mut win = window_with(pool, &ctx, tabs);
+    win.tab_thumbnail_pct = 0; // 本用例只看激活，不画浮层。
+    win.tab_hover_activate = true;
+    win.tab_hover_delay_ms = 0;
+    win.set_active_slot(1);
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    // 字体要等第一次 run 之后才可用：先跑一帧空帧。
+    let _ = ctx.run(
+        RawInput { screen_rect: Some(screen), ..Default::default() },
+        |_| {},
+    );
+    // 用与生产同一套常量 + 同一字体量出第 0 条宽度，才能把指针稳稳放进第 1 条。
+    let font = egui::TextStyle::Button.resolve(&ctx.style());
+    let text_w = ctx
+        .fonts(|f| f.layout_no_wrap("Local Shell".to_string(), font, egui::Color32::WHITE))
+        .size()
+        .x;
+    let tab_w = super::super::TAB_PAD * 2.0
+        + super::super::ICON_W
+        + super::super::ICON_GAP
+        + text_w
+        + super::super::CLOSE_GAP
+        + super::super::CLOSE_W;
+    let tab0 = Pos2::new(40.0, 12.0);
+    let tab1 = Pos2::new(8.0 + tab_w * 1.5, 12.0);
+    let secondary = |at, pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Default::default(),
+    };
+
+    let frames: Vec<Vec<Event>> = vec![
+        vec![Event::PointerMoved(tab1)],
+        vec![Event::PointerMoved(tab1), secondary(tab1, true), secondary(tab1, false)],
+        vec![Event::PointerMoved(tab0)],
+    ];
+    let mut menu_after = [false; 3];
+    for (n, events) in frames.into_iter().enumerate() {
+        // 右键那帧之后预置一个早已停够的计时起点：去掉判据就会立刻切标签。
+        if n == 2 {
+            win.tab_hover = Some((hovered_session, -5.0));
+        }
+        let _ = ctx.run(
+            RawInput { screen_rect: Some(screen), events, ..Default::default() },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| win.draw_tabs(ui));
+            },
+        );
+        menu_after[n] = ctx.is_context_menu_open();
+    }
+
+    assert!(menu_after[1], "前提：第 1 条标签上右键必须弹出菜单");
+    assert!(menu_after[2], "前提：指针移到第 0 条时菜单仍开着");
+    assert_eq!(
+        win.active_slot(),
+        1,
+        "菜单开着时 hover 另一标签不许改变活动标签"
+    );
 }
