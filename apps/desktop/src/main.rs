@@ -81,18 +81,10 @@ use eframe::egui;
 /// 一张全透明图。两条实测证据见 `shot.rs` 的模块注释。
 /// 环境变量 `WINDTERM_SCREENSHOT_TO` 只是给 `ui` 层当夹具判据用（它拿不到 argv）。
 fn main() {
-    // 启动期一次性整理（先于任何读配置的动作）：把旧版平铺在平台配置目录根下的
-    // 数据复制进 `profile_dir()` 这个子目录，并清掉被强杀留下的原子写临时文件。
-    // 两条都只做加法与「删自己写坏的东西」，且 `WINDTERM_PROFILE_DIR` 在场时整体
-    // 跳过（测试/截图/便携模式不该碰真实目录）。
+    // 启动期一次性整理（先于任何读配置的动作）：只清掉当前 profile 目录里
+    // 被强杀留下的原子写临时文件。v0.0.1 尚未发布，旧版平铺配置不做任何搬迁。
+    // `WINDTERM_PROFILE_DIR` 在场时整体跳过（测试/截图/便携模式不该碰真实目录）。
     let tidy = term_paths::startup_tidy();
-    if tidy.migrated > 0 {
-        eprintln!(
-            "已把 {} 个旧配置项复制到 {}（旧文件原地保留）",
-            tidy.migrated,
-            term_paths::profile_dir().map(|p| p.display().to_string()).unwrap_or_default()
-        );
-    }
     if tidy.cleaned > 0 {
         eprintln!("清掉 {} 个上次异常退出留下的临时文件", tidy.cleaned);
     }
