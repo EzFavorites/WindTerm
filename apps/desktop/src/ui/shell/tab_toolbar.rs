@@ -9,9 +9,10 @@
 //! 带上的两种形态，切换只翻一个状态位（`show_pane_sysmon`），所以夹具 `--demo sysmon`
 //! 派发一次 `TogglePanel` 就正好定格在展开读数。
 //!
-//! 行过滤器：左端 `Filter` 按钮把同一条工具条在「T/C/M 读数」与「紧凑过滤行」之间
-//! 切换。过滤状态**按会话持有**（`Tab.filter`），不是全局、不在面板里、也不在
-//! `ViewState`；`Filter` 按钮与过滤行都只操作本工具条归属的那一条 tab。
+//! 行过滤器：左端 `Filter:` 标签把同一条工具条在「T/C/M 读数」与「紧凑过滤行」之间
+//! 切换。收起态按钮与展开态标签共用同一命中矩形、同一字号与同一画法，切换只换旁边的
+//! 控件，标签本身不位移。过滤状态**按会话持有**（`Tab.filter`），不是全局、不在面板里、
+//! 也不在 `ViewState`；标签与过滤行都只操作本工具条归属的那一条 tab。
 //!
 //! # 高度恒定
 //!
@@ -276,12 +277,6 @@ impl TerminalWindow {
         TAB_TOOLBAR_H
     }
 
-    /// 左端 `Filter` 按钮的自然宽（文字 + 左右留白），供过滤行布局共用。
-    pub(in crate::ui) fn filter_button_w(&self, ui: &egui::Ui) -> f32 {
-        let font = crate::ui::type_scale::body();
-        label_width(ui, &self.tr("Filter"), &font) + PAD_L * 2.0
-    }
-
     /// 画这条工具条。`pane_salt`：分屏时每片 pane 一份 `egui::Id`，全窗传 `None`。
     ///
     /// `target_session`：本条工具条归属的会话。**行过滤按会话生效**——分屏时每个
@@ -313,21 +308,15 @@ impl TerminalWindow {
             filter_session.and_then(|sid| self.tabs.iter().position(|t| t.identity == sid));
         let filter_visible = filter_slot.is_some_and(|slot| self.tabs[slot].filter.visible);
 
-        // ── 左端 `Filter` 按钮：把细带在「T/C/M 读数」与「紧凑过滤行」之间切换 ──
+        // ── 左端 `Filter` 标签：把细带在「T/C/M 读数」与「紧凑过滤行」之间切换 ──
+        // 收起态按钮与展开态标签共用同一个命中矩形、同一个画法（`paint_filter_label`）：
+        // 同一横坐标 / 字号 / 下划线，开合时只换旁边的控件，标签本身一动不动。
         // id 带 pane_salt：分屏时每个 pane 只翻自己那条会话的过滤位，不撞 ID。
-        let filter_label = self.tr("Filter");
-        let filter_font = crate::ui::type_scale::body();
-        let filter_w = label_width(ui, &filter_label, &filter_font) + PAD_L * 2.0;
+        let filter_label = self.tr("Filter:");
+        let filter_rect = super::filter_label_button_rect(rect);
         // 左端 `Filter` 与右端 Sysmon 读数**共用同一条**，谁也不能越到对方身上：
         // 读数条右对齐后往左撑开，在窄条里会一路撑到条左沿、正好压住 `Filter`。
-        let filter_rect = if filter_visible {
-            // 激活态：这枚 25pt 快速按钮就是 Find 式的下划线 `Filter:` 标签本身，
-            // 命中区收在输入框左沿（x≈52）之前，与标签同处一行。
-            super::filter_label_button_rect(rect)
-        } else {
-            filter_button_rect(rect, filter_w)
-        };
-        // Sysmon 那一侧的左边界：永远从 `Filter` 按钮右边起步。
+        // Sysmon 那一侧的左边界：永远从 `Filter` 标签右边起步。
         let sysmon_left = filter_rect.right() + GAP;
         let filter_id = match pane_salt {
             Some(p) => egui::Id::new(("sysmon_filter", p)),
@@ -335,20 +324,19 @@ impl TerminalWindow {
         };
         let filter_resp = ui.interact(filter_rect, filter_id, egui::Sense::click());
 
-        // ── `Filter` 按钮绘制 + 点击翻转本会话的过滤位 ──
-        // 先画按钮底色：激活态的字由 `draw_filter_row` 按 Find 的 galley + 下划线
-        // 画法出，必须在底色之后落笔，不能被 hover 底盖住。收起态文字这里画。
+        // ── `Filter` 标签绘制 + 点击翻转本会话的过滤位 ──
+        // hover 底色先落笔；激活态标签由 `draw_filter_row` 用同一个函数画，
+        // 收起态这里画——两态的横坐标 / 字号 / 下划线完全相同。
         let hovered = filter_resp.hovered();
         let p = ui.painter();
         if hovered {
             p.rect_filled(filter_rect, 2.0, crate::theme::chrome(CHROME_SCALE.hover));
         }
         if !filter_visible {
-            p.text(
-                filter_rect.center(),
-                egui::Align2::CENTER_CENTER,
+            super::paint_filter_label(
+                p,
+                rect,
                 filter_label,
-                filter_font,
                 crate::theme::chrome(if hovered {
                     CHROME_SCALE.text_strong
                 } else {
@@ -552,19 +540,8 @@ impl TerminalWindow {
     }
 }
 
-/// `Filter` 按钮的最小命中宽：再窄就不是一枚按钮了（点击都落不进去）。
-const MIN_FILTER_W: f32 = 48.0;
-
-/// `Filter` 按钮的自然宽夹到 [MIN_FILTER_W, 条宽一半]。纯函数（不收 `&Ui`），
-/// 所以窄条下的命中几何能进单测。
-pub(in crate::ui) fn filter_button_width(rect: egui::Rect, filter_w: f32) -> f32 {
-    filter_w.min(rect.width() * 0.5).max(MIN_FILTER_W)
-}
-
-/// 快速按钮的矩形：**高度恒为 25pt**（与 Sysmon 按钮同高），在工具条里垂直居中。
-///
-/// 收起态条高正好 25，视觉基线的文字中线不动；过滤态条高 43，按钮不跟着拉长——
-/// 它化作 Find 式的下划线 `Filter:` 标签，仍是一枚 25pt 的点击区。
+/// 快速按钮的矩形：**高度恒为 25pt**（与 `Filter` 标签同高），在工具条里垂直居中。
+/// 收起态与过滤态共用这一个高度，切换过滤位时没有任何像素跳变。
 pub(in crate::ui) fn quick_button_rect(rect: egui::Rect, left: f32, width: f32) -> egui::Rect {
     let h = TAB_TOOLBAR_H.min(rect.height());
     let cy = rect.center().y;
@@ -572,12 +549,6 @@ pub(in crate::ui) fn quick_button_rect(rect: egui::Rect, left: f32, width: f32) 
         egui::pos2(left, cy - h / 2.0),
         egui::pos2(left + width, cy + h / 2.0),
     )
-}
-
-/// `Filter` 按钮的命中矩形：条左端，左内边距 `EDGE_PAD`。
-pub(in crate::ui) fn filter_button_rect(rect: egui::Rect, filter_w: f32) -> egui::Rect {
-    let w = filter_button_width(rect, filter_w);
-    quick_button_rect(rect, rect.left() + EDGE_PAD, w)
 }
 
 /// 一段文字的实际宽度（用于排显式命中矩形，不依赖 egui 的居中布局）。

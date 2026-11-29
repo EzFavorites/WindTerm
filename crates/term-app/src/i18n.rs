@@ -97,7 +97,7 @@ mod tests {
         "Split Horizontally", "Split Vertically", "Copy Session URL", "Tab Color",
         "Default", "Red", "Orange", "Yellow", "Green", "Teal", "Cyan", "Blue",
         "Purple", "Magenta", "Grey", "White",
-        "Activate this pane", "Find:", "Search", "Match Case",
+        "Activate this pane", "Find:", "Filter:", "Search", "Match Case",
         // 行过滤栏右端的反转开关（默认关；grep -v 语义写在悬停里）。
         "Invert", "Invert filter (grep -v): hide matching lines",
         // 2026-11-08 右键菜单（终端 / 文件面板）
