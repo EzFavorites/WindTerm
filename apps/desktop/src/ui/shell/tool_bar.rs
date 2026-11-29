@@ -566,7 +566,8 @@ fn paint_combo(
 /// 用的是「Close View」那条：`parse` → `ShellAction::CloseActiveView` →
 /// `Effect::CloseActiveTab` → `close_active_view()` → `close_tab()`，
 /// 标签真的消失，与 tooltip 的「Close View Meta+Shift+W」和快捷键三者一致。
-/// 「Close Window」是 `Window.Close`（Meta+Shift+Q），语义是关窗口，不拿来兑现 ×。
+/// 「Close Window」是 `Window.Close`（Meta+Shift+Q）：label 虽叫 Window，reduce 也落到
+/// `Effect::CloseActiveTab`（关活动标签），但它不是 × 那条入口，不拿来兑现 tooltip。
 fn close_view_command() -> Option<&'static str> {
     fn find(items: &[term_app::menu::Item]) -> Option<&'static str> {
         items.iter().find_map(|item| match item {

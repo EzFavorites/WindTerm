@@ -265,9 +265,9 @@ pub enum ShellAction {
     ZoomReset,
     /// E 类三条——应用级退出与标签页语义的关闭；另加一条新进程窗口。
     ///
-    /// 与既有的 `CloseActiveView`（只断开、标签还在）不同：`Close` 真的把标签
-    /// 从列表里摘掉，`CloseAllViews` 摘掉全部。标签列表活在投影层，所以这里
-    /// 只带意图，一个字段都不写。
+    /// `Close`（菜单 label「Close Window」/ Meta+Shift+Q）与 `CloseActiveView`
+    /// 一样真关活动标签，`CloseAllViews` 摘掉全部：三者只差入口，不差落点。
+    /// 标签列表活在投影层，所以这里只带意图，一个字段都不写。
     /// 再起一个**独立应用实例**（新进程）。与 `tmux::Command::NewWindow` 不是一回事：
     /// 那条是 tmux 控制面的窗格命令，这条是桌面窗口。纯层只声明意图，不碰进程。
     NewWindow,
