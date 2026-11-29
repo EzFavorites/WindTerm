@@ -1,10 +1,11 @@
-//! 控制端点的传输层：全平台唯一的 loopback TCP 绑定 + key 文件 + 挑战证明。
+//! 控制端点的传输层：平台中立的 TCP 绑定 + key 文件 + 挑战证明。
 //!
 //! # 为什么不是 UDS / 命名管道
 //!
 //! 那条路把「谁在监听」和「谁能连」都绑在平台原语上（unix 的 0600 + peercred、
 //! Windows 的 DACL + PID→SID），两套代码、两套判据，永远要证明它们安全等价。
-//! 这里改成一条**平台中立**的路：只监听 `127.0.0.1:<port>`，准入靠两样东西——
+//! 这里改成一条**平台中立**的路：绑定地址由 [`Config`] 给出（默认回环
+//! `127.0.0.1`），准入靠两样东西——
 //!
 //! 1. `~/.zterm/control-key.local-<port>`：256-bit 随机 hex，unix 0600，
 //!    Windows 落在用户目录里继承该目录的 ACL；只有同一用户读得到；
@@ -17,11 +18,21 @@
 //! 旧 ADR-0022 的 TCP + token 握手正是被这套挑战证明替换掉的形态，别把
 //! 「有 TCP」本身当成新判据。
 //!
-//! # 绑定失败不影响 GUI
+//! # 默认关闭，显式参数才监听
 //!
-//! [`bind`] 只做一件事：`TcpListener::bind(("127.0.0.1", port))`，紧接着写 key
-//! 文件。端口被占 / 家目录不可用时返回 `ServeError`，由 `start_control_endpoint`
-//! 打到 stderr 后返回——窗口照常起来，控制面只是附加能力。
+//! API 不再随 GUI 启动自动监听：只有命令行给了 `--api-port` 才会走到 [`bind`]。
+//! `--api-host` 可选，默认 `127.0.0.1`；给非回环地址时启动路径会在 stderr 明确
+//! 警告（ADR-0030 §决策 7），但不阻止——owner 明确要求保留 host 参数。
+//!
+//! # 绑定失败不影响 GUI，但必须出声
+//!
+//! [`bind`] 绑定失败（端口被占 / 家目录不可用）返回 `ServeError`，由
+//! `start_control_endpoint` 打到 stderr；窗口照常起来。第二个带同一端口的实例
+//! 会拿到明确的 `PortInUse` 诊断，不会静默「以为自己开了 API」。
+//!
+//! 对端门：回环绑定时仍要求 peer 与 local 都是回环地址；非回环绑定时这项
+//! 平台中立的校验不再成立（本地地址就是外部接口），准入只剩锁屏门 +
+//! 0600 key + HMAC 挑战，风险由启动警告与 ADR-0030 / security.md 记录。
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -61,20 +72,58 @@ pub const KEY_FIELD: &str = "auth.key";
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// 一次控制端点的配置。生产路径只有 defaulted() 一个取值；测试用临时端口。
-#[derive(Clone, Debug)]
+/// 一次控制端点的配置。GUI 路径由 `--api-host` / `--api-port` 显式构造；
+/// 客户端默认路径用 `defaulted()`（回环 + 环境/默认端口）。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
+    pub host: String,
     pub port: u16,
 }
 
 impl Config {
-    pub fn new(port: u16) -> Self {
-        Self { port }
+    pub fn new(host: impl Into<String>, port: u16) -> Self {
+        Self { host: host.into(), port }
     }
 
-    pub fn defaulted() -> Self {
-        Self::new(control_port())
+    /// 显式端口 + 默认回环地址。
+    pub fn loopback(port: u16) -> Self {
+        Self::new(LOOPBACK_IP, port)
     }
+
+    /// 客户端默认：回环地址，端口取 `WINDTERM_CONTROL_PORT` 或 47653。
+    pub fn defaulted() -> Self {
+        Self::loopback(control_port())
+    }
+
+    pub fn is_loopback(&self) -> bool {
+        host_is_loopback(&self.host)
+    }
+
+    /// 诊断里用的 `host:port`，不硬编码到调用方。
+    pub fn address(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+}
+
+/// host 判据：IP 走 `ip_is_loopback`，`localhost` 也算回环；域名按非回环处理
+/// （启动时会警告，不会因为名字里带 local 就悄悄当成回环）。
+pub fn host_is_loopback(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>().is_ok_and(ip_is_loopback)
+}
+
+/// 非回环绑定的显式风险提示。返回 `None` 表示回环，不用警告。
+/// 文案以「控制面将监听非回环地址」开头，便于日志/测试稳定判定。
+pub fn non_loopback_warning(host: &str) -> Option<String> {
+    if host_is_loopback(host) {
+        return None;
+    }
+    Some(format!(
+        "警告：控制面将监听非回环地址 {host}；本机之外的客户端也可能连上。\
+         准入只剩 0600 key + HMAC 挑战，请在网络层自行隔离（ADR-0030 §决策 7 已接受此风险）"
+    ))
 }
 
 /// 端口解析的纯函数形态，便于不碰环境变量地钉住覆盖口径。
@@ -98,12 +147,16 @@ pub fn default_socket_path() -> Option<PathBuf> {
 
 /// CLI / MCP 用法里展示的端点描述。不硬编码到命令实现里。
 pub fn endpoint_description() -> String {
+    endpoint_description_for(LOOPBACK_IP, control_port())
+}
+
+/// 与 `endpoint_description` 同一口径，但用调用方实际解析出的 host/port，
+/// 避免加了 `--api-host` / `--api-port` 之后用法文案还写着默认地址。
+pub fn endpoint_description_for(host: &str, port: u16) -> String {
     format!(
-        "{}:{}（loopback TCP；{} key 文件 + HMAC-SHA256 挑战证明准入；端口可用 {} 覆盖）",
-        LOOPBACK_IP,
-        control_port(),
-        KEY_FILE_PREFIX,
-        PORT_ENV
+        "{host}:{port}（TCP，默认回环，可用 --api-host 改；{} key 文件 + HMAC-SHA256 \
+         挑战证明准入；端口可用 {} 覆盖；前台默认不开 API，需显式 --api-port）",
+        KEY_FILE_PREFIX, PORT_ENV
     )
 }
 
@@ -310,6 +363,16 @@ fn peer_is_loopback(stream: &TcpStream) -> bool {
     ip_is_loopback(peer.ip()) && ip_is_loopback(local.ip())
 }
 
+/// 回环绑定保留原有的双端回环校验；非回环绑定下本地地址就是外部接口，
+/// 这条校验无意义，准入改由锁屏门 + 0600 key + HMAC 挑战承担（启动时已警告）。
+fn peer_is_allowed(stream: &TcpStream, host: &str) -> bool {
+    if host_is_loopback(host) {
+        peer_is_loopback(stream)
+    } else {
+        true
+    }
+}
+
 // ---- 绑定与 accept ----
 
 /// 已绑定的端点。Drop 时尽力删掉自己写的 key 文件（进程异常退出则由下次绑定覆盖）。
@@ -317,6 +380,8 @@ pub struct Bound {
     listener: Arc<TcpListener>,
     key: Arc<str>,
     key_path: Arc<PathBuf>,
+    /// 绑定用的 host：决定 accept 时是否还要求回环对端。
+    host: Arc<str>,
 }
 
 impl Drop for Bound {
@@ -326,23 +391,63 @@ impl Drop for Bound {
 }
 
 impl Bound {
-    /// 测试夹具用：把临时 listener / 临时 key 路径装进同一个生命周期。
+    /// 测试夹具用：把临时 listener / 临时 key 路径装进同一个生命周期（回环口径）。
     pub(crate) fn from_parts(listener: TcpListener, key: String, key_path: PathBuf) -> Self {
+        Self::from_parts_at(LOOPBACK_IP, listener, key, key_path)
+    }
+
+    /// 与 `from_parts` 相同，但带明确的绑定 host。
+    pub(crate) fn from_parts_at(
+        host: &str,
+        listener: TcpListener,
+        key: String,
+        key_path: PathBuf,
+    ) -> Self {
         Self {
             listener: Arc::new(listener),
             key: Arc::from(key),
             key_path: Arc::new(key_path),
+            host: Arc::from(host),
         }
+    }
+}
+
+/// 把绑定错误翻成用户能据以行动的诊断：端口占用单独成类。
+fn bind_error(err: io::Error, host: &str, port: u16) -> ServeError {
+    if err.kind() == io::ErrorKind::AddrInUse {
+        ServeError::PortInUse {
+            host: host.to_string(),
+            port,
+        }
+    } else {
+        ServeError::Io(err)
     }
 }
 
 /// 全仓**唯一**的控制端点绑定调用点。端口被占 / 家目录不可用只报错。
 pub fn bind(cfg: &Config) -> Result<Bound, ServeError> {
-    let listener = TcpListener::bind((LOOPBACK_IP, cfg.port)).map_err(ServeError::Io)?;
+    let listener = bind_listener(cfg)?;
     let key_path = key_path(cfg.port).ok_or(ServeError::NoHome)?;
     let key = random_hex().map_err(ServeError::Io)?;
     write_key_file(&key_path, &key).map_err(ServeError::Io)?;
-    Ok(Bound::from_parts(listener, key, key_path))
+    Ok(Bound::from_parts_at(
+        &cfg.host,
+        listener,
+        key,
+        key_path,
+    ))
+}
+
+/// 默认回环走单一绑定点；显式 `--api-host` 才走第二分支。
+fn bind_listener(cfg: &Config) -> Result<TcpListener, ServeError> {
+    if cfg.host == LOOPBACK_IP {
+        let listener = TcpListener::bind((LOOPBACK_IP, cfg.port))
+            .map_err(|err| bind_error(err, &cfg.host, cfg.port))?;
+        Ok(listener)
+    } else {
+        TcpListener::bind((cfg.host.as_str(), cfg.port))
+            .map_err(|err| bind_error(err, &cfg.host, cfg.port))
+    }
 }
 
 /// 连续 accept 失败多少次就认定监听器废了（不计数会 100% CPU 空转）。
@@ -357,6 +462,7 @@ pub fn serve_bound(
 ) -> Result<(), ServeError> {
     let listener = Arc::clone(&bound.listener);
     let key = Arc::clone(&bound.key);
+    let host = Arc::clone(&bound.host);
     let mut consecutive_errors = 0u32;
     for incoming in listener.incoming() {
         let stream = match incoming {
@@ -372,7 +478,7 @@ pub fn serve_bound(
                 continue;
             }
         };
-        if !peer_is_loopback(&stream) {
+        if !peer_is_allowed(&stream, &host) {
             continue;
         }
         let key = Arc::clone(&key);

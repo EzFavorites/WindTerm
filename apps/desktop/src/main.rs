@@ -107,6 +107,16 @@ fn main() {
     if let Some(code) = cli::try_run(&args) {
         std::process::exit(code);
     }
+    // ADR-0030 §决策 7：API 默认关闭。只有显式 `--api-port` 才开放；
+    // `--api-host` 可选（默认 127.0.0.1）。缺值/非法值按 `--headless` 的
+    // 风格显式报错退出 2，绝不悄悄回落成「监听默认端口」。
+    let api = match cli::args::api_from_startup(&args[1..]) {
+        Ok(api) => api,
+        Err(err) => {
+            eprintln!("{err}\n\n{}", cli::args::STARTUP_USAGE);
+            std::process::exit(2);
+        }
+    };
     let mut demo_spec: Option<demo::DemoSpec> = None;
     let mut comp_demo: Option<String> = None;
     let mut shot_path: Option<std::path::PathBuf> = None;
@@ -221,7 +231,7 @@ fn main() {
         "WindTerm",
         options,
         Box::new(move |cc| {
-            Ok(Box::new(WindTermApp::new(cc, demo_spec, comp_demo, shot_path)))
+            Ok(Box::new(WindTermApp::new(cc, demo_spec, comp_demo, shot_path, api)))
         }),
     ) {
         eprintln!("eframe failed: {e}");
@@ -257,22 +267,20 @@ impl WindTermApp {
         demo: Option<demo::DemoSpec>,
         comp_demo: Option<String>,
         shot: Option<std::path::PathBuf>,
+        api: Option<crate::bridge::Config>,
     ) -> Self {
         let is_shot = shot.is_some();
-        // 夹具运行只画一帧/一个组件，不是「前台」：不去占固定控制端口，
-        // 免得把用户真窗口的控制端点顶掉。
-        let is_fixture = demo.is_some() || comp_demo.is_some();
         let prefs = term_runtime::prefs::load().unwrap_or_default();
         let mut app = Self {
             ui: ui::TerminalWindow::new(cc),
             shot: shot.map(shot::Shot::new),
         };
         app.ui.init(cc);
-        // TCP loopback 控制端点只在真正的 GUI 启动路径里起：`api` / `mcp` 在
-        // `cli::try_run` 那一侧已经先返回，根本走不到这里。端点与窗口共用
-        // 同一个池（`window.pool.clone()`），不再自建第二个 SessionPool。
-        if !is_shot && !is_fixture {
-            bridge::start_control_endpoint(app.ui.session_pool());
+        // ADR-0030 §决策 7：只有显式 `--api-port` 才开控制端点；无参数前台
+        // 一个端口都不监听。端点与窗口共用同一个池，不再自建第二个 SessionPool。
+        // 绑定失败只打 stderr，窗口照常起来（第二个同端口实例会收到明确诊断）。
+        if let Err(err) = bridge::start_api_if_requested(app.ui.session_pool(), api.as_ref()) {
+            eprintln!("控制端点未启动：{err}");
         }
         // 把磁盘上的命令行历史接进窗口，按 `prefs` 的容量 / TTL 收敛一遍
         // （超出上限或过期的条目在读入时就裁掉，不必等下一次写入）。

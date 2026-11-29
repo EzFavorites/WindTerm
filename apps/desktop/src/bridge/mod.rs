@@ -38,7 +38,9 @@ pub mod control;
 pub mod lock;
 pub mod surface;
 
-pub use control::{bind, default_socket_path, endpoint_description, serve_bound, Bound, Config};
+pub use control::{
+    bind, endpoint_description, non_loopback_warning, serve_bound, Bound, Config,
+};
 
 use std::io;
 use std::sync::Arc;
@@ -52,6 +54,8 @@ use term_session::SessionPool;
 #[derive(Debug)]
 pub enum ServeError {
     NoHome,
+    /// 同端口已有另一个带 `--api-port` 的窗口在监听；必须明确告诉用户。
+    PortInUse { host: String, port: u16 },
     Io(io::Error),
 }
 
@@ -59,6 +63,10 @@ impl std::fmt::Display for ServeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ServeError::NoHome => write!(f, "定位不到家目录，无法写入控制 key 文件"),
+            ServeError::PortInUse { host, port } => write!(
+                f,
+                "控制端点绑定失败：{host}:{port} 已被占用（另一个带 --api-port {port} 的窗口可能正在监听）"
+            ),
             ServeError::Io(err) => write!(f, "控制端点 IO 失败：{err}"),
         }
     }
@@ -66,21 +74,34 @@ impl std::fmt::Display for ServeError {
 
 impl std::error::Error for ServeError {}
 
-/// GUI 启动路径调用：把**窗口那个池**交给端点，不再自建第二个池。
-pub fn start_control_endpoint(pool: Arc<SessionPool>) {
-    let bound = match bind(&Config::defaulted()) {
-        Ok(bound) => bound,
-        Err(err) => {
-            // GUI 照常起来；控制面只是「附加能力」，不该因为端口占用把窗口带走。
-            eprintln!("控制端点未启动：{err}");
-            return;
-        }
-    };
+/// 显式 API 启动路径：把**窗口那个池**交给端点，不再自建第二个池。
+/// 非回环 host 先警告；绑定失败以 `Err` 返回，由调用方打到 stderr。
+pub fn start_control_endpoint(pool: Arc<SessionPool>, cfg: &Config) -> Result<(), ServeError> {
+    if let Some(warning) = control::non_loopback_warning(&cfg.host) {
+        eprintln!("{warning}");
+    }
+    let bound = bind(cfg)?;
     let probe = Arc::new(lock::Cached::new(lock::Ioreg, std::time::Duration::from_secs(2)));
     let sessions = ScriptSessions::shared().handle();
     std::thread::spawn(move || {
         let _ = serve_on_with_pool(bound, probe, pool, sessions);
     });
+    Ok(())
+}
+
+/// GUI 启动路径的唯一入口：`None` = 没有 `--api-port`，一个字节都不监听。
+/// 返回是否真的起了端点，便于测试钉住「默认不监听」。
+pub fn start_api_if_requested(
+    pool: Arc<SessionPool>,
+    api: Option<&Config>,
+) -> Result<bool, ServeError> {
+    match api {
+        None => Ok(false),
+        Some(cfg) => {
+            start_control_endpoint(pool, cfg)?;
+            Ok(true)
+        }
+    }
 }
 
 /// accept 循环的实际入口：传输层负责绑定与准入，本模块负责能力面接线。

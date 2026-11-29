@@ -14,7 +14,8 @@
 
 use serde_json::{json, Value};
 
-use crate::bridge::client::Client;
+use super::args;
+use super::launch;
 
 /// 端点描述由 bridge 统一生成：端口 / key 文件 / 挑战证明一并说明，
 /// CLI 侧不硬编码端口，也不再提 socket 路径或命名管道。
@@ -80,7 +81,14 @@ pub fn parse(rest: &[String]) -> Result<Command, String> {
 
 /// 连前台、发一条、按原样打印结果；返回退出码。
 pub fn run(rest: &[String]) -> i32 {
-    let command = match parse(rest) {
+    let client_args = match args::client_from_args(rest) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("{err}\n\n{}", usage());
+            return 2;
+        }
+    };
+    let command = match parse(&client_args.command) {
         Ok(command) => command,
         Err(msg) => {
             eprintln!("{msg}\n\n{}", usage());
@@ -91,7 +99,7 @@ pub fn run(rest: &[String]) -> i32 {
         print!("{}", usage());
         return 0;
     }
-    let mut client = match Client::connect_default() {
+    let mut client = match launch::connect(&client_args) {
         Ok(client) => client,
         Err(err) => {
             eprintln!("{err}");

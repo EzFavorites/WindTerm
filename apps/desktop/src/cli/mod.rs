@@ -14,10 +14,12 @@
 //! （可以出现在任意位置），不能被误判成子命令。反过来，`argv[1]` 以
 //! `-` 开头就一定是窗口参数，直接交回给 `main`。
 
+pub(crate) mod args;
 mod align;
 mod api;
 mod capability;
 mod doctor;
+mod launch;
 mod mcp;
 
 const USAGE: &str = "\

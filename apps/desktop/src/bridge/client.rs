@@ -1,9 +1,10 @@
 //! 前台控制端点的薄客户端（`cli/api` 与 `cli/mcp` 共用）。
 //!
-//! 全平台一套：连 `127.0.0.1:<port>`，先跑传输级三帧挑战证明，再发一行
-//! JSON-RPC，把 `{code, message, kind}` 错误还原成可读诊断。**不建会话池、
-//! 不装配 HostEnv、不认识会话实现**。前台没起来就明确报错退出，绝不退化成
-//! 「自己起一个后端」。
+//! 全平台一套：连 `host:port`（默认 `127.0.0.1`，`--api-host` / `--api-port`
+//! 可覆盖），先跑传输级三帧挑战证明，再发一行 JSON-RPC，把
+//! `{code, message, kind}` 错误还原成可读诊断。**不建会话池、不装配 HostEnv、
+//! 不认识会话实现**。前台没起来就明确报错退出，绝不私自拉起进程——那属于
+//! CLI 显式 `--launch` 的职责。
 //!
 //! # 握手时序（传输外壳，不是能力面的 `auth` 方法）
 //!
@@ -26,7 +27,7 @@ use serde_json::{json, Value};
 
 use super::control::{
     self, constant_time_eq, hmac_hex, proof_message, read_frame, write_frame, CHALLENGE_FIELD,
-    KEY_FIELD, PROOF_FIELD,
+    Config, KEY_FIELD, LOOPBACK_IP, PROOF_FIELD,
 };
 
 /// 客户端侧的失败。区分「前台没起」「准入失败」「可能已执行」与「请求失败」：
@@ -34,7 +35,7 @@ use super::control::{
 #[derive(Debug)]
 pub enum ClientError {
     NoHome,
-    NotRunning { port: u16 },
+    NotRunning { host: String, port: u16 },
     Io(io::Error),
     /// 传输级挑战证明失败（含服务端 HMAC 签名不匹配）。
     Auth(String),
@@ -53,10 +54,11 @@ impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ClientError::NoHome => write!(f, "定位不到家目录，无法读取控制 key 文件"),
-            ClientError::NotRunning { port } => write!(
+            ClientError::NotRunning { host, port } => write!(
                 f,
-                "前台未运行：127.0.0.1:{port} 不可连接（或 key 文件不存在）。\
-                  请先启动 WindTerm 窗口；本命令不会自行创建会话池"
+                "前台未运行：{host}:{port} 不可连接（或 key 文件不存在）。\
+                  请先启动带 --api-port 的 WindTerm 窗口，或给 api / mcp 加 --launch；\
+                  本命令不会自行创建会话池"
             ),
             ClientError::Io(err) => write!(f, "控制端点 IO 失败：{err}"),
             ClientError::Auth(why) => write!(f, "控制端点准入失败：{why}"),
@@ -98,13 +100,21 @@ pub struct Client {
 }
 
 impl Client {
-    /// 用调用方给的 key 连 `127.0.0.1:<port>` 并跑完挑战证明。
-    /// 前台不在（连接被拒 / 没有 key 文件）时**明确**报「前台未运行」。
+    /// 回环连接的便捷入口（测试与默认路径共用）。
     pub fn connect(port: u16, key: &str) -> Result<Self, ClientError> {
-        let writer = TcpStream::connect((control::LOOPBACK_IP, port)).map_err(|err| match err.kind() {
+        Self::connect_to(LOOPBACK_IP, port, key)
+    }
+
+    /// 用调用方给的 host / port / key 连上并跑完挑战证明。
+    /// 前台不在（连接被拒 / 没有 key 文件）时**明确**报「前台未运行」。
+    pub fn connect_to(host: &str, port: u16, key: &str) -> Result<Self, ClientError> {
+        let writer = TcpStream::connect((host, port)).map_err(|err| match err.kind() {
             io::ErrorKind::ConnectionRefused
             | io::ErrorKind::NotFound
-            | io::ErrorKind::TimedOut => ClientError::NotRunning { port },
+            | io::ErrorKind::TimedOut => ClientError::NotRunning {
+                host: host.to_string(),
+                port,
+            },
             _ => ClientError::Io(err),
         })?;
         // 握手与首条回包共用 30 秒上限；握手完成后解除（wait 可能等很久）。
@@ -118,15 +128,22 @@ impl Client {
         Ok(client)
     }
 
-    /// 生产入口：端口与 key 文件都从本机事实推导，没有 --socket 之类的参数。
-    pub fn connect_default() -> Result<Self, ClientError> {
-        let port = control::control_port();
-        let path = control::key_path(port).ok_or(ClientError::NoHome)?;
+    /// 按解析出的端点连接：key 文件仍按端口命名，host 只决定连哪儿。
+    pub fn connect_endpoint(cfg: &Config) -> Result<Self, ClientError> {
+        let path = control::key_path(cfg.port).ok_or(ClientError::NoHome)?;
         let key = control::read_key(&path).map_err(|err| match err.kind() {
-            io::ErrorKind::NotFound => ClientError::NotRunning { port },
+            io::ErrorKind::NotFound => ClientError::NotRunning {
+                host: cfg.host.clone(),
+                port: cfg.port,
+            },
             _ => ClientError::Io(err),
         })?;
-        Self::connect(port, &key)
+        Self::connect_to(&cfg.host, cfg.port, &key)
+    }
+
+    /// 生产默认：回环地址 + `WINDTERM_CONTROL_PORT`（或 47653）。
+    pub fn connect_default() -> Result<Self, ClientError> {
+        Self::connect_endpoint(&Config::defaulted())
     }
 
     /// 三帧传输外壳。服务端证明通过前绝不发 key —— 下面的 `auth.key` 写点
@@ -304,7 +321,10 @@ mod tests {
             assert_eq!(err.rpc_kind(), Some(kind));
             assert!(err.to_string().contains(kind));
         }
-        assert_eq!(ClientError::NotRunning { port: 1 }.rpc_kind(), None);
+        assert_eq!(
+            ClientError::NotRunning { host: LOOPBACK_IP.to_string(), port: 1 }.rpc_kind(),
+            None
+        );
     }
 
     #[test]
