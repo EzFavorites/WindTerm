@@ -16,8 +16,9 @@
 //!
 //! # 几何只有一份
 //!
-//! [`CLOSE_R_PAD`] / [`CLOSE_SIZE`] / [`ICON_W`] / [`ICON_R_PAD`] /
-//! [`INVALID_COLOR`] 都从 `find_bar` 再导出（见 `shell/mod.rs`）。纯函数
+//! [`CLOSE_R_PAD`] / [`CLOSE_SIZE`] / [`ICON_R_PAD`] / [`INVALID_COLOR`]
+//! 都从 `find_bar` 再导出（见 `shell/mod.rs`）；图标格宽在本行单独收窄，
+//! 把省下的横向空间让给输入区，Find 栏的 `ICON_W` 一个字节不动。纯函数
 //! [`filter_row_geom`] 不收 `&Ui`，所以「格子多高、`×` 在哪一列、窄条怎么让位」
 //! 能直接单测，不用起窗口。
 //!
@@ -35,12 +36,15 @@ use term_app::filter::FilterMode;
 use term_core::theme::CHROME_SCALE;
 
 use crate::ui::shell::{
-    glyph, label_width, CLOSE_R_PAD, CLOSE_SIZE, FIELD_X, ICON_R_PAD, ICON_W, INVALID_COLOR,
-    LABEL_X, TAB_TOOLBAR_H,
+    glyph, label_width, CLOSE_R_PAD, CLOSE_SIZE, FIELD_X, ICON_R_PAD, INVALID_COLOR, LABEL_X,
+    TAB_TOOLBAR_H,
 };
 
 /// 内联图标格：`.*` / `Aa` / `W` / 两向箭头反转开关，共四格。
 const ICON_CELLS: usize = 4;
+/// 过滤行的图标格宽：比 Find 栏的 27pt 收窄，四格省出横向空间给输入区。
+/// 只用于本行，Find 栏的 `ICON_W` 不动。
+pub(in crate::ui) const FILTER_ICON_W: f32 = 20.0;
 /// 图标格上下各留 3pt，25pt 条里可用高度 19pt（不是 Find 框内的 23.5pt）。
 const ROW_INSET_Y: f32 = 3.0;
 /// 图标格高：与输入文字、计数同处一条 25pt 中线。
@@ -151,7 +155,7 @@ pub(in crate::ui) fn filter_row_geom(
         .max(inline_left + MIN_INLINE_W)
         .min(cap);
 
-    let widths = [ICON_W, ICON_W, ICON_W, mode_w];
+    let widths = [FILTER_ICON_W, FILTER_ICON_W, FILTER_ICON_W, mode_w];
     // 正常宽度下 scale == 1：四格都保持原尺寸。只有窄到装不下时才等比收一点，
     // 保证图标组不会越过内联区左沿去贴住 `Filter:` 标签（四格 + ▾ 都不重叠）。
     // 窄窗先给 `▾` + 间隙留位，再保住 MIN_INLINE_W 的文字区；不够时四格等比
@@ -186,6 +190,27 @@ pub(in crate::ui) fn filter_label_button_rect(bar: egui::Rect) -> egui::Rect {
         egui::pos2(bar.left() + super::EDGE_PAD, cy - h / 2.0),
         egui::pos2(bar.left() + FIELD_X, cy + h / 2.0),
     )
+}
+
+/// `Filter:` 的唯一画法：收起态按钮与展开态标签共用同一横坐标、字号与下划线，
+/// 切换过滤位时只换命中语义，不换观感（同一个函数、同一条中线）。
+pub(in crate::ui) fn paint_filter_label(
+    p: &egui::Painter,
+    bar: egui::Rect,
+    label: &str,
+    color: egui::Color32,
+) {
+    let g = p.layout_no_wrap(label.to_owned(), crate::ui::type_scale::font(LABEL_FONT_PT), color);
+    let y = bar.center().y - g.size().y / 2.0;
+    p.galley(egui::pos2(bar.left() + LABEL_X, y), g.clone(), color);
+    let fy = y + g.size().y - 1.0;
+    if let Some(glyph) = g.rows.first().and_then(|r| r.glyphs.first()) {
+        let x = bar.left() + LABEL_X + glyph.pos.x;
+        p.line_segment(
+            [egui::pos2(x, fy), egui::pos2(x + glyph.advance_width, fy)],
+            egui::Stroke::new(1.0, color),
+        );
+    }
 }
 
 /// 过滤激活态那条**顶部横线**的两个端点：`bar.top() + 0.5`，横贯整条。
@@ -307,7 +332,6 @@ impl TerminalWindow {
         // `grep` / `grep -v` 是它的语义；`Invert` 只留在悬停提示里，不上界面。
         let mode_tip = t(lang, "Invert filter (grep -v): hide matching lines");
         let label = t(lang, "Filter:");
-        let label_font = crate::ui::type_scale::font(LABEL_FONT_PT);
         // 计数用状态栏次要读数那一档小字，不抢 25pt 条里的主体。
         let count_font = crate::ui::type_scale::small();
 
@@ -318,12 +342,10 @@ impl TerminalWindow {
         let hover_bg = crate::theme::chrome(CHROME_SCALE.hover);
         let invalid = !regex_error.is_empty();
 
-        let label_galley = ui
-            .painter()
-            .layout_no_wrap(label.to_owned(), label_font, text_c);
+        let label_w = label_width(ui, label, &crate::ui::type_scale::font(LABEL_FONT_PT));
         let count_w = label_width(ui, &count_text, &count_font);
-        let mode_w = ICON_W; // 箭头和 `.*` / `Aa` 同宽，不再按文案宽度撑开。
-        let geom = filter_row_geom(bar, count_w, label_galley.size().x, mode_w);
+        let mode_w = FILTER_ICON_W; // 箭头和 `.*` / `Aa` 同宽，不再按文案宽度撑开。
+        let geom = filter_row_geom(bar, count_w, label_w, mode_w);
 
         let hit = |name: &'static str| match pane_salt {
             Some(s) => egui::Id::new((name, s)),
@@ -386,22 +408,8 @@ impl TerminalWindow {
                     );
                 }
 
-                // `Filter:` 与 Find 的 `Find:` 同款：galley + 首字下划线，x=11，
-                // 在 25pt 条里垂直居中。
-                let ly = bar.center().y - label_galley.size().y / 2.0;
-                p.galley(
-                    egui::pos2(bar.left() + LABEL_X, ly),
-                    label_galley.clone(),
-                    text_c,
-                );
-                let fy = ly + label_galley.size().y - 1.0;
-                if let Some(g) = label_galley.rows.first().and_then(|r| r.glyphs.first()) {
-                    let x0 = bar.left() + LABEL_X + g.pos.x;
-                    p.line_segment(
-                        [egui::pos2(x0, fy), egui::pos2(x0 + g.advance_width, fy)],
-                        egui::Stroke::new(1.0, text_c),
-                    );
-                }
+                // 与收起态的 `Filter` 按钮同一份画法 / 横坐标 / 字号（见 `paint_filter_label`）。
+                paint_filter_label(p, bar, label, text_c);
             },
         );
 
@@ -541,7 +549,7 @@ impl TerminalWindow {
             pending.push(term_app::vocab::FilterAction::ToggleCase);
         }
 
-        // `W` 全词：Find 同款一格（`ICON_W` 宽、19pt 高、active/hover/错误红），
+        // `W` 全词：与 `.*` / `Aa` 同一格（`FILTER_ICON_W` 宽、19pt 高、active/hover/错误红），
         // 紧挨 `.*` / `Aa`。开关走 NUL 前缀 `SetQuery` 子命令 'w'，不新增命令 ID。
         let r = geom.icons[2];
         let resp = ui.interact(r, hit("tab_toolbar_filter_whole_word"), egui::Sense::click());

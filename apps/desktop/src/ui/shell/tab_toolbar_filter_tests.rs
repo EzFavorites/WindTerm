@@ -1,7 +1,7 @@
 //! `tab_toolbar_filter.rs` 的几何与源码断言（独立文件，守住单文件 500 行门禁）。
     use super::*;
     use super::super::find_bar::CLOSE_GAP;
-    use super::super::tab_toolbar::{filter_button_rect, quick_button_rect};
+    use super::super::tab_toolbar::quick_button_rect;
     use super::super::TAB_TOOLBAR_H;
     use term_app::vocab::FilterAction;
 
@@ -83,6 +83,16 @@
             src.contains(") -> f32 {\n        TAB_TOOLBAR_H\n    }"),
             "tab_toolbar_height 只返回一个高度"
         );
+        // 开合两态都在同一条 25pt 带内：标签命中区与整条同高、同中线，
+        // 且两态共用同一个矩形函数（不存在 25 ↔ 43 的第二档）。
+        let bar = wide_bar();
+        let collapsed = filter_label_button_rect(bar);
+        let expanded = filter_label_button_rect(bar);
+        assert_eq!(collapsed, expanded, "两态命中区同一块像素");
+        assert_eq!(collapsed.height(), TAB_TOOLBAR_H);
+        assert_eq!(expanded.height(), bar.height());
+        assert_eq!(collapsed.center().y, bar.center().y);
+        assert_eq!(expanded.center().y, bar.center().y);
     }
 
     /// 过滤激活态那条 1px 顶部横线：与 Find 栏同坐标、同色口径，横贯整条；
@@ -180,15 +190,19 @@
     }
 
     /// 反转是一枚小图标格：与 `.*` / `Aa` 同宽，不再按文案宽度撑开。
-    const MODE_W: f32 = 27.0;
+    const MODE_W: f32 = FILTER_ICON_W;
 
     /// 反选用纯 painter 两向箭头，不是字体字形，也不在界面留 Invert / 反转文字。
     /// i18n key 仍服务于悬停提示；语义仍是默认 KeepMatching / 点击 DropMatching。
     #[test]
     fn invert_is_a_painted_icon_cell() {
         let self_src = include_str!("tab_toolbar_filter.rs");
-        assert_eq!(MODE_W, ICON_W, "反转格与 .* / Aa 同宽");
-        assert!(self_src.contains("let mode_w = ICON_W"), "不再按文字宽撑格");
+        assert_eq!(MODE_W, FILTER_ICON_W, "反转格与 .* / Aa 同宽");
+        assert!(MODE_W < 27.0, "比 Find 栏的 27pt 收窄，给输入区让位");
+        assert!(
+            self_src.contains("let mode_w = FILTER_ICON_W"),
+            "不再按文字宽撑格"
+        );
         assert!(self_src.contains("paint_invert_icon"), "纯 painter 画图标");
         assert!(
             self_src.contains("line_segment"),
@@ -292,25 +306,65 @@
         assert_eq!(geom.close.center().y, bar.center().y);
     }
 
-    /// 左端标签命中区仍是 25pt，右沿停在输入文字起点之前。
+    /// 收起态按钮与展开态标签是同一枚标签：同一矩形、同一画法、同一字号，
+    /// 右沿停在输入文字起点之前；Sysmon 快速按钮也与它同高、同中线。
     #[test]
     fn filter_button_stays_25pt_in_the_25pt_bar() {
         let bar = wide_bar();
         let r = filter_label_button_rect(bar);
         assert_eq!(r.height(), TAB_TOOLBAR_H);
         assert_eq!(r.height(), 25.0);
+        assert_eq!(r.center().y, bar.center().y);
         assert!(r.right() <= bar.left() + FIELD_X);
-        let natural = filter_button_rect(bar, 55.0);
-        assert_eq!(natural.height(), TAB_TOOLBAR_H);
-        assert_eq!(natural.center().y, bar.center().y);
         let sysmon = quick_button_rect(bar, bar.right() - 60.0, 55.0);
-        assert_eq!(sysmon.height(), natural.height());
+        assert_eq!(sysmon.height(), r.height());
+        assert_eq!(sysmon.center().y, r.center().y);
+
+        let toolbar_src = include_str!("tab_toolbar.rs");
+        let self_src = include_str!("tab_toolbar_filter.rs");
+        assert_eq!(
+            toolbar_src.matches("filter_label_button_rect(rect)").count(),
+            1,
+            "命中几何只有一份，两态共用"
+        );
+        assert!(
+            !toolbar_src.contains("filter_button_rect"),
+            "收起态不再有第二套按钮几何"
+        );
+        assert!(
+            toolbar_src.contains("paint_filter_label(") && self_src.contains("paint_filter_label("),
+            "两态共用同一标签画法"
+        );
+        assert!(
+            toolbar_src.contains("let filter_label = self.tr(\"Filter:\")")
+                && self_src.contains("let label = t(lang, \"Filter:\")"),
+            "两态同一文案（含下划线标签的冒号）"
+        );
+        assert!(
+            self_src.contains("crate::ui::type_scale::font(LABEL_FONT_PT)"),
+            "字号只有一处定义"
+        );
+        assert_eq!(t(term_app::i18n::Lang::Zh, "Filter:"), "过滤：", "中文也同一文案");
     }
 
     /// 宽条四格全在、互不重叠、计数贴着 `×` 左侧；窄条先丢计数，`×` 永在。
     #[test]
     fn wide_and_narrow_layouts_never_overlap() {
-        let geom = filter_row_geom(wide_bar(), 46.0, 38.0, MODE_W);
+        let bar = wide_bar();
+        let geom = filter_row_geom(bar, 46.0, 38.0, MODE_W);
+        // 输入框占满可用宽度：右端一路顶到图标组（只留 4pt 间隙），
+        // 宽条占比 ≥ 70%，普通 640pt 条 ≥ 65%；右侧控件不倒挤输入区。
+        let ratio = geom.edit.width() / bar.width();
+        assert!(ratio >= 0.70, "900pt 条输入区占比 {ratio:.2} 应 ≥ 0.70");
+        let usual = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, TAB_TOOLBAR_H));
+        let usual_geom = filter_row_geom(usual, 46.0, 38.0, MODE_W);
+        let usual_ratio = usual_geom.edit.width() / usual.width();
+        assert!(
+            usual_ratio >= 0.65,
+            "640pt 条输入区占比 {usual_ratio:.2} 应 ≥ 0.65"
+        );
+        assert!(geom.edit.right() + 4.01 >= geom.icons[0].left(), "输入区顶到图标组");
+        assert_eq!(geom.edit.center().y, bar.center().y, "输入与标签共用中线");
         let count = geom.count.expect("宽条要放得下计数");
         assert!(geom.edit.right() <= count.left());
         assert!(count.right() <= geom.close.left());
@@ -427,7 +481,7 @@
         for i in 0..ICON_CELLS - 1 {
             assert!(geom.icons[i].right() <= geom.icons[i + 1].left());
         }
-        assert_eq!(geom.icons[2].width(), ICON_W, "W 与 .* / Aa 同宽");
+        assert_eq!(geom.icons[2].width(), FILTER_ICON_W, "W 与 .* / Aa 同宽");
         assert_eq!(geom.icons[2].height(), ICON_H, "19pt 高");
         assert!(filter_history_button_rect(geom.edit).right() < geom.icons[0].left());
 
