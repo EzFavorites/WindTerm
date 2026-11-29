@@ -26,6 +26,48 @@ use crate::ui::shell::{action_cyan, address_blue, draw_session_glyph, group_gree
 use crate::ui::t;
 
 use super::plan;
+use term_core::session::{Protocol, SessionConfig};
+
+/// 激活态原位的 URL：照 owner 素材，空用户位的 SSH 写成 `ssh:///host`（默认端口省略）。
+pub(in crate::ui) fn display_target(config: &SessionConfig) -> String {
+    let rendered = plan::config_target(config);
+    if config.protocol != Protocol::Ssh || !config.username.trim().is_empty() {
+        return rendered;
+    }
+    let port = if config.port != 0 && config.port != Protocol::Ssh.default_port() {
+        format!(":{}", config.port)
+    } else {
+        String::new()
+    };
+    format!("ssh:///{}{}", config.host.trim(), port)
+}
+
+/// `ssh:///host` 是**展示**形态（空用户位），解析前折回 `ssh://host`。
+pub(in crate::ui) fn normalize_input(text: &str) -> String {
+    text.replace("ssh:///", "ssh://")
+}
+
+/// 断开态地址栏右端第一颗：`↻`（刷新 / 重连）。裸图标，与 `▾` / `⋮` 同档墨色。
+pub(in crate::ui) fn paint_reconnect(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    const RAD: f32 = 6.5;
+    const SWEEP: f32 = 0.82 * std::f32::consts::TAU;
+    let center = r.center();
+    let pts: Vec<_> = (0..=24)
+        .map(|i| {
+            let a = (i as f32 / 24.0) * SWEEP;
+            egui::pos2(center.x + RAD * a.cos(), center.y + RAD * a.sin())
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, egui::Stroke::new(1.2, c)));
+    let end = egui::pos2(center.x + RAD * SWEEP.cos(), center.y + RAD * SWEEP.sin());
+    let a = SWEEP;
+    let tangent = egui::vec2(-a.sin(), a.cos());
+    let normal = egui::vec2(tangent.y, -tangent.x);
+    let back = end - tangent * 4.0;
+    let stroke = egui::Stroke::new(1.2, c);
+    p.line_segment([back + normal * 2.5, end], stroke);
+    p.line_segment([back - normal * 2.5, end], stroke);
+}
 
 /// 类别列的宽度。与 `popup_lists::draw_address_dropdown` 的 `group_w` 同值：
 /// 两处画的是同一列，宽一格就会让两个弹层的地址起点差几个像素。

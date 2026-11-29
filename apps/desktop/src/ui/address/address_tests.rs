@@ -270,6 +270,8 @@ fn a_local_shell_tab_shows_its_command_instead_of_an_empty_host() {
     config.shell_command = "/bin/bash".to_string();
     config.username = "alex".to_string();
     assert_eq!(config_target(&config), "shell:///bin/bash");
+    // 同一条配置的默认态面包屑：协议 + 分组（空则不画）+ 会话名。
+    assert_eq!(super::config_crumbs(&config), vec!["shell", "Servers", "bash"]);
     // 远端会话的端口一律写全（右列是给人核对「是不是那台机器」的）。
     assert_eq!(
         config_target(&session(Protocol::Ssh, "db", "10.0.0.7", 2222)),
@@ -362,8 +364,9 @@ fn an_open_address_bar_paints_input_and_rows() {
     warm_tool_row(&ctx, &mut win);
     let shapes_closed = frames_of_address_bar(&mut win, 2);
     let mut clicked_candidates = false;
-    'candidates: for xi in 0..40 {
-        let pos = egui::pos2(1180.0 + xi as f32 * 2.0, 10.0);
+    // 只扫 ▾ 那一颗（panel.right()-11）：从 1180 起会先点到 `>` 并把地址栏收起。
+    'candidates: for xi in 0..10 {
+        let pos = egui::pos2(1236.0 + xi as f32, 10.0);
         click_tool(&ctx, &mut win, pos);
         if win.address.candidates_open {
             clicked_candidates = true;
@@ -396,8 +399,9 @@ fn an_open_address_bar_paints_input_and_rows() {
     warm_tool_row(&ctx, &mut win);
     let tabs_before = win.tabs.len();
     let mut clicked_go = false;
-    'go: for xi in 0..40 {
-        let pos = egui::pos2(1180.0 + xi as f32 * 2.0, 10.0);
+    // 直接点右端第一颗（panel.right()-36）；从面板空白处扫过去会先触发失焦收起。
+    'go: for xi in 0..6 {
+        let pos = egui::pos2(1215.0 + xi as f32, 10.0);
         click_tool(&ctx, &mut win, pos);
         if !win.address.state.open {
             clicked_go = true;
