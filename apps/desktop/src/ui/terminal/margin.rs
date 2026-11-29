@@ -261,8 +261,10 @@ pub(in crate::ui) fn paint(
 
     // 按段循环而非按逻辑行：软折时一条逻辑行占多段，正文按段序号算 y，边栏
     // 必须同口径（否则行号 / 提示符 / 当前行条带与正文错行）。
-    // 行号 / 时间戳 / 提示符 / 折叠头 / 当前行底色只在**首段**画（用户裁定），
-    // `~` 续行标记画在软折续段上；软折关时 seg 恒等（每段==一行），像素不变。
+    // 原版实拍口径（owner 多次裁定后定稿）：时间戳每行都画；真换行行号递增、
+    // 行尾空白；软折续段时间戳照常、行号画 `-`、符号列全空，`~` 不再画。
+    // 本逻辑行后面还有段 = 软折未结束，行尾画青色折返箭头；末段即真换行结尾。
+    // `┐`/`┘` 是可折叠标记，归 folds，这里不动。软折关时 seg 恒等。
     for (seg_idx, seg) in segments.iter().enumerate() {
         let Some(line) = image.lines.get(seg.line) else {
             continue;
@@ -298,10 +300,10 @@ pub(in crate::ui) fn paint(
                 band,
             );
         }
-        // 行号 / 时间戳只在首段画（续段那一行边栏留空，避免重复号码），且
-        // 两列共用上面的 `written` 判据——同一刻出现、同一刻消失。关掉时间戳
-        // 只影响那一列本身，已输出行的行号照常画。
-        if written && !soft_cont {
+        // 时间戳每一行都画（软折续段与所属逻辑行同源，同一个时间戳重复）；
+        // 行号真换行递增，软折续段画 `-` 占位。两列仍共用 `written` 上界：
+        // 事实窗口没写过的空行一起留空。关掉时间戳只砍那一列。
+        if written {
             if m.timestamp {
                 if let Some(epoch) = stamped {
                     painter.text(
@@ -318,7 +320,7 @@ pub(in crate::ui) fn paint(
                 painter.text(
                     egui::pos2(area.min.x + met.num_right, y),
                     Align2::RIGHT_TOP,
-                    format!("{}", abs + 1),
+                    if soft_cont { "-".to_string() } else { format!("{}", abs + 1) },
                     font.clone(),
                     if is_current { current_col } else { number_col },
                 );
@@ -350,9 +352,22 @@ pub(in crate::ui) fn paint(
         if m.symbol {
             let cx = area.min.x + met.sym_center;
             let cy = y + cell_h * 0.5;
-            // `~` 续行标记：软折开时画在 soft_continued 段（wrap column 处），
-            // 否则沿用内核硬折 wraps。提示符 `›` 只画在首段。
-            let cont = soft_cont || (!wrap_cfg.enabled && is_wrapped(snap, abs));
+            // 行尾折返箭头（↵）：本逻辑行后面还有段 = 软折未结束，画在行尾；
+            // 真换行（末段）行尾空白。青色 wrap 色、纯手绘线段，不依赖字形。
+            if segments.get(i + 1).is_some_and(|next| next.line == seg.line) {
+                let x = area.max.x - cell_h * 0.35;
+                let (top, bot, w) = (cy - cell_h * 0.28, cy + cell_h * 0.28, cell_h * 0.18);
+                let stroke = egui::Stroke::new((cell_h * 0.07).max(1.0), wrap_col);
+                painter.add(egui::Shape::line(
+                    vec![egui::pos2(x - w, top), egui::pos2(x, top), egui::pos2(x, bot)],
+                    stroke,
+                ));
+                painter.add(egui::Shape::line(
+                    vec![egui::pos2(x - w, bot), egui::pos2(x, bot), egui::pos2(x - w, bot - w)],
+                    stroke,
+                ));
+            }
+            // 软折续段符号列留空；提示符 `›` 与硬折 `~` 只画在真正的逻辑行上。
             if !soft_cont && is_prompt(snap, abs) {
                 // `›`：两条线段，不依赖字体有没有这个字形（同会话树的做法）。
                 let h = cell_h * 0.26;
@@ -365,8 +380,8 @@ pub(in crate::ui) fn paint(
                     ],
                     egui::Stroke::new((cell_h * 0.07).max(1.0), prompt_col),
                 ));
-            } else if cont {
-                // `~`：换行续行。ASCII 波浪号哪个字体都有，直接排字。
+            } else if !soft_cont && !wrap_cfg.enabled && is_wrapped(snap, abs) {
+                // `~`：内核硬折续行（自己的行号+时间戳），不是软折续段。
                 painter.text(
                     egui::pos2(cx, cy),
                     Align2::CENTER_CENTER,
@@ -428,7 +443,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        let out = ctx_run_margin(&image, &snap, &m, &met, &font, raw.clone());
+        let out = ctx_run_margin(&image, &snap, &m, &met, &font, raw.clone(), term_app::wrap::WrapConfig::char_default(false));
         // 从一帧里取某一列的文字（时间戳 / 行号）。
         let texts = |out: &egui::FullOutput, stamp: bool| -> Vec<String> {
             out.shapes
@@ -477,9 +492,34 @@ mod tests {
         let mut m_off = MarginState::default();
         m_off.timestamp = false;
         let met_off = MarginMetrics::new(&m_off, 10.0, snap.rows as i64 - 1);
-        let out_off = ctx_run_margin(&image, &snap, &m_off, &met_off, &font, raw);
+        let out_off = ctx_run_margin(&image, &snap, &m_off, &met_off, &font, raw.clone(), term_app::wrap::WrapConfig::char_default(false));
         assert!(texts(&out_off, true).is_empty(), "时间戳关掉就一列都不画");
         assert_eq!(texts(&out_off, false), vec!["1", "2"], "已输出行的行号照常画，未来行仍留空");
+
+        // 原版实拍定稿：软折续段时间戳照常、行号画 `-`、符号列全空（无 `~` /
+        // 无连接线）；未结束行尾画青色折返箭头，真换行行尾空白。
+        let mut v = term_core::vt::Terminal::new(80, 4, 100);
+        v.stamp_row(3_723);
+        v.process(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n");
+        v.stamp_row(3_724);
+        v.process(b"second\r\n");
+        let s = v.snapshot(1);
+        let img = s.to_screen_image();
+        let out_s = ctx_run_margin(&img, &s, &m, &met, &font, raw, term_app::wrap::WrapConfig::char_default(true));
+        let all: Vec<String> = out_s.shapes.iter().filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()), _ => None,
+        }).collect();
+        assert_eq!(all.iter().filter(|t| t.starts_with('[')).count(), 3, "软折续段时间戳照常画");
+        assert_eq!(all.iter().filter(|t| t.chars().all(|c| c.is_ascii_digit())).count(), 2, "真换行行号递增");
+        assert_eq!(all.iter().filter(|t| t.as_str() == "-").count(), 1, "软折续段行号画 `-`");
+        assert!(!all.iter().any(|t| t == "~"), "不再画 `~`");
+        let y0 = out_s.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with('[') => Some(t.pos.y), _ => None,
+        }).unwrap();
+        let arrows = |y: f32| out_s.shapes.iter().filter(|c| matches!(&c.shape,
+            egui::Shape::Path(p) if p.points.iter().any(|pt| pt.y >= y && pt.y < y + 20.0))).count();
+        assert_eq!(arrows(y0), 2, "未结束行尾画折返箭头（两段折线）");
+        assert_eq!(arrows(y0 + 20.0), 0, "末段/真换行行尾空白");
     }
 
     /// 跑一帧真实 `paint`，把这一帧的图元交回断言（与 `marks_tests::drawn` 同型）。
@@ -490,6 +530,7 @@ mod tests {
         met: &MarginMetrics,
         font: &egui::FontId,
         raw: egui::RawInput,
+        wrap_cfg: term_app::wrap::WrapConfig,
     ) -> egui::FullOutput {
         let ctx = egui::Context::default();
         ctx.run(raw, |ctx| {
@@ -507,7 +548,7 @@ mod tests {
                     &Folds::new(),
                     font,
                     None,
-                    term_app::wrap::WrapConfig::char_default(false),
+                    wrap_cfg,
                 );
             });
         })
