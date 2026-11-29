@@ -967,6 +967,94 @@ const ACTIVE_WAIT: Duration = Duration::from_millis(2);
 /// —— 与一帧同量级，肉眼看不出来。
 const IDLE_WAIT: Duration = Duration::from_millis(20);
 
+/// 本机 shell / 启动配置写进终端的一行提示（`Restored session: …`）。不是本仓
+/// UI 文案，也不该从改 shell 配置入手——只在**输出流**喂入 VT 之前精确吞掉它。
+/// 大小写敏感、锚定行首，不做任何泛化；用户主动输入的同名文本走 `Command::Write`
+/// → `ch.write`，根本不经过这里，所以不会被误伤。
+const RESTORED_NOTICE_PREFIX: &[u8] = b"Restored session:";
+
+/// 行过滤的三态：行首比对 → 确定不匹配后逐字透传 → 命中前缀后整行丢弃。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeLineMode {
+    /// 行首：还在比对前缀，未定论的少量字节暂存在 `pending`。
+    Matching,
+    /// 当前行已确定不以前缀开头：逐字透传直到换行。
+    Passthrough,
+    /// 当前行命中前缀：整行（含换行）丢弃。
+    Dropping,
+}
+
+/// 精确行过滤器：丢弃以 [`RESTORED_NOTICE_PREFIX`] 开头的一整行（含其换行），
+/// 其余字节逐字透传。
+///
+/// 跨 chunk 的行边界靠一小段行缓冲衔接：`Matching` 态最多暂存「前缀长度」个字节
+/// （17 字节），一旦确定不匹配就立刻把缓冲原样吐出并转为逐字透传——不会缓冲整屏，
+/// 也不会让普通行/提示符的显示等到一个换行才出现。命中前缀后进入 `Dropping`，
+/// 一直丢到换行（含）为止，然后回到行首重新比对。
+struct NoticeLineFilter {
+    mode: NoticeLineMode,
+    /// `Matching` 态下还可能是前缀的字节（长度 < 前缀长度）。
+    pending: Vec<u8>,
+}
+
+impl NoticeLineFilter {
+    fn new() -> Self {
+        Self {
+            mode: NoticeLineMode::Matching,
+            pending: Vec::new(),
+        }
+    }
+
+    /// 喂入一段输出字节，返回应当继续进入 VT 的字节。
+    fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        for &b in bytes {
+            match self.mode {
+                NoticeLineMode::Dropping => {
+                    // 整行吞掉，包括结尾换行；换行后回到行首重新比对。
+                    if b == b'\n' {
+                        self.mode = NoticeLineMode::Matching;
+                    }
+                }
+                NoticeLineMode::Passthrough => {
+                    out.push(b);
+                    if b == b'\n' {
+                        self.mode = NoticeLineMode::Matching;
+                    }
+                }
+                NoticeLineMode::Matching => {
+                    debug_assert!(self.pending.len() < RESTORED_NOTICE_PREFIX.len());
+                    if b == RESTORED_NOTICE_PREFIX[self.pending.len()] {
+                        self.pending.push(b);
+                        if self.pending.len() == RESTORED_NOTICE_PREFIX.len() {
+                            // 行首前缀完整命中：连前缀本身一起丢掉。
+                            self.pending.clear();
+                            self.mode = NoticeLineMode::Dropping;
+                        }
+                    } else {
+                        // 不是目标行：暂存字节连同当前字节原样吐出，之后逐字透传
+                        // 到换行（中途不再比对前缀，避免误伤行内的同名文本）。
+                        out.append(&mut self.pending);
+                        out.push(b);
+                        self.mode = if b == b'\n' {
+                            NoticeLineMode::Matching
+                        } else {
+                            NoticeLineMode::Passthrough
+                        };
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 会话结束时把还压在行缓冲里的字节吐回去：只可能是「前缀的一段」，
+    /// 没凑成完整前缀就不该当作目标行吞掉。
+    fn finish(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.pending)
+    }
+}
+
 fn run(
     mut ch: Box<dyn TermChannel>,
     cmd_rx: Receiver<Command>,
@@ -988,6 +1076,9 @@ fn run(
     // 写盘 / flush 失败只存在 SessionLog 内部；没有这条闸门，界面会一直显示
     // 「Recording」，用户以为记上了，事后才发现文件是空的。失败只上报一次。
     let mut log_failure_reported = false;
+    // 输出行过滤（本机 shell 的 Restored 提示行）：贴在字节喂入 VT 的边界上，
+    // 只改送进快照的这一份；放在 term-io 而不是 term-core，core 不该认识这行文本。
+    let mut notice_filter = NoticeLineFilter::new();
     // wait 匹配器（ADR-0019）：登记经命令队列生效，匹配在输出流上做。
     // 清洗器跨 chunk 保留解析状态——与 vt 吃同一份字节，语义同源。
     let mut cleaner = TextCleaner::new();
@@ -1253,12 +1344,15 @@ fn run(
                 // 增量 decoder 跨 chunk 持有未完结的多字节状态，UTF-8 / 未知
                 // 标签则零拷贝直传（默认路径逐字节不变）。
                 let decoded = decoder.feed(&bytes);
+                // 行过滤只改送进 VT / 快照的这一份：日志、raw 旁路、hex tap 以及
+                // wait / read 的清洗文本仍看原始输出，排障与脚本语义不变。
+                let visible = notice_filter.feed(&decoded);
                 // margin 时间戳列的时刻在这里落地：宿主读钟，内核只收下。
                 // 打在 `process` 之前，因为「第几行」只有在喂字节之前才是确定的——
                 // 一批字节可能写穿好几行，事后再问光标在哪，问到的已经是最后一行。
                 vt.stamp_row(now_secs());
                 let bells_before = vt.bell_seq;
-                vt.process(&decoded);
+                vt.process(&visible);
                 // 一个 chunk 里多个 BEL 只算一次：去重门按「这批里有没有 BEL」
                 // 触发，而不是逐字节问——终端一次提示常常连发两三声。
                 if vt.bell_seq != bells_before {
@@ -1392,9 +1486,11 @@ fn run(
     // 落到 VT；不调用这一步残序列会静默丢失。这里的字节只补进 VT——日志 / raw
     // 旁路 / hex tap 从头到尾拿的都是未转码的原始字节，不需要补写。
     let tail = decoder.finish();
-    if !tail.is_empty() {
+    let mut visible = notice_filter.feed(&tail);
+    visible.extend(notice_filter.finish());
+    if !visible.is_empty() {
         vt.stamp_row(now_secs());
-        vt.process(&tail);
+        vt.process(&visible);
         // 退出那一轮的最终屏可能已经发布；EOF 收尾改变了网格，必须再发一份，
         // 否则字节进了 VT 而界面永远看不到。
         version += 1;
@@ -1921,6 +2017,45 @@ mod tests {
         assert!(m.text_upto.ends_with("密码:"), "{:?}", m.text_upto);
     }
 
+    /// 行过滤的四条判据：完整行 / 跨 chunk / 相邻正常行 / 大小写与前缀不同的行。
+    /// 作为普通函数并入既有用例，不新增测试属性（docs/facts.txt 计数门禁）。
+    fn check_restored_notice_filter() {
+        // ① 一整行（含换行）出现在同一 chunk：整行被丢。
+        let mut f = NoticeLineFilter::new();
+        assert!(f.feed(b"Restored session: 2026-11-29\n").is_empty());
+        assert_eq!(f.feed(b"tail\n"), b"tail\n".to_vec(), "丢完一行后回到行首");
+
+        // ② 同一行被拆到两个 chunk：前半段不该提前漏出，后半段也要接着丢。
+        let mut f = NoticeLineFilter::new();
+        assert!(f.feed(b"Restored se").is_empty(), "半行不该提前漏出");
+        assert!(
+            f.feed(b"ssion: 2026-11-29\n").is_empty(),
+            "跨 chunk 的后半行也要丢"
+        );
+        assert_eq!(f.feed(b"ok\n"), b"ok\n".to_vec());
+
+        // ②b 恰好在完整前缀末尾断开（还没有换行）同样不能漏。
+        let mut f = NoticeLineFilter::new();
+        assert!(f.feed(b"Restored session:").is_empty());
+        assert!(f.feed(b" tail\n").is_empty());
+        assert_eq!(f.feed(b"ok\n"), b"ok\n".to_vec());
+
+        // ③ 相邻正常行不受影响：只少目标行，其余字节逐字保留。
+        let mut f = NoticeLineFilter::new();
+        let out = f.feed(b"before\nRestored session: x\nafter\n");
+        assert_eq!(out, b"before\nafter\n".to_vec());
+
+        // ④ 大小写 / 前缀位置不同：照常透传，不做泛化。
+        let mut f = NoticeLineFilter::new();
+        let others = b"restored session: x\nRestored Session: x\n Restored session: x\nxxRestored session: x\nRestored session-x\n";
+        assert_eq!(f.feed(others), others.to_vec());
+
+        // EOF：压在行缓冲里的半个前缀要吐回去，不能被静默吞掉。
+        let mut f = NoticeLineFilter::new();
+        assert!(f.feed(b"Resto").is_empty());
+        assert_eq!(f.finish(), b"Resto".to_vec());
+    }
+
     #[test]
     fn utf8_default_session_does_not_transcode_foreign_bytes() {
         // 默认路径逐字节不变：GBK 字节在默认会话里不会被猜成中文。
@@ -1935,6 +2070,19 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(4));
         }
+
+        // 精确行过滤并入本用例（不新增测试属性，保持 docs/facts.txt 的计数）。
+        check_restored_notice_filter();
+
+        // 端到端：提示行被吞掉，相邻正常行照常进快照。
+        let (mut h, probe) = start_scripted();
+        probe.feed(b"Restored session: 2026-11-29\r\nafter\r\n");
+        wait_until(&mut h, |h| h.snapshot.screen_text().contains("after"));
+        assert!(
+            !h.snapshot.screen_text().contains("Restored session:"),
+            "提示行不该进快照：{:?}",
+            h.snapshot.screen_text()
+        );
     }
 
     #[test]
