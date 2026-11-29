@@ -291,9 +291,9 @@ fn tab_menu_items(groups: &[(&'static str, usize, bool)]) -> Vec<Item> {
         Item::Action { label: "Duplicate Session", id: menu_id("Duplicate Session") },
         Item::Action { label: "Duplicate SSH Channel", id: menu_id("Duplicate Session") },
         Item::Separator,
-        // 6/7. Copy Session Name / Copy Session Url
+        // 6/7. Copy Session Name / Copy Session Url（文案与纯层菜单表同一大小写）
         Item::Action { label: "Copy Session Name", id: menu_id("Copy Session Name") },
-        Item::Action { label: "Copy Session URL", id: menu_id("Copy Session URL") },
+        Item::Action { label: "Copy Session Url", id: menu_id("Copy Session Url") },
         Item::Separator,
         // 8/9. Reconnect Session / Save Session
         Item::Action { label: "Reconnect Session", id: menu_id("Reconnect Session") },

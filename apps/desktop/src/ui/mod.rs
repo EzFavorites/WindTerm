@@ -741,11 +741,12 @@ pub use tab::Tab;
 // 菜单树本身是纯数据，已迁到 `app/menu.rs`（R3 / ）。本文件只剩绘制：
 // 点击把命令 ID 交给 `dispatch`，未接线的项由 `capability` 判定并置灰。
 
-/// 连着的时候把裸 `Return` 从全局快捷键门控前暂时摘走。
+/// 把裸 `Return` 从全局快捷键门控前暂时摘走（只在调用点确认安全时）。
 ///
 /// `Return` 在快捷键表里绑着 `ReconnectSession`：已连接时这枚键必须照常
-/// 送进 PTY（`\r`），不能被全局快捷键先吃掉去重连。只摘「无修饰的按下」，
+/// 送进 PTY（`\r`），不能被全局快捷键先吃掉。只摘「无修饰的按下」，
 /// 随后由 `unpark_enter` 原样放回——门控之后、终端吃键之前，PTY 收得到。
+/// 锁屏 / 模态 / 输入框聚焦 / 断开提示带可见时**不摘**：那些读者要靠它。
 pub(in crate::ui) fn park_enter(ctx: &egui::Context) -> Vec<egui::Event> {
     let mut parked = Vec::new();
     ctx.input_mut(|i| {
@@ -801,13 +802,19 @@ impl TerminalWindow {
         // 帧首前置阶段：锁屏边界 / 模态键盘 / 全局快捷键门控 / prefs 版本号，
         // 全部收在 shell/pre_update_gate.rs（本文件守 500 代码行上限，不再加行）。
         // 返回 true = 锁屏已画出，本帧到此为止。
-        // Return 在快捷键表里绑着 ReconnectSession。已连接时这枚键必须照常
-        // 进 PTY，不能被它吃掉；而这里的 tab.session 还可能是上一帧的旧值，
-        // 所以不靠连接态判断——门控前一律摘走裸 Return，门控后原样放回。
-        // 断开态由 draw_disconnect_banner（同一个显示判据）消费它并重连。
-        let parked_enter = park_enter(ctx);
+        // Return 在快捷键表里绑着 ReconnectSession。连接态这枚键必须进 PTY，
+        // 所以只在前置门控期间摘走它，让全局快捷键看不到；门控后原样放回。
+        // 但锁屏提交 / 确认弹窗 CANCEL_DEFAULT / 输入框都在门控里读 Enter，
+        // 断开提示带也要靠全局快捷键重连——这四种情况下**不许摘**，否则它们
+        // 全收不到键，或放回的键穿透模态进 PTY。
+        let park = !self.view.lock.locked
+            && !self.modal_dialog_open()
+            && !ctx.wants_keyboard_input()
+            && !self.disconnect_banner_visible(ctx);
+        let parked_enter = if park { park_enter(ctx) } else { Vec::new() };
         let locked = self.pre_update_gate(ctx);
-        unpark_enter(ctx, parked_enter);
+        // 门控自身可能刚锁屏或弹出模态：那一帧不放回，避免穿透。
+        if !locked && !self.modal_dialog_open() { unpark_enter(ctx, parked_enter); }
         if locked { return; }
         apply_ui_style(ctx, &self.palette);
         // `install` 返回 `true` = 这一帧才把新字形定义交给 egui，它下一帧才
@@ -1037,7 +1044,8 @@ impl TerminalWindow {
         }
 
         // 断开态顶部提示带：只在活动标签断开时画，占终端区顶部自己的一行。
-        // 回车入口在 `draw_notice` 里抢先处理，按钮入口在这条带里。
+        // 回车与按钮两个入口都在这条带里，且与显示判据共用同一份条件，
+        // 已连接时这函数一个输入事件都不碰（见 notice.rs）。
         self.draw_disconnect_banner(ctx);
 
         // 右带已在两条竖带那里一起声明（见上）。
