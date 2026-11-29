@@ -2,9 +2,8 @@
 //! 偏好版本号同步。
 //!
 //! 这些事过去散在 `mod.rs::draw` 顶部，顺序还不对——`handle_global_shortcuts`
-//! 和 `sync_remote_sysmon` 都跑在 `lock.locked` 判断之前，锁着的时候快捷键照样
-//! 开火、远端 Sysmon 照样采样。收口到一处之后，`draw` 顶部只剩一次调用，
-//! 锁屏成为真正的输入边界（只让 `draw_lock` 处理自己的键）。
+//! 跑在 `lock.locked` 判断之前，锁着的时候快捷键照样开火。收口到一处之后，
+//! `draw` 顶部只剩一次调用，锁屏成为真正的输入边界（只让 `draw_lock` 处理自己的键）。
 
 use eframe::egui;
 
@@ -29,12 +28,11 @@ impl TerminalWindow {
             self.drain_script_activated();
             self.poll_script();
             self.poll_script_panel();
-            // 锁屏是输入边界：不派发全局快捷键、不吞键、不采样远端 Sysmon。
+            // 锁屏是输入边界：不派发全局快捷键、不吞键。
             // 密码框需要的 Enter 与字符由 `draw_lock` 自己处理。
             self.draw_lock(ctx);
             return true;
         }
-        self.sync_remote_sysmon(ctx);
         self.confirm_pre_update(ctx);
         self.paste_pre_update(ctx);
         self.handle_global_shortcuts(ctx);

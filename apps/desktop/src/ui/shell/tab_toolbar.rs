@@ -30,13 +30,10 @@
 
 use crate::ui::*;
 use eframe::egui;
-use std::sync::{Arc, Mutex, OnceLock};
 use term_app::action::Action;
 use term_app::dock::PanelId;
 use term_app::shell::ShellAction;
-use term_core::session::{Protocol, SessionConfig};
 use term_core::theme::CHROME_SCALE;
-use term_session::sysmon::{fmt_bytes, fmt_uptime};
 
 /// 细带高度（视觉基线 2× 图约 50px → 25pt）。过滤激活也用这一个高度。
 pub(in crate::ui) const TAB_TOOLBAR_H: f32 = 25.0;
@@ -112,23 +109,6 @@ fn current_reading() -> crate::sysmon_sample::Reading {
     }
 }
 
-/// 远端读数：夹具里没有真会话，宁可画 `—`，不编假数字。
-fn remote_reading() -> Option<crate::sysmon_sample::Reading> {
-    if crate::ui::harness::fixture_mode() {
-        None
-    } else {
-        crate::sysmon_remote::reading()
-    }
-}
-
-/// R 方块的文字。`off` 时用 `—`：这是「没开远端」，不是「远端占用 0%」。
-fn remote_text(on: bool, reading: Option<&crate::sysmon_sample::Reading>) -> String {
-    if !on {
-        return "—".to_string();
-    }
-    reading.map_or_else(|| "—".to_string(), |r| term_session::sysmon::fmt_pct(r.cpu_pct))
-}
-
 /// 三段文字一次性算好：命中区宽度与绘制都读它，避免两帧采样不一致。
 fn readout_segments(reading: &crate::sysmon_sample::Reading) -> [Segment; 3] {
     let time = if reading.hhmm.is_empty() {
@@ -188,36 +168,6 @@ fn chip(
     );
 }
 
-/// 远端源的稳定键：会话身份每次重连都会变，但「同一台机器」不该因此清读数；
-/// 反过来 host / user / port 任一变了就是另一台机器，上一台的读数必须丢弃。
-fn remote_target_key(config: &SessionConfig) -> String {
-    format!("{}@{}:{}", config.username, config.host, config.port)
-}
-
-/// 上次采样的远端目标。`None` = 开关关着 / 没有合法目标。进程级状态与
-/// `sysmon_remote` 的快照同源：两者都由这条路径统一作废，不留半个真相。
-static LAST_TARGET: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-
-fn last_target() -> &'static Mutex<Option<String>> {
-    LAST_TARGET.get_or_init(|| Mutex::new(None))
-}
-
-/// 目标变化时清掉快照与节流时戳（后者让新目标能立刻采，不用等 5 秒）。
-/// 返回是否真的变了；同一台机器每帧调用也不会反复清。
-fn set_remote_target(key: Option<&str>) -> bool {
-    let changed = match last_target().lock() {
-        Ok(mut last) if last.as_deref() != key => {
-            *last = key.map(str::to_owned);
-            true
-        }
-        _ => false,
-    };
-    if changed {
-        crate::sysmon_remote::clear();
-    }
-    changed
-}
-
 /// 原版 sysmon 悬浮表：`Area` + `Order::Tooltip`，细边框 / 深色底 / 等宽小字。
 /// 文本与色档都来自 `sysmon_sample::hover_rows`，这里只排格、描边、落笔。
 fn draw_sysmon_hover(ctx: &egui::Context, at: egui::Pos2, reading: &crate::sysmon_sample::Reading) {
@@ -248,62 +198,6 @@ fn draw_sysmon_hover(ctx: &egui::Context, at: egui::Pos2, reading: &crate::sysmo
 }
 
 impl TerminalWindow {
-    /// 每帧调一次：开关开着且活动 tab 是**握着凭据的内置 SSH** 时，请求一次
-    /// 非阻塞远端采样。节流与「上一轮还在飞」由 `sysmon_remote::request` 自己管，
-    /// 这里只负责把 `SessionConfig` + 内存凭据拼成连接参数。
-    ///
-    /// 系统 `ssh` 子进程没有凭据副本、本地 shell 就是宿主，两者都不发命令，
-    /// 远端读数保持 `—`。夹具模式也绝不连网，截图才能逐字节稳定。
-    pub(in crate::ui) fn sync_remote_sysmon(&self, ctx: &egui::Context) {
-        if !self.view.sysmon_remote {
-            set_remote_target(None);
-            return;
-        }
-        let Some(tab) = self.tabs.get(self.active_slot()) else {
-            set_remote_target(None);
-            return;
-        };
-        if tab.config.protocol != Protocol::Ssh || !tab.config.builtin_ssh || tab.session.is_none()
-        {
-            // 换了数据源就不能留上一台机器的数字——那是「看起来有数据」的假读数。
-            set_remote_target(None);
-            return;
-        }
-        let Some(auth) = tab.auth.clone() else {
-            set_remote_target(None);
-            return;
-        };
-        // 目标一换就清快照 + 节流时戳：否则新机器的头几帧还在显示上一台的数字，
-        // 而且 5 秒节流会拖到新目标第一次采样。会话身份会随重连变，故用 host/user/port。
-        set_remote_target(Some(&remote_target_key(&tab.config)));
-        if crate::ui::harness::fixture_mode() {
-            return;
-        }
-        if crate::sysmon_remote::target_for(&tab.config.system).is_none() {
-            set_remote_target(None);
-            return;
-        }
-        // 与连接时同一份参数拼装（ProxyJump / 代理链 / 主机密钥），不另写一套；
-        // 会话已经连上，TOFU 允许沿用那次已接受的主机。
-        let opts = match crate::ui::dialogs::ssh_ask::options_for(
-            &tab.config,
-            auth,
-            term_ssh::HostKeyPolicy::Tofu,
-        ) {
-            Ok(opts) => opts,
-            Err(_) => {
-                set_remote_target(None);
-                return;
-            }
-        };
-        let ctx = ctx.clone();
-        crate::sysmon_remote::request(
-            opts,
-            &tab.config.system,
-            Arc::new(move || ctx.request_repaint()),
-        );
-    }
-
     /// 本条工具条的高度：过滤激活也不变，恒为 [`TAB_TOOLBAR_H`]（25pt）。
     /// 保留这个方法是为了让调用方不必知道「高度恒定」这件事；分屏每片都得到同一个值。
     pub(in crate::ui) fn tab_toolbar_height(
@@ -405,53 +299,19 @@ impl TerminalWindow {
                 draw_sysmon_hover(ui.ctx(), egui::pos2(hit.left(), hit.bottom()), &reading);
             }
 
-            // 展开态左端多一枚 R 方块：它是监控源开关，有独立的命中区与 ID，
-            // 与「点读数条收起细带」互不抢。收起态不画，基线一个像素都不动。
-            let remote = expanded.then(remote_reading).flatten();
-            let r_text = remote_text(self.view.sysmon_remote, remote.as_ref());
-            let r_rect = if expanded {
-                Some(remote_chip_rect(ui, sysmon_left, hit, &r_text))
-            } else {
-                None
-            };
-            let r_id = match pane_salt {
-                Some(p) => egui::Id::new(("sysmon_remote", p)),
-                None => egui::Id::new("sysmon_remote"),
-            };
-            let r_resp = r_rect.map(|r| ui.interact(r, r_id, egui::Sense::click()));
-            let r_detail = remote.map_or_else(String::new, |r| {
-                format!(
-                    "\nRemote uptime: {}\nRemote net: {}/{}",
-                    fmt_uptime(r.uptime_secs),
-                    fmt_bytes(r.net_rx_bytes),
-                    fmt_bytes(r.net_tx_bytes)
-                )
-            });
-
+            // 读数条只画 T/C/M 三段：R 方块已按 owner 要求移除，左端不再挂任何
+            // 远端源开关（没有 chip、没有命中区、没有派发）。
             if let Some(segs) = segs {
                 self.draw_sysmon_readout(ui, rect, &segs, resp.hovered());
             } else {
                 self.draw_sysmon_button(ui, rect, resp.hovered(), self.tr("Sysmon"));
             }
-            if let (Some(rr), Some(hover)) = (r_rect, r_resp.as_ref().map(|x| x.hovered())) {
-                self.draw_remote_chip(ui, rr, self.view.sysmon_remote, &r_text, hover);
-            }
 
-            if resp.hovered() || r_resp.as_ref().is_some_and(|x| x.hovered()) {
+            if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if resp.clicked() {
                 self.dispatch_action(Action::Shell(ShellAction::TogglePanel(PanelId::Sysmon)));
-            }
-            if r_resp.as_ref().is_some_and(|x| x.clicked()) {
-                self.dispatch_action(Action::Shell(ShellAction::ToggleSysmonRemote));
-            }
-            if let Some(resp) = r_resp {
-                resp.on_hover_text(format!(
-                    "Remote Sysmon: {}{}",
-                    if self.view.sysmon_remote { "on" } else { "off" },
-                    r_detail
-                ));
             }
         }
 
@@ -462,49 +322,6 @@ impl TerminalWindow {
                 self.apply_filter_on(session, term_app::vocab::FilterAction::Toggle);
             }
         }
-    }
-
-    /// 一枚 R 方块 + 远端 CPU 读数，贴在三段读数条左侧。
-    fn draw_remote_chip(
-        &self,
-        ui: &mut egui::Ui,
-        rect: egui::Rect,
-        on: bool,
-        text: &str,
-        hovered: bool,
-    ) {
-        let p = ui.painter();
-        p.rect_filled(
-            rect,
-            2.0,
-            crate::theme::chrome(if hovered {
-                CHROME_SCALE.hover
-            } else {
-                CHROME_SCALE.tab
-            }),
-        );
-        let font = egui::FontId::monospace(FONT_PT);
-        let dark = crate::theme::chrome(CHROME_SCALE.line);
-        let colour = if on {
-            system_colour()
-        } else {
-            crate::theme::chrome(CHROME_SCALE.text)
-        };
-        chip(
-            p,
-            egui::pos2(rect.left() + CHIP * 0.5, rect.center().y),
-            "R",
-            colour,
-            dark,
-            &font,
-        );
-        p.text(
-            egui::pos2(rect.left() + CHIP + 4.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            text,
-            font,
-            colour,
-        );
     }
 
     /// 收起态：右端一枚**无边框**的 `Sysmon` 文字按钮。hover 只出底色
@@ -609,23 +426,6 @@ fn readout_rect_for(
     segs: &[Segment],
 ) -> egui::Rect {
     readout_rect(rect, min_left, segments_width(ui, segs).max(READOUT_W))
-}
-
-/// R 方块的矩形：贴在读数条左边，宽度随读数文字走；窄条时停在 `min_left`，
-/// 绝不越过 `Filter` 按钮。
-fn remote_chip_rect(
-    ui: &egui::Ui,
-    min_left: f32,
-    strip: egui::Rect,
-    text: &str,
-) -> egui::Rect {
-    let text_w = label_width(ui, text, &egui::FontId::monospace(FONT_PT));
-    let w = CHIP + 4.0 + text_w + GAP;
-    let left = (strip.left() - w - 2.0).max(min_left);
-    egui::Rect::from_min_max(
-        egui::pos2(left, strip.top()),
-        egui::pos2(left + w, strip.bottom()),
-    )
 }
 
 /// 收起态按钮的矩形：按 `Sysmon` 文字自然宽度 + 左右留白，右对齐。
