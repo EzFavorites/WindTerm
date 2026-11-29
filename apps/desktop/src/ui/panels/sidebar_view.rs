@@ -25,10 +25,6 @@ use crate::ui::*;
 use term_app::dock::PanelId;
 use term_core::theme::CHROME_SCALE;
 
-/// 标题带高度。实测 2× 图 42px。
-const TITLE_H: f32 = 21.0;
-/// 筛选行高度（含它下面那条分隔线）。实测标题带下沿到分隔线 29px。
-const FILTER_H: f32 = 29.0;
 /// 树行高（分组头与会话行同高）。实测视觉基线相邻两行中心距 23.5px。
 const ROW_H: f32 = 24.0;
 /// 分隔线到第一行之间的留白。
@@ -41,8 +37,16 @@ impl TerminalWindow {
         let dim = text_col.gamma_multiply(0.62);
 
         // 底色：与菜单栏 / 终端 / 状态栏同一个 #1C1C1C。
+        //
+        // 只铺**正文区**，不能铺 `ui.max_rect()`。停靠态的标题带与齿轮由容器
+        // `dock_panel_ui` 先画进 chrome 子 Ui，再 `advance_cursor_after_rect`
+        // 把光标推到正文起点；`max_rect()` 仍是整块面板（含标题带），在这里铺
+        // 满会把刚画好的「蓝方块 + Session + 齿轮 + ×」整条盖掉。浮动态没有
+        // 容器 chrome，此时 `available_rect_before_wrap()` 就是整块面板，底色
+        // 照旧铺满，不会 regress。
+        let body = ui.available_rect_before_wrap();
         ui.painter()
-            .rect_filled(ui.max_rect(), 0.0, crate::theme::chrome(s.nav));
+            .rect_filled(body, 0.0, crate::theme::chrome(s.nav));
 
         // **先把纵向间距清零**：标题带 / 筛选行 / 树行三条高度都是实测常量，
         // 中间只要掺进一次 `item_spacing.y`（全局 3），后面每一行都会整体下移，

@@ -492,39 +492,48 @@ const FOOT_BTN_W: f32 = 16.0;
 const FOOT_BTN_PITCH: f32 = 18.0;
 
 /// 三颗图标都用绘图原语画，不依赖夹具字体里有没有这些字形（同路径栏的 `⋮`）。
+///
+/// 参考图是三颗彼此协调的小图标：① 文件夹轮廓 + 文件夹**内部**朝右的箭头
+/// （复制目录路径）；② 水滴形定位钉 + 中间带孔（同步终端文件夹）；③ 人形
+/// （头圆 + 肩部轮廓，自动同步、当前恒灰）。三者共用同一条 1px stroke，外廓
+/// 都收在 `FOOT_BTN_W` 的方盒里，视觉重心对齐同一个 `Rect::center()`。
 fn paint_footer_icon(p: &egui::Painter, r: egui::Rect, kind: usize, color: egui::Color32) {
     let stroke = egui::Stroke::new(1.0, color);
     let c = r.center();
     let line = |a: egui::Vec2, b: egui::Vec2| p.line_segment([c + a, c + b], stroke);
-    let circle = |radius: f32| {
-        p.circle(
-            c + egui::vec2(0.0, -1.0),
-            radius,
-            egui::Color32::TRANSPARENT,
-            stroke,
-        )
+    let ring = |at: egui::Vec2, radius: f32| {
+        p.circle(c + at, radius, egui::Color32::TRANSPARENT, stroke);
     };
     match kind {
-        // 文件夹 + 出箭头：Copy Directory Path To Terminal。
+        // ① 文件夹轮廓 + 内部朝右箭头。
         0 => {
-            p.rect_stroke(
-                egui::Rect::from_center_size(c + egui::vec2(-2.0, 1.0), egui::vec2(8.0, 6.0)),
-                1.0,
-                stroke,
-            );
-            line(egui::vec2(-1.0, 1.0), egui::vec2(6.0, -4.0));
-            line(egui::vec2(3.0, -4.0), egui::vec2(6.0, -4.0));
+            let folder: Vec<_> = [
+                (-6.0, -2.0), (-6.0, -3.5), (-2.0, -3.5), (-1.0, -2.0),
+                (6.0, -2.0), (6.0, 4.0), (-6.0, 4.0), (-6.0, -2.0),
+            ]
+            .iter()
+            .map(|&(x, y)| c + egui::vec2(x, y))
+            .collect();
+            p.add(egui::Shape::line(folder, stroke));
+            line(egui::vec2(-3.5, 1.0), egui::vec2(3.0, 1.0));
+            line(egui::vec2(1.0, -1.0), egui::vec2(3.0, 1.0));
+            line(egui::vec2(1.0, 3.0), egui::vec2(3.0, 1.0));
         }
-        // 定位钉：Sync Terminal Folder。
+        // ② 水滴定位钉：上圆 + 两条收拢到尖端的斜线 + 中间的孔。
         1 => {
-            circle(4.0);
-            line(egui::vec2(0.0, 3.0), egui::vec2(0.0, 7.0));
+            ring(egui::vec2(0.0, -2.0), 3.2);
+            line(egui::vec2(-2.1, 0.5), egui::vec2(0.0, 6.5));
+            line(egui::vec2(2.1, 0.5), egui::vec2(0.0, 6.5));
+            ring(egui::vec2(0.0, -2.0), 1.1);
         }
-        // 靶心钉：Automatically Sync Terminal Folder（当前恒灰）。
+        // ③ 人形：头圆 + 肩部半圆弧。
         _ => {
-            circle(5.0);
-            circle(2.0);
-            line(egui::vec2(0.0, 4.0), egui::vec2(0.0, 7.0));
+            ring(egui::vec2(0.0, -3.2), 2.0);
+            let arc = |i: i32| {
+                let t = std::f32::consts::PI * (1.0 - i as f32 / 8.0);
+                c + egui::vec2(5.0 * t.cos(), 5.0 - 4.5 * t.sin())
+            };
+            p.add(egui::Shape::line((0..=8).map(arc).collect::<Vec<_>>(), stroke));
         }
     }
 }

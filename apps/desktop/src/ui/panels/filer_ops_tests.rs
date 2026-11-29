@@ -176,3 +176,145 @@ fn filer_chrome_keys_are_translated_with_the_tsv_wording() {
         assert_eq!(t(Lang::En, key), key, "英文界面必须显示原文");
     }
 }
+
+/// 真跑一帧，把某颗底栏图标留下的图元交回断言（`marks_tests::drawn` 同型）。
+fn footer_icon_shapes(kind: usize) -> Vec<egui::Shape> {
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(120.0, 80.0),
+        )),
+        ..Default::default()
+    };
+    let out = ctx.run(input, |ctx| {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                let r = egui::Rect::from_center_size(
+                    egui::pos2(60.0, 40.0),
+                    egui::vec2(FOOT_BTN_W, FOOT_BTN_W),
+                );
+                paint_footer_icon(ui.painter(), r, kind, egui::Color32::WHITE);
+            });
+    });
+    out.shapes
+        .into_iter()
+        .map(|c| c.shape)
+        // 容器自己的透明背景 rect 不算图标图元。
+        .filter(|s| {
+            matches!(
+                s,
+                egui::Shape::Circle(_) | egui::Shape::LineSegment { .. } | egui::Shape::Path(_)
+            )
+        })
+        .collect()
+}
+
+fn shape_stroke(s: &egui::Shape) -> (f32, egui::Color32) {
+    fn solid(c: &epaint::ColorMode) -> egui::Color32 {
+        match c {
+            epaint::ColorMode::Solid(col) => *col,
+            _ => panic!("底栏图标不用 UV 渐变"),
+        }
+    }
+    match s {
+        egui::Shape::Circle(c) => (c.stroke.width, c.stroke.color),
+        egui::Shape::LineSegment { stroke, .. } => (stroke.width, solid(&stroke.color)),
+        egui::Shape::Path(p) => (p.stroke.width, solid(&p.stroke.color)),
+        _ => panic!("底栏图标不该出现这种图元：{s:?}"),
+    }
+}
+
+/// 三颗图标都按参考图重画：① 文件夹轮廓 + 内部朝右箭头；② 水滴钉 + 孔；
+/// ③ 头圆 + 肩部轮廓。三颗共用 1px stroke 与同一个视觉中心，风格必须统一。
+#[test]
+fn filer_footer_icons_match_the_reference_shapes() {
+    let folder = footer_icon_shapes(0);
+    assert!(matches!(
+        folder.iter().filter(|s| matches!(s, egui::Shape::Path(_))).count(),
+        1
+    ), "① 要有一条文件夹轮廓折线");
+    let segs: Vec<_> = folder
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::LineSegment { points, .. } => Some(*points),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(segs.len(), 3, "① 箭头 = 杆 + 两笔箭羽");
+    let tip = egui::pos2(63.0, 41.0); // 中心右侧、文件夹内部
+    for pts in &segs {
+        assert!(
+            pts.iter().any(|p| (*p - tip).length() < 0.001),
+            "箭头三笔要收敛到同一个右端点"
+        );
+    }
+    assert!(segs.iter().any(|pts| pts[0].x < tip.x), "箭头得有朝右的杆");
+    assert!(
+        !folder.iter().any(|s| matches!(s, egui::Shape::Circle(_))),
+        "① 不该是方块 + 斜向外的箭头"
+    );
+
+    let pin = footer_icon_shapes(1);
+    let rings: Vec<_> = pin
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Circle(c) => Some((c.center, c.radius)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rings.len(), 2, "② 水滴外轮廓 + 中间的孔");
+    assert!(rings.iter().any(|(_, r)| *r > 3.0), "② 要有水滴上圆");
+    assert!(rings.iter().any(|(_, r)| *r < 1.5), "② 要有中间的孔");
+    assert!(
+        rings.iter().all(|(p, _)| (*p - egui::pos2(60.0, 38.0)).length() < 0.001),
+        "② 外圆与孔必须同心"
+    );
+    let sides: Vec<_> = pin
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::LineSegment { points, .. } => Some(*points),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sides.len(), 2, "② 两条斜线收拢到水滴尖端");
+    for pts in &sides {
+        assert!(
+            (pts[0].x - pts[1].x).abs() > 1.0,
+            "② 不能退回棒棒糖的竖线"
+        );
+    }
+
+    let person = footer_icon_shapes(2);
+    assert_eq!(
+        person.iter().filter(|s| matches!(s, egui::Shape::Circle(_))).count(),
+        1,
+        "③ 头圆"
+    );
+    assert_eq!(
+        person.iter().filter(|s| matches!(s, egui::Shape::LineSegment { .. })).count(),
+        0,
+        "③ 不该有靶心那根竖线"
+    );
+    let shoulders: Vec<_> = person
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Path(p) => Some(&p.points),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shoulders.len(), 1, "③ 肩部轮廓是一条弧");
+    let arc = shoulders[0];
+    assert!(arc.len() >= 5);
+    assert!((arc[0].y - arc[arc.len() - 1].y).abs() < 0.001);
+    assert!(arc[arc.len() / 2].y < arc[0].y - 3.0, "肩部弧要向上隆起");
+
+    for shapes in [&folder, &pin, &person] {
+        for s in shapes {
+            let (width, color) = shape_stroke(s);
+            assert!((width - 1.0).abs() < 0.001, "三颗图标统一 1px stroke");
+            assert_eq!(color, egui::Color32::WHITE, "颜色由调用方统一传入");
+        }
+    }
+}
