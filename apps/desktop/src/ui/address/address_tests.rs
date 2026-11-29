@@ -520,11 +520,12 @@ fn clicking_the_panel_segment_opens_the_address_bar_anchored_on_it() {
 
     // `+` / 紧贴的 `▾` / `×` 也在这条真渲染链路上各点一次。折进本用例是为了
     // 守住 tool_bar.rs 的 4j 代码行门禁——没有新增独立用例。
-    click_tool(&ctx, &mut win, egui::pos2(28.0, 10.0));
+    // 放大图几何（工具行内 +14..35 / ▾37.5..48 / ×54..70，行框左内边距 8）。
+    click_tool(&ctx, &mut win, egui::pos2(32.0, 10.0));
     assert!(win.view.show_new_session, "+ 没有打开新建会话弹窗");
     win.view.show_new_session = false;
-    click_tool(&ctx, &mut win, egui::pos2(43.0, 10.0));
-    assert!(win.view.show_new_session, "紧贴 + 的 ▾ 没有打开新建会话弹窗");
+    click_tool(&ctx, &mut win, egui::pos2(51.0, 10.0));
+    assert!(win.view.show_new_session, "与 + 成组的 ▾ 没有打开新建会话弹窗");
     win.view.show_new_session = false;
 
     // 两条标签：× 必须让 tab 数真的少一条。只开一条时 `close_tab` 的
@@ -538,7 +539,7 @@ fn clicking_the_panel_segment_opens_the_address_bar_anchored_on_it() {
     }
     assert_eq!(win.tabs.len(), 2, "夹具前提：要两条活动 view");
     win.confirm.suppress_session = true; // 免除确认弹窗，验真关
-    click_tool(&ctx, &mut win, egui::pos2(66.0, 10.0));
+    click_tool(&ctx, &mut win, egui::pos2(70.0, 10.0));
     assert_eq!(win.tabs.len(), 1, "× 没关掉当前 view（只走了 Disconnect）");
     assert!(!win.tabs[0].auto_reconnect_blocked, "× 不该只断 PTY 留重连提示");
 }

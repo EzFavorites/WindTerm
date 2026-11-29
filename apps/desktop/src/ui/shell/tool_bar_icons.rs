@@ -10,14 +10,19 @@
 //!
 //! ```text
 //! 盒子      10.5 × 12.5    不是正方形：右上角挂符号，整坨墨迹因此偏高偏宽
-//! 上边      在 72% 处收笔   右上角整个让给符号
+//! 上边      在 62% 处收笔   右上角整个让给符号
 //! 右/左/下  通高 / 通高 / 通宽
 //! 三角切角  0.8            这个尺寸上斜切与圆角分不出来，一条折线就够
-//! 符号圆心  正压在盒子右上角，臂长 ±2.5
+//! 符号圆心  盒子右上角再往右上各让 BADGE_GAP，臂长 ±2.5
 //! ```
 //!
 //! 关键一条：**右边是通高的**。第一版把右边也截了一段（以为要给符号让位），
-//! 结果三个图标都像「撕了一角的方框」；视觉基线里符号是压在边上，不是把边断开。
+//! 结果三个图标都像「撕了一角的方框」。
+//!
+//! 第三轮逐像素对照放大图后收紧一条：符号（`+` / `×` / `○`）**独立于窗口轮廓**，
+//! 圆心从右上角外移 [`BADGE_GAP`]，轮廓上边收得更早，因此符号的任何一笔都不与
+//! 轮廓连笔、也不贴住——两者之间有可见空隙。旧实现把符号圆心钉在轮廓角上，
+//! 竖臂和轮廓右边重叠成一坨，这是 owner 点名要改的「连笔」。
 
 use crate::ui::*;
 use term_core::theme::CHROME_SCALE;
@@ -30,6 +35,15 @@ const GRIP_INK: u8 = 0x6C;
 
 /// 右上角符号的臂长（视觉基线 ±2.5）。
 pub(super) const BADGE_ARM: f32 = 2.5;
+
+/// 符号圆心相对窗口右上角的**外移量**：横向、纵向各让这么多，符号与轮廓之间
+/// 才留出可见空隙（第三轮 owner 原话「没有和按钮图形框连接的，有空隙」）。
+/// 必须大于 [`BADGE_ARM`]——否则最长那笔（加号竖臂 / 圆圈左缘）仍会压在轮廓
+/// 右边上，连成一体。测试在 `tool_bar.rs` 里按图元坐标判据钉住这一点。
+pub(super) const BADGE_GAP: f32 = 3.0;
+
+/// 轮廓上边的收笔位置（占宽度）。让开符号的横向笔划，避免连笔。
+const TOP_NOTCH: f32 = 0.62;
 
 // ── 面板段内部：相对面板左缘 ──
 const INFO_CX: f32 = 15.25;
@@ -44,19 +58,27 @@ const ARROW_GAP: f32 = 15.5;
 /// 文字 → 下一个箭头的间隙（视觉基线 14.5）。
 const CRUMB_GAP: f32 = 14.5;
 
-/// 把图标盒摆进点按区：**墨迹**（盒子 + 右上角溢出的符号）居中，盒子本身因此
-/// 往左下各让半个溢出量。
+/// 把图标盒摆进点按区：**墨迹**（盒子 + 右上角外移的符号）居中，盒子本身因此
+/// 往左下各让半个溢出量。外移后墨迹比旧版各多 [`BADGE_GAP`]，一并算进来，
+/// 整体才不会相对点按区漂移。
 pub(super) fn icon_in(slot: egui::Rect) -> egui::Rect {
     const W: f32 = 10.5;
     const H: f32 = 12.5;
-    let ink = egui::vec2(W + BADGE_ARM, H + BADGE_ARM);
+    let over = BADGE_GAP + BADGE_ARM;
+    let ink = egui::vec2(W + over, H + over);
     egui::Rect::from_min_size(
-        egui::pos2(
-            slot.center().x - ink.x / 2.0,
-            slot.center().y - ink.y / 2.0 + BADGE_ARM,
-        ),
+        egui::pos2(slot.center().x - ink.x / 2.0, slot.center().y - ink.y / 2.0 + over),
         egui::vec2(W, H),
     )
+}
+
+/// 图元坐标判据（测试用）：符号圆心与窗口右上角在横、纵两轴上的间距。
+/// 两轴都必须留空隙，符号才不会与轮廓的上边 / 右边连笔。
+#[cfg(test)]
+pub(super) fn badge_clearance() -> (f32, f32) {
+    let r = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.5, 12.5));
+    let k = badge_center(r);
+    (k.x - r.right(), r.top() - k.y)
 }
 
 /// 拖动抓手：2 列 × 5 行小方块（视觉基线 2×2 点、横向 1 点间隙、纵向 1.75）。
@@ -91,15 +113,15 @@ fn window_path(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
             egui::pos2(l, b - K),
             egui::pos2(l, t + K),
             egui::pos2(l + K, t),
-            egui::pos2(l + 0.72 * r.width(), t),
+            egui::pos2(l + TOP_NOTCH * r.width(), t),
         ],
         egui::Stroke::new(1.0, c),
     ));
 }
 
-/// 符号圆心：正压在窗口轮廓的右上角。
+/// 符号圆心：窗口右上角再往右上各让 [`BADGE_GAP`]，与轮廓不连笔。
 fn badge_center(r: egui::Rect) -> egui::Pos2 {
-    egui::pos2(r.right(), r.top())
+    egui::pos2(r.right() + BADGE_GAP, r.top() - BADGE_GAP)
 }
 
 /// 窗口 + 加号：新会话。
@@ -234,6 +256,50 @@ pub(super) fn paint_panel(p: &egui::Painter, rect: egui::Rect, crumbs: &[String]
             text_c,
         );
         x += g.size().x + CRUMB_GAP;
+    }
+}
+
+// ── 面包屑右端三颗 ──────────────────────────────────────────────────────────
+
+/// 右端 `>` / `▾` 两颗方形按钮的边长（命中正方形，不是通高竖条）。
+pub(super) const TAIL_BTN: f32 = 18.0;
+
+pub(super) fn square_at(cx: f32, cy: f32) -> egui::Rect {
+    egui::Rect::from_center_size(egui::pos2(cx, cy), egui::vec2(TAIL_BTN, TAIL_BTN))
+}
+
+/// 方形按钮：hover 铺遮罩 + 描边，未悬停也能看出它是一颗独立按钮。
+pub(super) fn square_button(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect) -> egui::Response {
+    let resp = ui.interact(rect, id, egui::Sense::click());
+    let p = ui.painter();
+    if resp.hovered() || resp.is_pointer_button_down_on() {
+        p.rect_filled(rect.shrink(2.0), 2.0, crate::theme::chrome(CHROME_SCALE.hover));
+    }
+    p.rect_stroke(
+        rect.shrink(1.0),
+        2.0,
+        egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)),
+    );
+    resp
+}
+
+pub(super) fn paint_greater(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let (cx, cy) = (r.center().x, r.center().y);
+    let stroke = egui::Stroke::new(1.2, c);
+    p.line_segment([egui::pos2(cx - 3.0, cy - 5.0), egui::pos2(cx + 3.0, cy)], stroke);
+    p.line_segment([egui::pos2(cx + 3.0, cy), egui::pos2(cx - 3.0, cy + 5.0)], stroke);
+}
+
+pub(super) fn paint_vee(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let (cx, cy) = (r.center().x, r.center().y);
+    let stroke = egui::Stroke::new(1.2, c);
+    p.line_segment([egui::pos2(cx - 4.0, cy - 2.0), egui::pos2(cx, cy + 2.0)], stroke);
+    p.line_segment([egui::pos2(cx, cy + 2.0), egui::pos2(cx + 4.0, cy - 2.0)], stroke);
+}
+
+pub(super) fn paint_kebab(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    for dy in [-4.5, 0.0, 4.5] {
+        p.circle_filled(egui::pos2(r.center().x, r.center().y + dy), 1.1, c);
     }
 }
 

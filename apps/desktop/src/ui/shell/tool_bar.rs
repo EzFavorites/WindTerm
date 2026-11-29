@@ -8,14 +8,16 @@
 //!
 //! ```text
 //! x  0.. 5     拖动抓手（2 列 × 5 行点阵，17 高）
-//! x  9.5..25.5 立体按钮 `+`：新增会话（16 × 16 圆角框）
-//! x 26.5..37.5 立体按钮 `▾`：紧贴 `+`、共用一块底；打开新建会话弹窗
-//! x 47.5..63   窗口 + 叉（15.5 见方，独立圆角框）：关闭当前 view
-//! x 70.5..86   窗口 + 圆圈（15.5 见方，独立圆角框）：历史连接记录菜单
-//! x 96..       地址框（ⓘ | 完整会话地址 + 右端 > ▾）；与 ○ 留 10 点空气
+//! x 14..35     立体按钮 `+`：新增会话（宽 21 的圆角框）
+//! x 37.5..48   立体按钮 `▾`：与 `+` 隔 2.5 点、共用 hover 遮罩；打开新建会话弹窗
+//! x 54..70     裸图标「窗口 + 叉」（宽 16，无填充底）：关闭当前 view
+//! x 83..98     裸图标「窗口 + 圆圈」（宽 15，无填充底）：历史连接记录菜单
+//! x 106..      地址框（ⓘ | 完整会话地址 + 右端 > ▾）；与 ○ 留 8 点空气
 //!
-//! 原版是 **`+ × ○` 三颗各自带圆角方框、彼此分开的按钮**，加上 `+` 右侧
-//! 那一截 `▾` 共 4 个控件；`▾` 与 `+` 共用一块底，另两颗各自独立。
+//! 第三轮按 owner 桌面原版 3× 放大图（`toolbar-original-zoom.png`，6 px/点）
+//! 逐像素重量：符号比轮廓小一圈且**不连笔**，`▾` 比旧版更大，× 与 ○ 之间的
+//! 空隙是 13 点。`+` 与 `▾` 是两块分离的圆角底，但 hover 共用同一份亮起状态
+//! ——图形分离、语义成组。
 //! ```
 //!
 //! ## 是「一条」，不是「窗格 chrome + 一块面板」
@@ -96,8 +98,9 @@ impl BarScope {
 }
 
 use super::tool_bar_icons::{
-    chrome_icon, icon_in, paint_caret, paint_grip, paint_panel, paint_strip,
-    paint_window_cross, paint_window_plus, paint_window_ring,
+    chrome_icon, icon_in, paint_caret, paint_grip, paint_greater, paint_kebab, paint_panel,
+    paint_strip, paint_vee, paint_window_cross, paint_window_plus, paint_window_ring, square_at,
+    square_button,
 };
 use super::tool_bar_tail::TAIL_W;
 use crate::ui::address::{self, RecentPick};
@@ -109,28 +112,28 @@ pub(in crate::ui) const ROW_H: f32 = 26.0;
 /// 拖动抓手。
 const GRIP_W: f32 = 5.0;
 const GRIP_H: f32 = 17.0;
-// 下面这些数按原版 2× 截图逐像素量出再除 2：+ 框 16 宽、▾ 框 11 宽，
-// × / ○ 各 15.5 见方，框高统一 16。不是「通高 26」的大热区。
+// 第三轮按原版放大图逐像素重测（6 px = 1 逻辑点）：+ 框 21 宽、▾ 框 10.5 宽，
+// 之间留 2.5 点；× 的裸图标区 16 宽、○ 的 15 宽。命中区仍是整行高。
 const BTN_H: f32 = 16.0;
-/// 立体按钮组里「窗口 + 加号」那颗。
-const NEW_DX: f32 = 9.5;
-const NEW_W: f32 = 16.0;
-/// 紧贴 `+` 右侧的下拉箭头。两者**同一视觉组**：共用一块立体底，
-/// hover 遮罩同时覆盖（用户 2026-11-29 逐字要求：`+` 与 `▾` 一体）。
-const CARET_DX: f32 = NEW_DX + NEW_W + 1.0;
-const CARET_W: f32 = 11.0;
-/// 面包屑右端 `>` / `▾` 两颗方形按钮的边长。
-const TAIL_BTN: f32 = 18.0;
-/// 窗口 + 叉（关闭视图）。
-const CLOSE_DX: f32 = 47.5;
-/// 窗口 + 圆圈（历史连接）。
-const OPEN_DX: f32 = 70.5;
-/// × / ○ 各自独立圆角方框的边长。
-const ICON_W: f32 = 15.5;
-/// 面板段的起点：这里往右换成 `#333333`。
+/// 立体按钮组里「窗口 + 加号」那颗：放大图 x 14..35。
+const NEW_DX: f32 = 14.0;
+const NEW_W: f32 = 21.0;
+/// 下拉箭头：放大图 x 37.5..48，与 `+` 之间留可见的 2.5 点空隙。
+/// 两者**同一视觉组**：hover 遮罩同时亮起（owner 逐字要求 `+` 与 `▾` 一体），
+/// 但图形是两块分离的圆角底，不是旧版那种共用一块底。
+const COMBO_GAP: f32 = 2.5;
+const CARET_DX: f32 = NEW_DX + NEW_W + COMBO_GAP;
+const CARET_W: f32 = 10.5;
+/// 窗口 + 叉（关闭视图）：放大图 x 54..70，无填充底。
+const CLOSE_DX: f32 = 54.0;
+const CLOSE_W: f32 = 16.0;
+/// 窗口 + 圆圈（历史连接）：放大图 x 83..98，与 × 之间留 13 点。
+const OPEN_DX: f32 = 83.0;
+const OPEN_W: f32 = 15.0;
+/// 面板段的起点：放大图 x 106，这里往右换成 `#333333`。
 ///
 /// `pub(super)`：底色与面板内容在 `tool_bar_icons` 里画，要用到这条分界。
-pub(super) const PANEL_DX: f32 = 96.0;
+pub(super) const PANEL_DX: f32 = 106.0;
 /// 浮动时面板段的固定宽度：停靠宽度随窗口变，浮起来必须有一个确定值。
 const PANEL_FLOAT_W: f32 = 520.0;
 /// 浮动时整条的宽度 = 抓手与按钮段（0..98）+ 固定面板段。
@@ -236,15 +239,14 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
             );
             drag.track(&resp);
 
-            // 控件 1+2：`+` 与紧贴它的 `▾` 共用一块立体底，hover 遮罩同时
-            // 覆盖两者（原版是一体组合，不是两颗分开的按钮）。
+            // 控件 1+2：`+` 与 `▾` 是两块分开的圆角底（原版中间有空隙），
+            // 但 hover 遮罩共用同一份状态：按任一颗，两块同时亮。
             if new_on {
                 let plus = slot(left, cy, NEW_DX, NEW_W);
                 let caret = slot(left, cy, CARET_DX, CARET_W);
-                let group = egui::Rect::from_min_max(plus.min, caret.max);
                 let rp = hit(ui, scope.id("tool_new"), plus);
                 let rc = hit(ui, scope.id("tool_caret"), caret);
-                paint_combo(ui.painter(), &rp, &rc, group);
+                paint_combo(ui.painter(), &rp, &rc, plus, caret);
                 rp.clone().on_hover_text(format!("{}    Meta+N  (Meta+N)", t(lang, "New Session")));
                 rc.clone().on_hover_text(t(lang, "New Session"));
                 if rp.clicked() {
@@ -259,7 +261,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
 
             // 控件 3：`×` 独立按钮，关闭当前 view。
             if close_on {
-                let r = slot(left, cy, CLOSE_DX, ICON_W);
+                let r = slot(left, cy, CLOSE_DX, CLOSE_W);
                 let resp = hit(ui, scope.id("tool_close"), r);
                 paint_button(ui.painter(), &resp, r);
                 paint_window_cross(ui.painter(), icon_in(r), chrome_icon());
@@ -272,7 +274,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
             }
             // 控件 4：`○` 独立按钮，展开历史连接记录菜单。
             if open_on {
-                let r = slot(left, cy, OPEN_DX, ICON_W);
+                let r = slot(left, cy, OPEN_DX, OPEN_W);
                 let mut history_resp = None;
                 ui.scope_builder(egui::UiBuilder::new().id_salt("tool_history").max_rect(r), |ui| {
                     let inner = egui::menu::menu_custom_button(
@@ -524,89 +526,38 @@ fn paint_button(p: &egui::Painter, resp: &egui::Response, rect: egui::Rect) {
     }
 }
 
-/// `+` 与 `▾` 的**共用**立体底：任一按钮 hover / 按下，整组一起亮。
-/// 这正是原版「新建和历史那两个按钮 hover 遮罩同时覆盖」的要求。
+/// `+` 与 `▾` 的**共用 hover 遮罩**：任一按钮 hover / 按下，两块底一起亮。
+/// 图形本身是两块分开的圆角底（原版中间有空隙），但语义仍是一组——这正是
+/// owner 说的「`+` 与 `▾` 一体」。
 fn paint_combo(
     p: &egui::Painter,
     plus: &egui::Response,
     caret: &egui::Response,
-    group: egui::Rect,
+    plus_slot: egui::Rect,
+    caret_slot: egui::Rect,
 ) {
     let lit = plus.hovered()
         || caret.hovered()
         || plus.is_pointer_button_down_on()
         || caret.is_pointer_button_down_on();
-    if lit {
-        super::bevel(p, group.shrink2(egui::vec2(0.0, BEVEL_INSET_Y)));
+    for slot in [plus_slot, caret_slot] {
+        let face = slot.shrink2(egui::vec2(0.0, BEVEL_INSET_Y));
+        // 静态就画底：放大图里两颗按钮不悬停也有填充的立体面。
+        super::bevel(p, face);
+        if lit {
+            // 半透明白叠亮，保留 bevel 自己的渐变与左右高光。
+            p.rect_filled(face.shrink(1.0), 1.5, egui::Color32::from_white_alpha(26));
+        }
     }
     let ink = chrome_icon();
-    // 图标各自落在自己那一半命中区，绘制与点击都用同一组几何常量。
-    let plus_rect = egui::Rect::from_center_size(
-        egui::pos2(group.left() + NEW_W / 2.0, group.center().y),
-        egui::vec2(NEW_W, ROW_H),
-    );
-    paint_window_plus(p, icon_in(plus_rect), ink);
-    let caret_center_x = group.left() + NEW_W + CARET_W / 2.0;
+    // 图标落回各自的命中区，绘制与点击用同一块几何，不再由 group 推算。
+    paint_window_plus(p, icon_in(plus_slot), ink);
+    // ▾ 比上一轮更大：放大图里三角约 6.5 × 3.3 点（旧版 4.5 × 3）。
     paint_caret(
         p,
-        egui::Rect::from_center_size(
-            egui::pos2(caret_center_x, group.center().y),
-            egui::vec2(4.5, 3.0),
-        ),
+        egui::Rect::from_center_size(caret_slot.center(), egui::vec2(6.5, 3.5)),
         ink,
     );
-}
-
-/// 面包屑右端方形按钮的命中矩形（正方形，不是通高竖条）。
-fn square_at(cx: f32, cy: f32) -> egui::Rect {
-    egui::Rect::from_center_size(egui::pos2(cx, cy), egui::vec2(TAIL_BTN, TAIL_BTN))
-}
-
-/// 方形按钮：hover 铺遮罩 + 描边，未悬停也能看出它是一颗独立按钮。
-fn square_button(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect) -> egui::Response {
-    let resp = ui.interact(rect, id, egui::Sense::click());
-    let p = ui.painter();
-    if resp.hovered() || resp.is_pointer_button_down_on() {
-        p.rect_filled(rect.shrink(2.0), 2.0, crate::theme::chrome(CHROME_SCALE.hover));
-    }
-    p.rect_stroke(
-        rect.shrink(1.0),
-        2.0,
-        egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)),
-    );
-    resp
-}
-
-fn paint_greater(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    let (cx, cy) = (r.center().x, r.center().y);
-    let stroke = egui::Stroke::new(1.2, c);
-    p.line_segment(
-        [egui::pos2(cx - 3.0, cy - 5.0), egui::pos2(cx + 3.0, cy)],
-        stroke,
-    );
-    p.line_segment(
-        [egui::pos2(cx + 3.0, cy), egui::pos2(cx - 3.0, cy + 5.0)],
-        stroke,
-    );
-}
-
-fn paint_vee(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    let (cx, cy) = (r.center().x, r.center().y);
-    let stroke = egui::Stroke::new(1.2, c);
-    p.line_segment(
-        [egui::pos2(cx - 4.0, cy - 2.0), egui::pos2(cx, cy + 2.0)],
-        stroke,
-    );
-    p.line_segment(
-        [egui::pos2(cx, cy + 2.0), egui::pos2(cx + 4.0, cy - 2.0)],
-        stroke,
-    );
-}
-
-fn paint_kebab(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    for dy in [-4.5, 0.0, 4.5] {
-        p.circle_filled(egui::pos2(r.center().x, r.center().y + dy), 1.1, c);
-    }
 }
 
 /// 按菜单树的 label 找命令 ID（和右键菜单的 `menu_id` 同一口径，不写死 ID）。
@@ -697,25 +648,48 @@ mod tests {
         // 测试跑到这里；clippy 的 `assertions_on_constants` 也是这么要求的。
         const { assert!(FLOAT_W == PANEL_DX + PANEL_FLOAT_W) };
         const { assert!(FLOAT_W > PANEL_DX) };
-        // 四控件都到面板左缘为止，谁也没越过分界线；`▾` 紧贴 `+`，与它一体。
-        const { assert!(OPEN_DX + ICON_W <= PANEL_DX) };
-        const { assert!(CARET_DX == NEW_DX + NEW_W + 1.0) };
-        const { assert!(CLOSE_DX > CARET_DX + CARET_W) };
-        const { assert!(OPEN_DX > CLOSE_DX + ICON_W) };
+        // ── 放大图逐点量出的四控件几何（6 zoom px = 1 逻辑点）──
+        const { assert!(NEW_DX == 14.0 && NEW_W == 21.0) };              // + 框 14..35
+        const { assert!(COMBO_GAP == 2.5) };                             // + / ▾ 空隙
+        const { assert!(CARET_DX == NEW_DX + NEW_W + COMBO_GAP) };        // ▾ 框 37.5..48
+        const { assert!(CARET_W == 10.5) };
+        const { assert!(CLOSE_DX == 54.0 && CLOSE_W == 16.0) };          // × 区 54..70
+        const { assert!(OPEN_DX == 83.0 && OPEN_W == 15.0) };            // ○ 区 83..98
+        const { assert!(PANEL_DX == 106.0) };                            // 地址框起点
+        // 间距：▾→× 6 点；×→○ 13 点；○→地址框 8 点。四控件都不越过面板分界。
+        const { assert!(CLOSE_DX - (CARET_DX + CARET_W) == 6.0) };
+        const { assert!(OPEN_DX - (CLOSE_DX + CLOSE_W) == 13.0) };
+        const { assert!(PANEL_DX - (OPEN_DX + OPEN_W) == 8.0) };
+        const { assert!(OPEN_DX + OPEN_W <= PANEL_DX) };
 
-        // 原版：`+` 与 `▾` 共用一块立体底，任一悬停整组一起亮；两颗平面
-        // 图标（`×` / `○`）各自独立，遮罩只在自己 hover 时出现。
+        // 图元坐标判据：符号圆心相对窗口右上角的外移必须大于最长笔划的臂长，
+        // 因此 `+` / `×` / `○` 的每一笔都落在轮廓右上边之外，不会连笔或贴住。
+        let (dx, dy) = super::super::tool_bar_icons::badge_clearance();
+        let arm = super::super::tool_bar_icons::BADGE_ARM;
+        assert!(dx > arm && dy > arm, "符号与轮廓之间必须有可见空隙：{dx:?} {dy:?} / 臂长 {arm}");
+        let icons = include_str!("tool_bar_icons.rs");
+        assert!(
+            icons.contains("r.right() + BADGE_GAP") && icons.contains("r.top() - BADGE_GAP"),
+            "符号圆心必须外移，不能钉在窗口轮廓的右上角"
+        );
+
+        // 原版：`+` 与 `▾` 两块独立的立体底，但 hover 遮罩共用一份状态，
+        // 任一悬停整组一起亮；两颗平面图标各自独立。
         let source = include_str!("tool_bar.rs");
         let combo_fn = source
             .split("fn paint_combo")
             .nth(1)
             .expect("+ / ▾ 组合的绘制函数")
-            .split("/// 面包屑右端方形按钮")
+            .split("/// 按菜单树的 label 找命令 ID")
             .next()
             .expect("组合绘制函数体");
         assert!(
             combo_fn.contains("plus.hovered()") && combo_fn.contains("caret.hovered()"),
             "+ 与 ▾ 的共用遮罩必须绑到两颗按钮的 hover，不能常显、也不能只亮一颗"
+        );
+        assert!(
+            combo_fn.contains("super::bevel(p, face)") && combo_fn.contains("for slot in"),
+            "+ / ▾ 必须各自有填充底，两块底的空隙不能被合成一块"
         );
         assert!(
             source.contains("Meta+N  (Meta+N)") && source.contains("Meta+Shift+W"),
