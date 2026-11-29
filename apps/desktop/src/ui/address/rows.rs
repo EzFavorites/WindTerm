@@ -8,13 +8,14 @@
 //! 所以颜色与图标一律从那边取（只有可见性被放宽），本文件一个颜色字面量都
 //! 不写——两份拷贝迟早会漂，而基线图不许跟着漂。
 //!
-//! # 与视觉基线的两处**故意**不同
+//! # 与视觉基线的一处**故意**不同
 //!
-//! 1. 视觉基线那两行是静态图；这里每行是**可点击控件**，选中态铺
-//!    `CHROME_SCALE.selected`、悬停铺 `hover`。
-//! 2. 视觉基线 `Opened` 行右端有 `Alt+1`。本仓**没有** `Alt+n` 的标签切换绑定
-//!    （`DEFAULT_SHORTCUTS` 里没有这几条），画出来就是禁止的假快捷键，
-//!    所以这一列只留动作提示，不留快捷键。
+//! 视觉基线那两行是静态图；这里每行是**可点击控件**，选中态铺
+//! `CHROME_SCALE.selected`、悬停铺 `hover`。
+//!
+//! 基线里 `Alt+1` / `Alt+2` 那两列**不画**：本仓没有 `Alt+n` 的默认绑定
+//! （只有 `Alt+T, Alt+N` 的Margin number），画出来只会骗用户去按一个
+//! 不存在的快捷键。动作提示（`switch to tab` / `connect`）照旧画。
 
 use eframe::egui;
 use term_app::address::Candidate;
@@ -88,7 +89,7 @@ pub(in crate::ui) fn draw_candidate_row(
         text_color,
     );
 
-    // ④ 右端动作提示（青），右对齐。
+    // ④ 右端动作提示（青），右对齐。`Alt+n` 那列刻意不画：没有真绑定。
     let hint = plan::hint_text(lang, &candidate.hint);
     let mut right = rect.right() - PAD_X;
     if !hint.is_empty() {
