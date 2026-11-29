@@ -101,7 +101,6 @@ impl BarScope {
 use super::tool_bar_icons::{
     chrome_icon, icon_in, paint_caret, paint_grip, paint_greater, paint_kebab, paint_panel,
     paint_strip, paint_vee, paint_window_cross, paint_window_plus, paint_window_ring, square_at,
-    square_button,
 };
 use super::tool_bar_tail::TAIL_W;
 use crate::ui::address::{self, RecentPick};
@@ -183,6 +182,10 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
     };
     let mut address_clicked = false;
     let mut address_changed = false;
+    // 未激活画面包屑、激活画原位输入框；断开态右端第一颗是 `↻`。
+    let crumbs = if address_open { Vec::new() } else { win.address_crumbs(scope.session) };
+    let disconnected = win.address_disconnected(scope.session);
+    let mut reconnect_clicked = false;
     let recent = win.address.recent.clone();
     let has_recent = !recent.is_empty();
     let (new_on, close_on, open_on) = (
@@ -320,57 +323,47 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
             // 地址栏关掉时整段不画也不接点击：左端按钮组与右端三件照旧，
             // 拖动热区也照旧（整条工具栏仍能拖走）。
             if show_address {
-                // 空 crumbs：只复用面板底 + `ⓘ` + 竖线，不画面包屑箭头。
-                paint_panel(ui.painter(), panel, &[], &font);
-                // 这一行本身就是输入框（原版 `ⓘ | shell:///…`），点文字
-                // 聚焦并全选；候选浮层只在下方按需弹出。
-                let text_rect = egui::Rect::from_min_max(
-                    egui::pos2(panel.left() + 36.0, panel.top() + 2.0),
-                    egui::pos2(panel.right() - 48.0, panel.bottom() - 2.0),
-                );
-                ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
-                    ui.set_width(text_rect.width());
-                    let mut out = egui::TextEdit::singleline(&mut address_input)
-                        .id(egui::Id::new(address::ADDRESS_INPUT_ID)).frame(false)
-                        .font(font.clone())
-                        .hint_text(t(lang, "Host, user@host, or pick a session"))
-                        .desired_width(text_rect.width()).show(ui);
-                    let resp = out.response.clone();
-                    if resp.clicked() || resp.gained_focus() {
-                        let len = address_input.chars().count();
-                        let all = egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0), egui::text::CCursor::new(len));
-                        out.state.cursor.set_char_range(Some(all));
-                        out.state.store(ui.ctx(), resp.id);
-                        resp.request_focus();
-                        address_clicked = true;
-                    } else if address_open && !resp.has_focus() {
-                        resp.request_focus();
-                    }
-                    address_changed |= resp.changed();
-                    if resp.has_focus() {
-                        let stroke = egui::Stroke::new(1.0, ui.visuals().selection.stroke.color);
-                        ui.painter().rect_stroke(text_rect.expand(2.0), 2.0, stroke);
-                    }
-                });
+                // 默认态：`ⓘ | ▸ 协议 ▸ 分组 ▸ 会话`；激活态：原位 URL 输入框。
+                paint_panel(ui.painter(), panel, &crumbs, &font);
+                if address_open {
+                    address::draw_active_input(
+                        ui,
+                        panel,
+                        font.clone(),
+                        &mut address_input,
+                        egui::Id::new(address::ADDRESS_INPUT_ID),
+                        &mut address_clicked,
+                        &mut address_changed,
+                    );
+                }
             }
             panel_rect = Some(panel);
 
-            // 面包屑右端三颗**方形**按钮：`>` 落地当前地址、`▾` 展开候选、
-            // `⋮` 保留窗格动作菜单。与面板拖动热区互不重叠。
+            // 面包屑右端三颗**裸图标**：连接态 `>` 落地地址，断开态 `↻` 重连；
+            // `▾` 展开候选、`⋮` 保留窗格动作菜单。与面板拖动热区互不重叠。
             let ink = chrome_icon();
-            let goto = square_at(panel.right() - 34.0, panel.center().y);
-            let caret = square_at(panel.right() - 12.0, panel.center().y);
+            let first = square_at(panel.right() - 36.0, panel.center().y);
+            let caret = square_at(panel.right() - 11.0, panel.center().y);
             let kebab = square_at(tail.center().x, tail.center().y);
             ui.painter().rect_filled(tail, 0.0, crate::theme::chrome(CHROME_SCALE.dialog));
-            let goto_resp = square_button(ui, scope.id("address_go"), goto);
-            let caret_resp = square_button(ui, scope.id("address_candidates"), caret);
-            paint_greater(ui.painter(), goto, ink);
+            let first_resp = ui.interact(first, scope.id("address_go"), egui::Sense::click());
+            let caret_resp = ui.interact(caret, scope.id("address_candidates"), egui::Sense::click());
+            if first_resp.hovered() || caret_resp.hovered() {
+                let hovered = if first_resp.hovered() { first } else { caret };
+                ui.painter().rect_filled(hovered.shrink(4.0), 2.0,
+                    crate::theme::chrome(CHROME_SCALE.hover));
+            }
+            if disconnected {
+                address::paint_reconnect(ui.painter(), first, ink);
+                first_resp.clone().on_hover_text(t(lang, "Reconnect Session"));
+            } else {
+                paint_greater(ui.painter(), first, ink);
+                first_resp.clone().on_hover_text(t(lang, "Go to this session"));
+            }
             paint_vee(ui.painter(), caret, ink);
-            goto_resp.clone().on_hover_text(t(lang, "Go to this session"));
             caret_resp.clone().on_hover_text(t(lang, "Show candidates"));
-            if goto_resp.clicked() {
-                go_clicked = true;
+            if first_resp.clicked() {
+                if disconnected { reconnect_clicked = true; } else { go_clicked = true; }
             }
             if caret_resp.clicked() {
                 candidates_clicked = true;
@@ -451,6 +444,9 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
     let anchor = panel_rect.or(panel_clicked);
     if go_clicked {
         win.address_go(anchor);
+    }
+    if reconnect_clicked {
+        win.reconnect_active_tab();
     }
     if candidates_clicked {
         win.toggle_address_candidates(anchor);
@@ -727,6 +723,12 @@ mod tests {
             Some(term_app::shell::ShellAction::CloseActiveView),
             "× 必须派发 Close View（真关标签），与 tooltip / Meta+Shift+W 三者同源"
         );
+        // 地址栏四态：默认面包屑、激活原位输入框 + 蓝框、断开 ↻。
+        let source = include_str!("../address/mod.rs");
+        assert!(source.contains("config_crumbs"), "默认态必须从配置拆出面包屑");
+        assert!(source.contains("CHROME_SCALE.focus"), "激活态焦点框必须用主题蓝");
+        let source = include_str!("tool_bar.rs");
+        assert!(source.contains("paint_reconnect"), "断开态右端必须画 ↻");
         // 真渲染点击（+ / ▾ / ×）折进 address_tests.rs 既有用例，避免本文件
         // 顶破 4j 的 500 代码行门禁；这里只留几何与源码判据。
     }

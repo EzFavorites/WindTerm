@@ -29,6 +29,13 @@
 mod plan;
 mod rows;
 
+// `↻` 画在地址栏右端（tool_bar.rs 调用），图元与候选行同住 rows.rs。
+pub(in crate::ui) use rows::paint_reconnect;
+
+/// 激活态全选底色（浅蓝）。渲染级测试按这枚令牌钉色。
+pub(in crate::ui) const ACTIVE_SELECTION_BG: egui::Color32 =
+    egui::Color32::from_rgb(0xD6, 0xE8, 0xF9);
+
 // 单测单独一个文件：`plan.rs` 的纯函数要逐条钉住（名字里的 `:port`、去重、
 // 三种激活意图），而 `mod.rs` 已经贴着 500 行上限。挂载写法照
 // `dialogs/session_form.rs` 的 `#[path = ...]`。
@@ -122,6 +129,91 @@ pub(in crate::ui) enum RecentPick {
 
 pub(in crate::ui) const MENU_W: f32 = 320.0;
 
+/// 会话配置 → 面包屑层级。`address_crumbs` 的纯函数本体（可单测）。
+pub(in crate::ui) fn config_crumbs(config: &term_core::session::SessionConfig) -> Vec<String> {
+    let protocol = plan::config_target(config)
+        .split("://")
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let mut out = Vec::new();
+    if !protocol.is_empty() {
+        out.push(protocol);
+    }
+    out.extend(
+        config
+            .group
+            .split('/')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_string),
+    );
+    let name = config.name.trim();
+    if !name.is_empty() {
+        out.push(name.to_string());
+    }
+    out
+}
+
+/// 激活态：在面板段原位画紧贴文字行的 URL 输入框（浅蓝全选 + 深字 + 主题蓝焦点框）。
+///
+/// 框高只包文字行（字号 + 5），不铺满整条工具行；`ⓘ |` 由 `paint_panel` 画在框外。
+pub(in crate::ui) fn draw_active_input(
+    ui: &mut egui::Ui,
+    panel: egui::Rect,
+    font: egui::FontId,
+    text: &mut String,
+    id: egui::Id,
+    clicked: &mut bool,
+    changed: &mut bool,
+) {
+    const FG: egui::Color32 = egui::Color32::from_rgb(0x1C, 0x1C, 0x1C);
+    let w = ui
+        .painter()
+        .layout_no_wrap(text.clone(), font.clone(), FG)
+        .size()
+        .x;
+    let h = font.size + 5.0;
+    let field = egui::Rect::from_min_size(
+        egui::pos2(panel.left() + 33.0, panel.center().y - h / 2.0),
+        egui::vec2(w + 16.0, h),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| {
+        ui.set_width(field.width());
+        ui.visuals_mut().selection.bg_fill = ACTIVE_SELECTION_BG;
+        let mut out = egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(false)
+            .font(font.clone())
+            .text_color(FG)
+            .margin(egui::Margin::symmetric(8.0, 1.0))
+            .min_size(field.size())
+            .show(ui);
+        let resp = out.response.clone();
+        // 打开 / 再点一次 → 全选。用临时标记而不是 `gained_focus()`：焦点是本帧末
+        // 请求来的，`gained_focus` 下一帧恒为 false（egui 的 id_previous_frame）。
+        let selected = ui.memory(|m| m.data.get_temp::<bool>(id).unwrap_or(false));
+        if resp.clicked() || (resp.has_focus() && !selected) {
+            let all = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(text.chars().count()),
+            );
+            out.state.cursor.set_char_range(Some(all));
+            out.state.store(ui.ctx(), resp.id);
+            ui.memory_mut(|m| m.data.insert_temp(id, true));
+            *clicked = true;
+        } else if !resp.has_focus() {
+            resp.request_focus();
+        }
+        *changed |= resp.changed();
+        ui.painter().rect_stroke(
+            field,
+            2.0,
+            egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.focus)),
+        );
+    });
+}
+
 /// 画历史连接记录菜单（工具栏 `○` 与地址栏共用这一份，不写第二套）。
 pub(in crate::ui) fn draw_recent_menu(
     ui: &mut egui::Ui,
@@ -185,6 +277,23 @@ impl TerminalWindow {
             .unwrap_or_default()
     }
 
+    /// 未激活时面板段显示的**面包屑**（`▸ 协议 ▸ 分组 ▸ 会话名`）。
+    ///
+    /// 协议取 `config_target` 的 `://` 前缀（与 URL 同一份规则，不会写出第二套
+    /// 协议拼写）；分组按 `/` 拆层级、跳过空段；末段是会话名。空分组不画空箭头。
+    pub(in crate::ui) fn address_crumbs(&self, session: SessionId) -> Vec<String> {
+        let Some(tab) = self.tabs.iter().find(|t| t.identity == session)
+            .or_else(|| self.tabs.first()) else { return Vec::new() };
+        config_crumbs(&tab.config)
+    }
+
+    /// 活动标签是否已断开。断开时右端第一颗画 `↻`（重连）而不是 `>`。
+    pub(in crate::ui) fn address_disconnected(&self, session: SessionId) -> bool {
+        self.tabs.iter().find(|t| t.identity == session).or_else(|| self.tabs.first())
+            // 没有标签时没有「那条连接」可重连，退回 `>`（空夹具也照此画）。
+            .map(|t| t.session.is_none()).unwrap_or(false)
+    }
+
     /// 打开地址栏。`prefill` 为空 = 打开即览全部候选（点工具栏那一下就该这样）。
     pub(in crate::ui) fn open_address_bar(&mut self, prefill: &str, anchor: Option<egui::Rect>) {
         // 所有入口的统一门：dispatch 的 Alt+D 与工具栏那一下都走这里，
@@ -197,6 +306,8 @@ impl TerminalWindow {
         self.address.problem = None;
         // 打开时只显示输入框；候选列表要用户点工具栏那颗 `▾` 才展开。
         self.address.candidates_open = false;
+        // 全选标记在**统一门**重置：Alt+D / 面板点击 / ▾ 所有入口都走这里。
+        self.ctx.data_mut(|d| d.insert_temp(egui::Id::new(ADDRESS_INPUT_ID), false));
         // 「最近使用」只在打开这一刻读盘：它每帧都要参与候选拼接，而帧循环里
         // 不许碰文件（见 `AddressBar::recent` 的注释）。
         self.address.recent = term_runtime::prefs::load()

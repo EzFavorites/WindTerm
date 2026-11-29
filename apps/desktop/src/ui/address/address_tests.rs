@@ -270,6 +270,8 @@ fn a_local_shell_tab_shows_its_command_instead_of_an_empty_host() {
     config.shell_command = "/bin/bash".to_string();
     config.username = "alex".to_string();
     assert_eq!(config_target(&config), "shell:///bin/bash");
+    // 同一条配置的默认态面包屑：协议 + 分组（空则不画）+ 会话名。
+    assert_eq!(super::config_crumbs(&config), vec!["shell", "Servers", "bash"]);
     // 远端会话的端口一律写全（右列是给人核对「是不是那台机器」的）。
     assert_eq!(
         config_target(&session(Protocol::Ssh, "db", "10.0.0.7", 2222)),
