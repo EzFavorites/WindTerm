@@ -415,7 +415,7 @@ fn spawn_command_with_timeout(command: &str, timeout: Duration) -> Result<(), St
     Ok(())
 }
 
-/// 每帧调用：收齐已结束的回执；到墙钟上限就 kill 子进程（UI 线程不做 wait）。
+/// 每帧调用：收齐已结束的回执；到墙钟上限立即回收并报超时（UI 线程不做 wait）。
 pub(in crate::ui) fn poll_commands() -> Vec<FinishedCommand> {
     RUNNING.with(|registry| {
         let mut runs = registry.borrow_mut();
@@ -423,13 +423,28 @@ pub(in crate::ui) fn poll_commands() -> Vec<FinishedCommand> {
         let mut i = 0;
         while i < runs.len() {
             let run = &runs[i];
-            let mut timed_out = run.killed.load(Ordering::SeqCst);
-            if !timed_out && run.started.elapsed() >= run.timeout {
-                timed_out = true;
+            // 到墙钟上限：这一帧立即从注册表移除并报超时，不等 worker 的 rx。
+            // Unix 上 /bin/sh 被 kill 后遗留的子进程仍持有 stdout/stderr 管道，
+            // worker 的 wait_with_output() 会阻塞到那些进程退出（sleep 30 就是 30 秒），
+            // 等 rx 会把超时回执拖到几十秒后。worker 之后 tx.send 无人接收是正常
+            // 的（let _ = 已忽略）。kill 子进程照旧。
+            if run.killed.load(Ordering::SeqCst) || run.started.elapsed() >= run.timeout {
                 if let Some(process) = run.child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                     let _ = process.kill();
                 }
                 run.killed.store(true, Ordering::SeqCst);
+                let run = runs.remove(i);
+                finished.push(FinishedCommand {
+                    command: run.command,
+                    outcome: CommandOutcome::Finished {
+                        stdout: vec![],
+                        stderr: String::new(),
+                        success: false,
+                        exit: "killed".to_owned(),
+                    },
+                    timed_out: true,
+                });
+                continue;
             }
             let outcome = match run.rx.try_recv() {
                 Ok(outcome) => Some(outcome),
@@ -444,7 +459,7 @@ pub(in crate::ui) fn poll_commands() -> Vec<FinishedCommand> {
                 finished.push(FinishedCommand {
                     command: run.command,
                     outcome,
-                    timed_out,
+                    timed_out: false,
                 });
                 continue;
             }
