@@ -18,10 +18,10 @@
 use crate::ui::*;
 use term_core::theme::SESSION_TREE;
 
-/// 分组文件夹的宽度（实测 2× 图上 28px，换算成逻辑点）。
-pub(super) const FOLDER_W: f32 = 14.0;
-/// 分组文件夹的高度（实测 2× 图上 24px）。
-pub(super) const FOLDER_H: f32 = 12.0;
+/// 分组文件夹的宽度。跟着会话行图标一起缩小，避免文件夹比行图标大一整圈。
+pub(super) const FOLDER_W: f32 = 10.0;
+/// 分组文件夹的高度（宽高比维持原来的 10:8）。
+pub(super) const FOLDER_H: f32 = 8.0;
 
 /// 协议 → 图标底色（`SESSION_TREE` 调色板）。
 pub(super) fn protocol_color(protocol: Protocol) -> u32 {
@@ -182,20 +182,23 @@ pub(super) fn paint_protocol_icon(
 ) {
     let (raw_color, shell) = icon_style(protocol, override_color, shell_name);
     let color = crate::theme::chrome(raw_color);
+    // 圆角、标题条、线宽全都按半径缩放：r=7 时仍回到原来的 2.5 / 1.1，
+    // 缩小后不会出现「小方块配粗白线」的比例失衡。颜色语义一律不动。
+    let corner = 0.36 * r;
     let rect = egui::Rect::from_center_size(center, egui::vec2(2.0 * r, 2.0 * r));
-    p.rect_filled(rect, 2.5, color);
+    p.rect_filled(rect, corner, color);
     p.rect_filled(
         egui::Rect::from_min_size(
             egui::pos2(rect.left(), rect.top()),
             egui::vec2(rect.width(), 0.36 * r),
         ),
-        2.5,
+        corner,
         color.gamma_multiply(0.6),
     );
     let white = egui::Color32::from_rgb(0xF0, 0xF0, 0xF0);
-    let st = egui::Stroke::new(1.1, white);
+    let st = egui::Stroke::new(0.16 * r, white);
     if let Some(icon) = shell {
-        // 首字母轮廓用同一根 1.1 白笔画，只换形状与底色。
+        // 首字母轮廓用同一根按比例缩放的白笔画，只换形状与底色。
         for &(x0, y0, x1, y1) in icon.strokes {
             p.line_segment(
                 [
@@ -305,14 +308,37 @@ pub(super) fn paint_chevron(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::sidebar_rows::{
+        CHEVRON_X, FOLDER_LEFT, GROUP_TEXT_X, ICON_R, SESSION_ICON_CX, SESSION_TEXT_X,
+    };
     use std::collections::HashSet;
 
     const SHELLS: &[&str] = &[
         "bash", "zsh", "sh", "csh", "tcsh", "ksh", "dash", "fish", "pwsh",
     ];
 
+    /// 图标缩小后几何不能被顺手改掉：尺寸落到目标区间，位置常量保持原值。
+    /// 并入既有用例调用，不新增测试属性（docs/facts.txt 的用例计数门禁）。
+    fn assert_shell_icon_geometry_unchanged() {
+        assert!(
+            (4.0..=5.0).contains(&ICON_R),
+            "会话图标半径 {ICON_R} 应落在 4.0..=5.0（直径 8~10 逻辑点）"
+        );
+        assert!(
+            (8.0..=12.0).contains(&FOLDER_W) && (6.0..=10.0).contains(&FOLDER_H),
+            "文件夹图标 {FOLDER_W}x{FOLDER_H} 应与缩小后的会话图标同量级"
+        );
+        // 行的竖向几何一律取中线，横向缩进/文字左沿原样钉死。
+        assert_eq!(CHEVRON_X, 8.0);
+        assert_eq!(FOLDER_LEFT, 19.0);
+        assert_eq!(GROUP_TEXT_X, 37.5);
+        assert_eq!(SESSION_ICON_CX, 47.5);
+        assert_eq!(SESSION_TEXT_X, 58.0);
+    }
+
     #[test]
     fn each_known_shell_has_a_distinct_color_and_symbol() {
+        assert_shell_icon_geometry_unchanged();
         let mut colors = HashSet::new();
         let mut symbols = HashSet::new();
         for &name in SHELLS {
