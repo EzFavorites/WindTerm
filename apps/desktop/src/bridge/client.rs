@@ -413,7 +413,7 @@ mod tests {
             good_proof,
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"坏参数\",\"kind\":\"invalid_params\"}}\n",
         );
-        let mut client = Client::connect(port, KEY).expect("连接");
+        let mut client = connect_after_proof(port, KEY);
         match client.call("wait", &json!({})) {
             Err(ClientError::Rpc { code, message, kind }) => {
                 assert_eq!(code, -32602);
