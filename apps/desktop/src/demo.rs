@@ -740,21 +740,48 @@ mod tests {
     #[test]
     fn fixture_is_deterministic() {
         // 同一入参两次构造必须逐项相同——否则基线图没有意义。
-        for spec in [
-            DemoSpec::SCROLL,
-            DemoSpec::FIND,
-            DemoSpec::WORD,
-            DemoSpec::BLOCK,
-            DemoSpec::PREVIEW,
+        // 覆盖所有具名夹具（含 newsession），并把带时刻的 row_times 显式列入：
+        // 那一段若哪天改读实时墙钟，这里会以「两次渲染不同」当场红。
+        for name in [
+            "scroll",
+            "wrap",
+            "rainbow",
+            "find",
+            "findempty",
+            "word",
+            "block",
+            "margin",
+            "dock",
+            "glyph",
+            "bin",
+            "binfull",
+            "preview",
+            "sysmon",
+            "filter",
+            "newsession",
         ] {
+            let spec = DemoSpec::parse(name).expect("具名夹具都应可解析");
             let a = build(spec, 80, 24);
             let b = build(spec, 80, 24);
-            assert_eq!(a.snapshot.cells, b.snapshot.cells);
-            assert_eq!(a.screen, b.screen);
-            assert_eq!(a.viewport, b.viewport);
-            assert_eq!(a.selection, b.selection);
-            assert_eq!(a.find_actions(), b.find_actions());
-            assert_eq!(a.margin_actions(), b.margin_actions());
+            assert_eq!(a.snapshot.cells, b.snapshot.cells, "{name}: 网格");
+            assert_eq!(
+                a.snapshot.row_times, b.snapshot.row_times,
+                "{name}: 行时刻必须是钉死的常量，不是墙钟"
+            );
+            assert_eq!(a.screen, b.screen, "{name}: 屏幕");
+            assert_eq!(a.viewport, b.viewport, "{name}: 视口");
+            assert_eq!(a.selection, b.selection, "{name}: 选区");
+            assert_eq!(a.preview_screen, b.preview_screen, "{name}: 预览快照");
+            assert_eq!(a.bin, b.bin, "{name}: hex 字节流");
+            assert_eq!(a.mode, b.mode, "{name}: 显示模式");
+            assert_eq!(a.word_wrap, b.word_wrap, "{name}: 软换行开关");
+            assert_eq!(
+                a.rainbow_brackets, b.rainbow_brackets,
+                "{name}: 彩虹括号开关"
+            );
+            assert_eq!(a.find_actions(), b.find_actions(), "{name}: 查找动作");
+            assert_eq!(a.margin_actions(), b.margin_actions(), "{name}: 边栏动作");
+            assert_eq!(a.shell_actions(), b.shell_actions(), "{name}: 外壳动作");
         }
     }
 
