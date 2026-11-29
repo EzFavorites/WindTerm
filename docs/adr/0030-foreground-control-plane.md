@@ -41,7 +41,7 @@ register → receive → match → effect → dispatch
 - 会话池只有一个持有者：前台 GUI 进程。`SessionPool` 与标签的关系沿用 ADR-0025（会话为真身，标签为投影，`active: Option<SessionId>`）。
 - **删除**：`term-desk script run`、`desk serve`、`desk --headless --exec`。不存在任何自持会话池的无窗口进程。
 - **保留**：`doctor` / `capability` 这类纯自检子命令——它们不创建会话、不驱动终端。
-- **CLI / MCP**：`apps/desktop/src/cli/` 下的子命令，同一个可执行文件的另一种启动模式。启动时不初始化窗口 / GPU / 事件循环，只作为外部客户端连接前台实例的本地控制端点。前台未运行时明确报错退出，**绝不自己起一个池**。
+- **CLI / MCP**：`apps/desktop/src/cli/` 下的子命令，同一个可执行文件的另一种启动模式。启动时不初始化窗口 / GPU / 事件循环，只作为外部客户端连接前台实例的本地控制端点。前台未运行时明确报错退出，**绝不自己起一个池**；唯一例外是显式 `--launch`（见决策 7），它拉起的仍是带 API 参数的主窗口进程，而不是另一个池。
 - 「操作必须在前台」的精确含义：**操作目标必须是前台实例持有的、用户可见的会话**；不要求窗口有输入焦点。锁屏门保留（锁屏时拒绝接入与调用）。
 
 ### 3. 分层：唯一动词层
@@ -67,7 +67,7 @@ L5 前端   GUI · Rhai 引擎 · 规则信号注入 · JSON-RPC(TCP loopback) �
 
 - `HostEnv` 七端口（会话 / 人机 / 本地文件 / 外部进程 / 剪贴板 / 窗口 / 应用控制）保持不变；`Capabilities` 与 `CancelToken` 属于一次运行。
 - **脚本保留 caps**：脚本是可能来自外部的文件，`// @cap` + 界面勾选 / `--allow` 的按次授权是唯一还能挡一道的门。`Rhai` 是沙箱；**Python 完全可信**——它是独立进程，本身就能读文件，给它 caps 没有实际约束。
-- **API 默认全开**：对已暴露给 API 的动词不做 caps 检查（授权边界是控制端点这一侧：loopback 对端校验 + 0600 key 文件 + 传输级 HMAC 挑战）。这**不等于**把 Script-only 的本地副作用动词（`fs_*` / `proc_run` / `app_quit` / `window` / `clipboard_*`）暴露给 API；API 可见集合按 L4 显式过滤。
+- **API 默认全开**：指对已暴露给 API 的动词不做 caps 检查（授权边界是控制端点这一侧：默认不开、按 `--api-port` / `--api-host` 显式开放、非回环启动时警告；回环对端校验 + 0600 key 文件 + 传输级 HMAC 挑战 + 2 秒认证超时 + 48 并发闸门）。这里的「默认全开」说的是**动词授权**，不是「启动即监听」。这**不等于**把 Script-only 的本地副作用动词（`fs_*` / `proc_run` / `app_quit` / `window` / `clipboard_*`）暴露给 API；API 可见集合按 L4 显式过滤。
 - **API 的 HostEnv 为 per-connection**：连接建立时装配一次，连接断开即取消（`CancelToken`）。
 - `CredentialRef` 只能是宿主内部动作，**永不成为 API 动词**——否则等于提供「按方案名读密码」的接口。
 
@@ -114,12 +114,15 @@ L5 前端   GUI · Rhai 引擎 · 规则信号注入 · JSON-RPC(TCP loopback) �
 
 ### 7. 传输与安全
 
-- **形态：全平台统一的 TCP loopback + 端口**。本地控制端点不再按平台分叉，所有平台都绑回环地址：默认端口 `47653`，由 `WINDTERM_CONTROL_PORT` 覆盖；key 文件 `~/.zterm/control-key.local-<port>`（0600，按端口隔离，因此同一台机器上的多个端口互不串号）。全平台只有一套监听、编解码与准入实现，每平台**恰好一处**绑定；没有 UDS / 命名管道分支，也没有平台 `Unsupported` 回退。
+- **形态：全平台统一的 TCP + 端口，默认不开 API**。前台 GUI 启动默认**一个字节都不监听**；只有显式给 `--api-port <1..65535>` 才开放控制端点，`--api-host <host>` 可选、默认 `127.0.0.1`。只给 host 不给 port、缺值或非法端口都按用法错误处理（退出码 2）。key 文件 `~/.zterm/control-key.local-<port>`（0600，按端口隔离，因此同一台机器上的多个端口互不串号）。全平台只有一套监听、编解码与准入实现，每平台**恰好一处**绑定；没有 UDS / 命名管道分支，也没有平台 `Unsupported` 回退。默认端口 `47653` 与 `WINDTERM_CONTROL_PORT` 只决定**客户端**默认端点，不会让 GUI 自动监听。
+- **显式开放与失败可见**：绑定失败（端口被占 / 家目录不可用）只把诊断打到 stderr，窗口照常起来；第二个带同一端口的实例拿到明确的 `PortInUse` 诊断，不会静默「以为自己开了 API」。对外只有这一套 API，GUI / CLI / MCP 连的是同一个端点。
+- **非回环风险与警告**：`--api-host` 可指定非回环地址（例如 `0.0.0.0`），启动路径在 stderr 明确警告「控制面将监听非回环地址」但不阻止——这是已接受的取舍。非回环绑定时「对端必须是回环地址」这条平台中立校验不再成立（本地地址就是外部接口），准入只剩锁屏门 + 0600 key + HMAC 挑战，要求在网络层自行隔离。
 - **借鉴 mailcraft 的理由**：它的控制端点走 loopback 端口，跨 sandbox 可达——沙箱里看不到、连不上 UDS / 命名管道，但能连本地端口；一套协议实现覆盖 Windows / macOS / Linux，不为每平台维护独立 IPC；也就不背平台管道债——UDS 的 0600 + peercred（`getpeereid` / `SO_PEERCRED`）与 Windows 的 DACL + SID 对端复核（`GetNamedPipeClientProcessId` → `OpenProcessToken` → `GetTokenInformation`）都不再存在。
-- **代价，必须与形态一起落地**：任意本机进程都能连上 loopback 端口，端口本身不是权限门。所以必须同时具备：key 文件 0600；首条消息是传输级 `auth.challenge`，用 key 做 HMAC 挑战——它**不是能力面上的 `auth` 方法**，不进 `METHODS`、不参与可见性过滤，能力面里没有 `auth` 动词；loopback 对端校验（非回环地址直接拒绝）；连接后首请求超时；单行 1 MiB 上限（半行不许无限占内存）。少任何一项都不算按本决策落地。
+- **代价，必须与形态一起落地**：任意本机进程都能连上已开放的端口，端口本身不是权限门。所以必须同时具备：key 文件 0600；首条消息是传输级 `auth.challenge`，用 key 做 HMAC 挑战——它**不是能力面上的 `auth` 方法**，不进 `METHODS`、不参与可见性过滤，能力面里没有 `auth` 动词；回环绑定时对端必须是回环地址（非回环绑定时由启动警告与网络层隔离承担）；未认证连接的 **2 秒**认证超时与认证后的首请求超时；单行 1 MiB 上限（半行不许无限占内存）；accept 阶段 **48 并发闸门**，超限连接直接关闭、不 spawn 任何读线程或工作线程。少任何一项都不算按本决策落地。
+- **CLI / MCP 显式 `--launch`**：`api` / `mcp` 先直连默认或指定端点；仅当直连失败**且**显式给了 `--launch`，才用 `std::env::current_exe()`（不按 PATH 找）spawn 一个带同样 `--api-host` / `--api-port` 的主窗口进程，轮询 key 文件与监听就绪（上限 20 秒）后重试。默认行为仍是报错退出，绝不悄悄拉起。
 - **威胁模型（已接受风险）**：IPC 权限门防不住同用户任意代码——同用户进程能读 0600 key 文件，也能直接跑 `term-desk api`；不要高估这层防护，它挡的是误连、跨用户与沙箱隔离，不是针对同用户恶意代码的边界。
 - **删除 token 文件**：能力面与传输层都不再有 token 握手；改用 0600 key + HMAC 挑战做连接准入，key 不是 token，也不叠加第二道等价的门——同用户进程本来就能读 0600 文件。
-- **保留 stdio 桥**：`python_run.rs` 用 `term_bridge::python_api_shim()` 起外部 Python 子进程，是产品功能；与 TCP loopback 控制端点一样只是 `invoke` 的一个传输适配器。两条管道分工不同：stdio 桥是宿主**起**外部 Python 子进程的通道，控制端点是大进程从外部**连进来**的通道，互不代替。
+- **保留 stdio 桥**：`python_run.rs` 用 `term_bridge::python_api_shim()` 起外部 Python 子进程，是产品功能；与 TCP 控制端点一样只是 `invoke` 的一个传输适配器。两条管道分工不同：stdio 桥是宿主**起**外部 Python 子进程的通道，控制端点是大进程从外部**连进来**的通道，互不代替。
 - 锁屏门保留：接入时与每次调用前判定，结果缓存 2 秒；macOS（`ioreg`）、Windows（`OpenInputDesktop` + `UOI_NAME`）、Linux（freedesktop `ScreenSaver.GetActive`）均有实现。探测失败或平台无桌面环境时放行并记录审计行。
 
 ### 8. 兼容
@@ -134,14 +137,16 @@ L5 前端   GUI · Rhai 引擎 · 规则信号注入 · JSON-RPC(TCP loopback) �
 - API 与脚本走同一条通路，远程不再比本地脚本权力更大；授权模型可解释。
 - 触发器族收敛为一个内核、一套动作 schema、一条仲裁路径；OneKey 误触发源被删除。
 - 前台唯一进程消除了「通过 API 开的标签不在窗口里」的整类问题。
+- 默认不开 API：没有显式 `--api-port` 时对外零监听面；显式开放与非回环警告都发生在启动路径，可见可追。
 
 **负面**
 
 - 改动面很大：`term-bridge` 的依赖方向、能力面可见性、UI 端口接入、规则数据、shell 子命令删除都互相牵连。
 - 默认 owner 为规则，意味着显式调用不声明 `exclusive` 时仍可能与规则同帧写；靠排序与留痕而非硬隔离。
 - 删除 `script run` 后，命令行批处理入口消失；CI 与排障改由单测 / 集成测试承担。
-- loopback 端口对全机开放：任何本机进程都能发起连接，准入完全压在 key 与挑战上；代价由 §7 的五项约束收口，但防护上限有限。
-- API 全开的前提是「连得上 loopback 端口并通过 key 挑战即用户本人授权」；同用户任意进程能读 key 文件或直接跑 CLI，这个假设在共享同一用户账户的机器上不成立，属于已接受的风险。
+- 默认不开 API 意味着 CLI / MCP 要么连一个已带 `--api-port` 启动的前台，要么显式 `--launch`；`--launch` 用 `current_exe` 按同样参数拉起主窗口，多了一条自动拉起路径，但不会自建会话池。
+- 一旦显式开放，回环端口对全机开放：任何本机进程都能发起连接，准入完全压在 key 与挑战上；`--api-host` 非回环时暴露面进一步扩大到本机之外，由启动警告与网络层隔离承担。代价由 §7 的约束收口，但防护上限有限。
+- API 全开的前提是「连得上已开放的端口并通过 key 挑战即用户本人授权」；同用户任意进程能读 key 文件或直接跑 CLI，这个假设在共享同一用户账户的机器上不成立，属于已接受的风险。48 并发闸门与 2 秒认证超时是对同用户 DoS 的有限收紧，不是权限边界。
 
 **判据**
 
@@ -153,14 +158,18 @@ L5 前端   GUI · Rhai 引擎 · 规则信号注入 · JSON-RPC(TCP loopback) �
 - 同一 `password:` 提示同帧命中 OneKey 凭据规则与用户规则时，只写一次。
 - 未声明 `exclusive` 的 API 调用与用户规则同帧写时，按优先级排序且不交错。
 - 能力面 `METHODS` 中不存在 `auth` 方法，也没有 token 文件；传输级 `auth.challenge` 只做连接准入，不是能力面动词，不进 `describe`。
-- 全平台统一绑 loopback：默认端口 47653，`WINDTERM_CONTROL_PORT` 可覆盖；对端非回环地址被拒；无 UDS、无命名管道绑定，每平台恰好一处监听。
-- key 文件 `~/.zterm/control-key.local-<port>` 为 0600；首条消息必须是 key + HMAC 挑战；首请求超时与单行 1 MiB 上限均在；挑战不过或超限即断开。
+- 前台无 `--api-port` 时一个字节都不监听；给 `--api-port <1..65535>` 才按 `--api-host`（默认 `127.0.0.1`）绑定；非回环启动时 stderr 有明确警告；`WINDTERM_CONTROL_PORT` 只决定客户端默认端点，不触发 GUI 监听。无 UDS、无命名管道绑定，每平台恰好一处监听。
+- 同端口占用报 `PortInUse` 诊断到 stderr 且不影响窗口启动；第二个实例不会静默以为自己开了 API。
+- key 文件 `~/.zterm/control-key.local-<port>` 为 0600；首条消息必须是 key + HMAC 挑战；未认证连接 2 秒超时、认证后首请求超时与单行 1 MiB 上限均在；accept 阶段 48 并发上限，超限连接不 spawn 线程；挑战不过或超限即断开。
+- `--launch` 只在显式给出且直连失败时按 `current_exe()` + 同样 `--api-host` / `--api-port` spawn 主窗口，等 key 文件与监听就绪后重试；默认不拉起。
 - 锁屏探测在 macOS / Windows / Linux 均有实现，三态与 2 秒缓存不变；无桌面环境时 fail-open 并留审计。
 
 **复查触发**
 
 - 出现第二个自持会话池的进程 → 决策 2 重写。
-- 需要跨机器访问 → 先写认证与审计方案，不得以任何形式把监听绑到非 loopback 地址（包括端口转发与 `--host` 类参数）。
+- 需要跨机器访问 → 先写认证与审计方案；`--api-host` 允许显式绑非回环地址，但必须在启动路径 stderr 警告并明确接受「准入只剩 key + HMAC + 锁屏门、需网络层隔离」的风险，不视为远程访问方案已解决。
+- 要求 GUI 启动即监听（取消 `--api-port` 显式门槛）→ 决策 7 重写。
+- 在 `--launch` 之外新增自动拉起前台的路径 → 决策 2 与 7 重写。
 - 出现第二个平台专属传输分支（UDS / 命名管道 / 平台特定权限门）→ 决策 7 重写。
 - API 需要调用本地副作用动词（`fs_*` / `proc_run`）→ 决策 4 重写，不能靠放宽可见性悄悄放行。
 - 需要服务端主动推送事件 → 决策 1 与 7 重写（当前协议无订阅 / 无推送）。
@@ -178,6 +187,8 @@ L5 前端   GUI · Rhai 引擎 · 规则信号注入 · JSON-RPC(TCP loopback) �
 | API 与脚本统一按 caps 授权 | 客户端已由 loopback + key 挑战准入，再加一层协商只增加配置面；脚本文件仍需 caps |
 | 把 `fs_*` / `proc_run` 暴露给 API | 等于给本地控制端点开任意文件读与进程执行；API 全开只针对已暴露动词 |
 | UDS / 命名管道端点 | 跨 sandbox 不可达，且每平台一套 peercred / DACL+SID，长期是平台债；mailcraft 的 loopback 端口一套实现、全平台统一 |
+| GUI 启动即监听固定端口 | 默认暴露面过大；改为 `--api-port` 显式开放，`47653` / `WINDTERM_CONTROL_PORT` 只作客户端默认端点 |
+| 客户端默认自动拉起前台 | 会掩盖配置错误并扩大暴露面；`--launch` 必须显式给出，且只用 `current_exe` 按同样参数 spawn 主窗口 |
 | token 文件保留 | 与 0600 key 文件同质；同用户进程本来就能读它，第二道门无效；统一为 key + HMAC 挑战 |
 | 两套触发器内核长期并存 | 两个 matcher、两份规则数据、两份动作枚举必然漂移；开发阶段直接删旧 |
 | 规则里携带 `ScriptGrant` | 把宽授权写进规则文件等于持久化后门；授权只属于一次运行 |
@@ -188,6 +199,6 @@ L5 前端   GUI · Rhai 引擎 · 规则信号注入 · JSON-RPC(TCP loopback) �
 2. 删除旧触发器内核与 `DISPATCHABLE_METHODS`，`automation` 成为唯一内核；规则动作四类 + 装载期校验。
 3. OneKey 删 `expects`，Account 页改画已有字段；vault 条目收敛到 `onekey:<name>` / `:ki`。
 4. 仲裁器（per-session owner + 优先级）接入 PTY 写漏斗；求值与写分离。
-5. TCP loopback 控制端点（默认 47653 / `WINDTERM_CONTROL_PORT` / 0600 key 文件 / HMAC 挑战 / 首请求超时 / 1 MiB 行限）接入前台启动路径；删除 `serve` / `script run` / headless exec / token。
-6. `apps/desktop/src/cli/` 增加 `api` / `mcp` 薄子命令；tools 由 `describe` 生成。
+5. TCP 控制端点（按 `--api-port` / `--api-host` 显式开放，默认不开；客户端默认端点 47653 / `WINDTERM_CONTROL_PORT`；0600 key 文件 / HMAC 挑战 / 2 秒认证超时 / 首请求超时 / 1 MiB 行限 / 48 并发闸门 / 非回环警告 / `PortInUse` 诊断）接入前台启动路径；删除 `serve` / `script run` / headless exec / token。
+6. `apps/desktop/src/cli/` 增加 `api` / `mcp` 薄子命令与显式 `--launch`（`current_exe` 按同参数拉起主窗口并等待端点就绪）；tools 由 `describe` 生成。
 7. 删旧文档与 `verify.sh` 旧检查项，更新 ADR 索引。

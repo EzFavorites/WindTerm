@@ -136,12 +136,24 @@ term-desk mcp                                     # stdio MCP server（tools 来
 term-desk --version
 ```
 
-`api` / `mcp` 只连前台 TCP loopback 控制端点（默认端口 `47653`，可由
-`WINDTERM_CONTROL_PORT` 覆盖；key 文件 `~/.zterm/control-key.local-<port>`，0600）；
-前台未运行时明确报错退出，不自建会话池。没有 token 文件，也没有能力面 `auth`
-动词——首条消息是传输级 `auth.challenge`，只做连接准入。锁屏时返回
-`Locked` 错误而不是数据。脚本与 API 共用同一张能力面动词表（详见
-[`scripting.md`](scripting.md)）。
+**GUI 默认不开 API**：要用 `api` / `mcp`，得先让前台显式开放控制端点，或让
+客户端显式拉起前台：
+
+```sh
+./windterm --api-port 47653                       # host 默认 127.0.0.1
+./windterm --api-host 0.0.0.0 --api-port 47653    # 非回环：stderr 警告，需自行隔离
+term-desk api describe --launch                   # 连不上才拉起同参数主窗口
+term-desk mcp --launch
+```
+
+客户端默认连回环地址 + 端口 `47653`（可由 `WINDTERM_CONTROL_PORT` 覆盖），
+也可显式给 `--api-host` / `--api-port`。默认前台未运行就报错退出、不自建
+会话池；只有 `--launch` 才会按 `current_exe()` 用同样参数拉起主窗口，等端点
+就绪后重试。key 文件 `~/.zterm/control-key.local-<port>` 为 0600；端口占用
+报 `PortInUse`。没有 token 文件，也没有能力面 `auth` 动词——首条消息是
+传输级 `auth.challenge`，只做连接准入；另有 2 秒认证超时、1 MiB 行限与
+48 并发闸门。锁屏时返回 `Locked` 错误而不是数据。脚本与 API 共用同一张
+能力面动词表（详见 [`scripting.md`](scripting.md)）。
 
 ## 常见问题
 

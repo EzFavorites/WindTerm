@@ -8,11 +8,15 @@ WindTerm 内建 [Rhai](https://rhai.rs) 脚本引擎（`crates/term-script`）�
 脚本只在**前台 GUI 进程**里跑：脚本窗口选文件点「运行」，或在脚本编辑器里
 打开后运行。脚本 `session_open` 出来的标签就在用户眼前，与手动打开的会话
 属于同一个池。脚本用 `args(0)` 读的参数来自脚本登记项；预算档位与本次授权
-（`// @cap` 声明、脚本面板 ▸ Permissions）都在界面里选，不靠命令行开关。
+（脚本面板 ▸ Permissions）都在界面里选，不靠命令行开关。脚本头 `// @cap` 只是
+**请求**：解析出来展示给用户，需要为本次运行逐项确认后才进授权信封；规则与
+登录脚本没有界面可问，头部请求一律不授予，只用手勾能力。
 
 命令行**不执行脚本文件**：`term-desk script run` 已删除（ADR-0030）。剩下的
 无窗口子命令只有 `doctor` / `capability` / `api describe` / `api call` / `mcp`，
-它们都是前台 TCP loopback 控制端点的薄客户端，要求前台已经在运行，绝不自建会话池。
+它们都是前台控制端点的薄客户端，不自建会话池。**GUI 默认不开 API**：这些
+客户端要求前台已用 `--api-port` 显式开放端点，或客户端自己带 `--launch`
+拉起同参数主窗口；默认前台没起就报错退出。
 
 脚本窗口与脚本编辑器使用同一套宿主 API，因此同一份脚本在两处行为一致
 （可用的宿主能力随上下文不同而收敛）。
@@ -33,8 +37,9 @@ WINDTERM_PYTHON=/opt/python3.12/bin/python3        # 指定解释器（可选）
 
 - **解释器**：默认找 PATH 上的 `python3` / `python`（Windows 上 `python` 优先），
   可用 `WINDTERM_PYTHON` 指定绝对路径。
-- **授权**：起进程属于高风险能力，默认拒绝。脚本头写 `# @cap process`，或在
-  脚本面板勾选「运行程序」；只作用于本次运行。
+- **授权**：起进程属于高风险能力，默认拒绝。在脚本面板勾选「运行程序」，或在
+  脚本头写 `# @cap process` 并在启动前**逐项确认**该请求；头部行不会自动放行，
+  授权只作用于本次运行。
 - **原生 API**：`crates/term-bridge::python_api_shim()` 从能力表派生出与动词同名的
   Python 一等函数：`write(text)`、`read_until(pattern, timeout)`、`wait(...)`、
   `wait_any(...)`、`screen()`、`session_list()`、`session_open(...)`、`session_use(name)`、
@@ -208,7 +213,7 @@ write("<口令>\n");
 | 偏差 | CRT 的做法 | WindTerm 现在的事实 |
 |---|---|---|
 | 无多语言解释器 | 支持 VBScript / Python 等多种语言，由两行 `#$Language` 头选定 | 只有 Rhai（另有外部 Python 子进程通道）。不解释 VBScript / Python 语句，也不提供任何对象门面 |
-| 无两行头 | 开头两行 `#$language = "VBScript"` 之类用于选语言 | 不解析两行头；脚本头只有可选的**单行** `// @cap ...`，它是本次运行的授权声明，不是语言选择 |
+| 无两行头 | 开头两行 `#$language = "VBScript"` 之类用于选语言 | 不解析两行头；脚本头只有可选的**单行** `// @cap ...`，它是本次运行的授权**请求**（需逐项确认），不是语言选择 |
 | 超时显式失败 | `WaitForString` 超时给 `false`、`ReadString` 给哨兵、`WaitForStrings` / `MatchIndex` 给 0，都不抛错 | `wait` / `wait_any` / `read_until` 超时即显式失败（原因可从 `last_error()` 读），不返回哨兵；只有排水用的 `read` 在超时时返回空串。要「布尔命中」就写 `wait` 后自己判空，别指望哨兵 |
 | 无每次运行的授权 | CRT 没有 per-run capability grant：脚本能做什么取决于脚本与宿主环境，没有按次收紧的开关 | `// @cap` 与脚本面板 ▸ Permissions 是刻意加的**安全增强**，只作用于本次运行；文件、外部进程、剪贴板读、窗口与应用级状态默认全拒 |
 | 无前后台模式 | CRT 不区分脚本的前台 / 后台运行模式 | 不做该区分；脚本只能操作前台实例持有的可见会话（ADR-0030），不存在自持会话池的无窗口模式 |
@@ -219,11 +224,17 @@ write("<口令>\n");
 
 `crates/term-bridge` 提供 JSON-RPC over stdio 的桥接，供外部 Python 子进程以
 结构化方式调用能力面。`term-desk mcp` 也用 stdio 对接 MCP 客户端，但它连前台
-走的是本地控制端点。外部 CLI / MCP 客户端连前台 GUI 的 loopback 控制端点
-（全平台统一，默认端口 `47653`，`WINDTERM_CONTROL_PORT` 覆盖），用
-`term-desk api describe` / `term-desk api call <method> [params-json]` 发请求。
+走的是本地控制端点（MCP 经薄 CLI 桥接，对外只有这一套 API）。外部 CLI / MCP
+客户端默认连回环地址 + 端口 `47653`（`WINDTERM_CONTROL_PORT` 覆盖），也可显式
+给 `--api-host` / `--api-port`；用 `term-desk api describe` /
+`term-desk api call <method> [params-json]` 发请求。
 
-前台没运行时 `api` / `mcp` 明确报错退出，绝不自己起一个会话池。没有 token
-文件，也没有能力面 `auth` 动词——连接首条消息是传输级 `auth.challenge`
-（key + HMAC，key 文件 `~/.zterm/control-key.local-<port>`，0600），只做连接
-准入，不进动词表；另有首请求超时、1 MiB 行限与 loopback 对端校验（ADR-0030）。
+前台 **GUI 默认不开 API**：要有端点必须启动时显式给 `--api-port <1..65535>`，
+`--api-host` 可选（默认 `127.0.0.1`），非回环地址会在 stderr 警告；端口占用
+报 `PortInUse`。前台没运行时 `api` / `mcp` 默认明确报错退出，绝不自己起一个
+会话池；显式 `--launch` 才按 `current_exe()` 用同样参数拉起主窗口、等 key
+文件与监听就绪后重试。没有 token 文件，也没有能力面 `auth` 动词——连接首条
+消息是传输级 `auth.challenge`（key + HMAC，key 文件
+`~/.zterm/control-key.local-<port>`，0600），只做连接准入，不进动词表；另有
+未认证连接 2 秒超时、认证后首请求超时、1 MiB 行限、48 并发闸门与回环绑定时的
+对端校验（ADR-0030）。

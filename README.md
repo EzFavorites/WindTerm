@@ -89,12 +89,26 @@ term-desk --version
 term-desk --help
 ```
 
-`api` / `mcp` 只连前台 TCP loopback 控制端点（默认端口 `47653`，可由
-`WINDTERM_CONTROL_PORT` 覆盖；key 文件 `~/.zterm/control-key.local-<port>`，0600）；
-前台未运行时明确报错退出，不自建会话池。没有 token 文件，也没有能力面 `auth`
-动词——首条消息是传输级 `auth.challenge`，用 key 做 HMAC 挑战，只做连接准入；
-锁屏时返回 `Locked` 错误而不是数据。脚本与 API 共用同一张动词表，用会话**名字**
-寻址（不是进程内自增 ID），所以脚本存下来明天还能跑。
+**GUI 默认不开 API**：前台启动时不监听任何端口，只有显式给
+`--api-port <1..65535>` 才开放控制端点；`--api-host` 可选（默认 `127.0.0.1`），非回环
+地址启动时在 stderr 警告，端口占用报 `PortInUse`。客户端默认连回环地址 +
+`47653`（可由 `WINDTERM_CONTROL_PORT` 覆盖），也可显式给 `--api-host` /
+`--api-port` 指向别处：
+
+```sh
+./windterm --api-port 47653                       # 默认 host 127.0.0.1
+./windterm --api-host 0.0.0.0 --api-port 47653    # 非回环：stderr 警告
+term-desk api describe --launch                   # 连不上才拉起同参数主窗口
+term-desk mcp --launch
+```
+
+`api` / `mcp` 默认前台未运行就明确报错退出，不自建会话池；只有显式 `--launch`
+才按 `current_exe()`（不按 PATH 找）用同样参数 spawn 主窗口，等端点就绪后重试。
+key 文件 `~/.zterm/control-key.local-<port>` 为 0600；没有 token 文件，也没有
+能力面 `auth` 动词——首条消息是传输级 `auth.challenge`，用 key 做 HMAC 挑战，
+只做连接准入；另有未认证连接 2 秒超时、1 MiB 行限与 48 并发闸门。锁屏时返回
+`Locked` 错误而不是数据。脚本与 API 共用同一张动词表，用会话**名字**寻址
+（不是进程内自增 ID），所以脚本存下来明天还能跑。
 
 ## 功能
 
@@ -169,8 +183,9 @@ term-desk --help
 
 - Rhai 脚本引擎：内置会话 API、文件与剪贴板辅助；脚本在前台实例的会话里运行，
   界面里有脚本库和带行号、错误跳行的脚本编辑器。命令行不执行脚本文件，可用
-  `term-desk api` / `term-desk mcp` 连前台控制端点。随附 5 个可直接改的
-  示例（自动登录、批量巡检落盘、抓命令输出、多标签下发、自动应答）在
+  `term-desk api` / `term-desk mcp` 连前台控制端点（需前台用 `--api-port` 显式
+  开放，或客户端带 `--launch` 拉起）。随附 5 个可直接改的示例（自动登录、批量
+  巡检落盘、抓命令输出、多标签下发、自动应答）在
   `apps/desktop/resources/scripts/`，写法与 API 速查见
   [`docs/scripting.md`](docs/scripting.md)。
 - 触发器：事件 → 匹配 → 动作，规则落盘到偏好；命中可执行发文本、发命令、
