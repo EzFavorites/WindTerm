@@ -741,41 +741,6 @@ pub use tab::Tab;
 // 菜单树本身是纯数据，已迁到 `app/menu.rs`（R3 / ）。本文件只剩绘制：
 // 点击把命令 ID 交给 `dispatch`，未接线的项由 `capability` 判定并置灰。
 
-/// 把裸 `Return` 从全局快捷键门控前暂时摘走（只在调用点确认安全时）。
-///
-/// `Return` 在快捷键表里绑着 `ReconnectSession`：已连接时这枚键必须照常
-/// 送进 PTY（`\r`），不能被全局快捷键先吃掉。只摘「无修饰的按下」，
-/// 随后由 `unpark_enter` 原样放回——门控之后、终端吃键之前，PTY 收得到。
-/// 锁屏 / 模态 / 输入框聚焦 / 断开提示带可见时**不摘**：那些读者要靠它。
-pub(in crate::ui) fn park_enter(ctx: &egui::Context) -> Vec<egui::Event> {
-    let mut parked = Vec::new();
-    ctx.input_mut(|i| {
-        let mut kept = Vec::with_capacity(i.events.len());
-        for event in std::mem::take(&mut i.events) {
-            let plain_enter = matches!(
-                event,
-                egui::Event::Key {
-                    key: egui::Key::Enter,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if modifiers == egui::Modifiers::NONE
-            );
-            if plain_enter { parked.push(event) } else { kept.push(event) }
-        }
-        i.events = kept;
-    });
-    parked
-}
-
-/// 门控结束后把摘走的 `Return` 放回输入队列，终端照常写 `\r`。
-pub(in crate::ui) fn unpark_enter(ctx: &egui::Context, parked: Vec<egui::Event>) {
-    if !parked.is_empty() {
-        ctx.input_mut(|i| i.events.extend(parked));
-    }
-}
-
-
 impl TerminalWindow {
     pub fn draw(&mut self, ctx: &egui::Context) {
         // L1/L3：提示条**第一个画**。`main.rs` 用 `catch_unwind` 包着整个 `draw`，
@@ -802,19 +767,13 @@ impl TerminalWindow {
         // 帧首前置阶段：锁屏边界 / 模态键盘 / 全局快捷键门控 / prefs 版本号，
         // 全部收在 shell/pre_update_gate.rs（本文件守 500 代码行上限，不再加行）。
         // 返回 true = 锁屏已画出，本帧到此为止。
-        // Return 在快捷键表里绑着 ReconnectSession。连接态这枚键必须进 PTY，
-        // 所以只在前置门控期间摘走它，让全局快捷键看不到；门控后原样放回。
-        // 但锁屏提交 / 确认弹窗 CANCEL_DEFAULT / 输入框都在门控里读 Enter，
-        // 断开提示带也要靠全局快捷键重连——这四种情况下**不许摘**，否则它们
-        // 全收不到键，或放回的键穿透模态进 PTY。
-        let park = !self.view.lock.locked
-            && !self.modal_dialog_open()
-            && !ctx.wants_keyboard_input()
-            && !self.disconnect_banner_visible(ctx);
-        let parked_enter = if park { park_enter(ctx) } else { Vec::new() };
+        //
+        // 连接态的 Return 不再靠「摘键 / 放回」处理：`handle_global_shortcuts`
+        // 自己按唯一判据 `disconnect_banner_visible` 决定要不要把 Enter 收进
+        // 全局快捷键。终端 `request_focus()` 会让 `wants_keyboard_input()` 在
+        // 打字时为真，旧摘键条件里的 `!wants_keyboard_input()` 因此为假，
+        // Enter 从未被摘——任何依赖它的方案都会被终端焦点绕过。
         let locked = self.pre_update_gate(ctx);
-        // 门控自身可能刚锁屏或弹出模态：那一帧不放回，避免穿透。
-        if !locked && !self.modal_dialog_open() { unpark_enter(ctx, parked_enter); }
         if locked { return; }
         apply_ui_style(ctx, &self.palette);
         // `install` 返回 `true` = 这一帧才把新字形定义交给 egui，它下一帧才

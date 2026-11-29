@@ -141,7 +141,9 @@ mod tests {
         assert!(!should_eat(false, true));
 
         // 同一枚裸 Enter 走完整 draw()：前置门控里锁屏 / 确认弹窗要读它，
-        // 连接态要留给 PTY，断开态才归重连。park_enter 摘得太早就会全错。
+        // 连接态要留给 PTY，断开态才归重连。全局快捷键的收集判据必须是
+        // disconnect_banner_visible——终端自己抢焦点会让任何依赖
+        // `wants_keyboard_input()` 的摘键方案失效（本用例 ③ 专测这一点）。
         fn enter() -> egui::Event {
             egui::Event::Key {
                 key: egui::Key::Enter,
@@ -163,6 +165,26 @@ mod tests {
                 },
                 |ctx| win.draw(ctx),
             );
+        }
+        /// 点一下终端区：真实用户打字前都会先点窗格，这里照同样的路径让
+        /// `pane.rs::resp.request_focus()` 生效，下一帧终端才真的持有焦点。
+        fn click_terminal() -> Vec<egui::Event> {
+            let pos = egui::Pos2::new(640.0, 400.0);
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
         }
         fn window(ctx: &egui::Context) -> TerminalWindow {
             use crate::ui::lifecycle_test_support::{fake_tab, window_with, CloseCount};
@@ -195,13 +217,53 @@ mod tests {
             frame(&mut win, &ctx, vec![enter()]);
             assert!(!win.view.lock.locked, "锁屏 Enter 必须能提交密码并解锁");
 
-            // ③ 连接态：Enter 不触发重连（原样留给终端写 \r）。
+            // ③ 命令面板（浮层）：Enter 由面板自己的 `key_pressed` 解释并关窗，
+            //    全局快捷键既不派发也不吞掉它；连着的时候也绝不重连。
             let mut win = window(&ctx);
+            win.view.command_palette.visible = true;
+            win.palette_input = "=1+1".into();
             let baseline = win.reconnect.next_gen();
             frame(&mut win, &ctx, vec![enter()]);
-            assert!(!win.reconnect.stale(baseline), "连接态 Enter 不重连");
+            assert!(!win.view.command_palette.visible, "命令面板的 Enter 必须照旧关窗");
+            assert!(!win.reconnect.stale(baseline), "命令面板的 Enter 不该重连");
 
-            // ④ 断开态：banner 可见，Enter 才归重连。
+            // ④ 连接态 + **终端真的持有焦点**：真 PTY 里敲 HELLO_MARK + Enter，
+            //    屏幕出现回显（命令已执行），重连代数与 connector 都不动。
+            //    这格正是前三轮修复的失效点：打字时 `ctx.wants_keyboard_input()`
+            //    为 true，旧代码因此从不摘键，裸 Return 被全局快捷键派发。
+            let pool = std::sync::Arc::new(term_session::SessionPool::new());
+            let tab = crate::ui::lifecycle_test_support::real_shell_tab(&pool, &ctx, 7);
+            let sid = tab.session.expect("真 shell 标签必须持有会话");
+            let mut win = crate::ui::lifecycle_test_support::window_with(
+                pool.clone(), &ctx, vec![tab],
+            );
+            let baseline = win.reconnect.next_gen();
+            frame(&mut win, &ctx, click_terminal());
+            frame(&mut win, &ctx, Vec::new());
+            assert!(
+                ctx.memory(|m| m.focused().is_some()),
+                "终端必须先真的拿到焦点——否则这一格没有覆盖根因"
+            );
+            frame(
+                &mut win,
+                &ctx,
+                vec![egui::Event::Text("HELLO_MARK".to_owned()), enter()],
+            );
+            crate::ui::lifecycle_test_support::eventually("真终端回显 HELLO_MARK", || {
+                pool.screen(sid).is_some_and(|snap| {
+                    // 回显只是 tty 逐字吐出的那一行；Enter 抵达 PTY 后 shell 还会
+                    // 再把名字吐一遍（command not found），两行同时出现才算 \r 到了。
+                    snap.screen_text()
+                        .lines()
+                        .filter(|line| line.contains("HELLO_MARK"))
+                        .count()
+                        >= 2
+                })
+            });
+            assert!(!win.reconnect.stale(baseline), "连接态在真终端打字 Enter 不重连");
+            assert!(win.connector.is_none(), "连接态 Enter 不许起 connector");
+
+            // ⑤ 断开态：banner 可见，Enter 才归重连。
             win.tabs[0].close();
             let baseline = win.reconnect.next_gen();
             frame(&mut win, &ctx, vec![enter()]);
