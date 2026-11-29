@@ -4887,6 +4887,7 @@ dependencies = [
 name = "term-desk"
 version = "0.0.1"
 dependencies = [
+ "chrono",
  "dirs",
  "eframe",
  "egui",

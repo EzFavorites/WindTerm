@@ -16,6 +16,7 @@
 //! **划分原则**：固定框架 / 可停靠 / 临时覆盖 / 模态，四类生命周期不同，
 //! 混在一起就是 此前那个 1,586 行的 `mod.rs`。
 
+mod clock;
 mod clipboard_policy; mod comp; pub(in crate::ui) mod script_run_config; mod ip_probe;
 mod construct;
 mod construct_tools;

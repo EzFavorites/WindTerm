@@ -149,11 +149,12 @@ impl MarginMetrics {
     }
 }
 
-/// epoch 秒 → `[HH:MM:SS]`。
+/// UTC epoch 秒 → `[HH:MM:SS]`。
 ///
-/// **UTC**，与状态栏的时钟同一口径（`ui/shell/status_bar.rs` 的
-/// `format_utc`，同样不引 chrono）。换成本地时要一起改两处，别只改边栏——
-/// 那时会出现「状态栏 08:12 / 边栏 00:12」的矛盾。
+/// 纯 UTC 函数，金样本按这个口径写的，保持不变。本地时区在 `paint` 里取一次
+/// 偏移、先把 epoch 换算成本地再传进来（见 `ui/clock.rs`）；状态栏同样在
+/// `clock_text` 里换。两处必须一起换，别只改边栏——那时会出现
+/// 「状态栏 08:12 / 边栏 00:12」的矛盾。
 fn stamp_text(epoch: u64) -> String {
     let s = epoch % 86_400;
     format!("[{:02}:{:02}:{:02}]", s / 3600, s % 3600 / 60, s % 60)
@@ -237,6 +238,9 @@ pub(in crate::ui) fn paint(
     if met.width <= 0.0 {
         return;
     }
+    // 本地时区偏移每帧只取一次：行循环里逐行问 Local::now() 既白烧系统调用，
+    // 也会让同一帧的几行落在夏令时切换的两侧。
+    let tz_offset = crate::ui::clock::local_utc_offset_secs();
     // 与正文同一套段表口径：软折开时按同一份 mode / column 折，关时恒等。
     // 纯函数、同输入同输出，算两次无副作用（margin 与正文各算一份）。
     let segments = term_app::wrap::segments_for_wrap(image, wrap_cfg);
@@ -303,7 +307,8 @@ pub(in crate::ui) fn paint(
                     painter.text(
                         egui::pos2(area.min.x + met.stamp_x, y),
                         Align2::LEFT_TOP,
-                        stamp_text(epoch),
+                        // 显示本地时区：换算只发生在画之前，stamp_text 仍是纯 UTC 函数。
+                        stamp_text(crate::ui::clock::utc_epoch_to_local(epoch, tz_offset)),
                         font.clone(),
                         if is_current { current_col } else { time_col },
                     );
@@ -386,6 +391,19 @@ mod tests {
         for t in [0u64, 1, 59, 3_600, 43_199, 86_399, 90_000] {
             assert_eq!(stamp_text(t).chars().count(), STAMP_COLS as usize);
         }
+    }
+
+    #[test]
+    fn injected_local_offset_shifts_the_stamp_before_the_utc_format() {
+        // 东八区：UTC 01:02:03 在边栏上应当是本地 09:02:03。纯函数注入偏移，
+        // 不读机器时区；UTC 格式函数本身仍保持原样。
+        let shifted = crate::ui::clock::utc_epoch_to_local(3_723, 8 * 3600);
+        assert_eq!(stamp_text(shifted), "[09:02:03]");
+        // 西五区：真实的墙钟 epoch 往前拨 5 小时（仍为正数，不碰 u64 回绕）。
+        let shifted = crate::ui::clock::utc_epoch_to_local(1_605_293_880, -5 * 3600);
+        assert_eq!(stamp_text(shifted), "[13:58:00]");
+        // 零偏移：UTC 机器上一字不变。
+        assert_eq!(stamp_text(crate::ui::clock::utc_epoch_to_local(3_723, 0)), "[01:02:03]");
     }
 
     #[test]
