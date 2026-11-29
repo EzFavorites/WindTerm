@@ -15,17 +15,18 @@ use crate::ui::*;
 use term_core::theme::CHROME_SCALE;
 
 /// 折叠三角的中心 x（面板左边起算）。
-const CHEVRON_X: f32 = 8.0;
+pub(super) const CHEVRON_X: f32 = 8.0;
 /// 文件夹左沿。
-const FOLDER_LEFT: f32 = 19.0;
+pub(super) const FOLDER_LEFT: f32 = 19.0;
 /// 分组名左沿。
-const GROUP_TEXT_X: f32 = 37.5;
+pub(super) const GROUP_TEXT_X: f32 = 37.5;
 /// 会话行图标中心 x（比分组再缩进一级）。
-const SESSION_ICON_CX: f32 = 47.5;
-/// 会话名左沿。图标右沿在 54.5，留 3px 才不粘字（实测视觉基线是 ~57.5）。
-const SESSION_TEXT_X: f32 = 58.0;
-/// 协议图标半径。
-const ICON_R: f32 = 7.0;
+pub(super) const SESSION_ICON_CX: f32 = 47.5;
+/// 会话名左沿。图标右沿随 `ICON_R` 缩小后留白更宽，文字左沿保持不动。
+pub(super) const SESSION_TEXT_X: f32 = 58.0;
+/// 协议图标半径。原版会话行是约 8 逻辑点的小方块，半径 7（直径 14）明显偏大；
+/// 缩到 4.0（直径 8）后与文字高度、文件夹图标同量级。
+pub(super) const ICON_R: f32 = 4.0;
 /// 树上所有文字共用等宽字体——树里没有一个字符是比例字体。
 pub(in crate::ui) const TREE_FONT: f32 = crate::ui::type_scale::SIZE_BODY;
 
