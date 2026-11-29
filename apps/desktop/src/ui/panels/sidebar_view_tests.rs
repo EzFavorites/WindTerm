@@ -90,3 +90,90 @@ fn an_out_of_range_delete_does_not_drop_unnamed_tabs() {
     win.tabs[0].close();
     eventually("收尾关闭", || closes.get() == 1);
 }
+
+/// 标题带整条丢失的回归：停靠态的 chrome 由容器先画，面板底色只能铺正文区。
+/// 真跑一帧，按颜色找出底色矩形，核对其上沿正是 chrome 的下沿——旧代码用
+/// `ui.max_rect()`，这块矩形会从面板顶端开始，把标题整条盖掉。
+#[test]
+fn sidebar_body_fill_leaves_the_docked_chrome_untouched() {
+    let ctx = egui::Context::default();
+    let pool = std::sync::Arc::new(term_session::SessionPool::new());
+    let mut win = window_with(pool, &ctx, Vec::new());
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(220.0, 300.0),
+        )),
+        ..Default::default()
+    };
+    let mut chrome_bottom = 0.0;
+    let out = ctx.run(input, |ctx| {
+        egui::SidePanel::left("sidebar-fill-regression")
+            .frame(egui::Frame::none())
+            .default_width(220.0)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let avail = ui.available_rect_before_wrap();
+                let chrome = egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), 21.0));
+                // 容器先画标题带（颜色任意，只为定位），再把光标推到正文。
+                ui.painter().rect_filled(chrome, 0.0, egui::Color32::RED);
+                chrome_bottom = chrome.bottom();
+                ui.advance_cursor_after_rect(chrome);
+                win.draw_sidebar(ui);
+            });
+    });
+    let bg = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Rect(r)
+                if r.fill == crate::theme::chrome(term_core::theme::CHROME_SCALE.nav) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("sidebar 底色矩形必须在这一帧里");
+    assert!(
+        bg.top() >= chrome_bottom - 0.001 && bg.top() <= chrome_bottom + 4.0,
+        "底色应从 chrome 下沿（{:.1}）附近起，实测 {:.1}：旧代码会用 max_rect 从 0 起把标题盖掉",
+        chrome_bottom,
+        bg.top()
+    );
+    assert!(bg.bottom() > 299.0, "正文底色仍要铺到面板底");
+}
+
+/// 浮动态没有容器 chrome：`available_rect_before_wrap()` 就是整块面板，
+/// 底色仍须从顶铺到底（不能因为上面的修复把浮动窗顶上留一条空白）。
+#[test]
+fn floating_sidebar_still_fills_the_whole_panel() {
+    let ctx = egui::Context::default();
+    let pool = std::sync::Arc::new(term_session::SessionPool::new());
+    let mut win = window_with(pool, &ctx, Vec::new());
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(220.0, 300.0),
+        )),
+        ..Default::default()
+    };
+    let out = ctx.run(input, |ctx| {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| win.draw_sidebar(ui));
+    });
+    let bg = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Rect(r)
+                if r.fill == crate::theme::chrome(term_core::theme::CHROME_SCALE.nav) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("sidebar 底色矩形必须在这一帧里");
+    assert!(bg.top() < 1.0, "浮动面板底色不该从中间开始");
+    assert!(bg.bottom() > 299.0, "浮动面板底色该铺到底");
+}
