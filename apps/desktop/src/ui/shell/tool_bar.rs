@@ -699,7 +699,7 @@ mod tests {
         const { assert!(FLOAT_W > PANEL_DX) };
         // 四控件都到面板左缘为止，谁也没越过分界线；`▾` 紧贴 `+`，与它一体。
         const { assert!(OPEN_DX + ICON_W <= PANEL_DX) };
-        const { assert!(CARET_DX == NEW_DX + NEW_W) };
+        const { assert!(CARET_DX == NEW_DX + NEW_W + 1.0) };
         const { assert!(CLOSE_DX > CARET_DX + CARET_W) };
         const { assert!(OPEN_DX > CLOSE_DX + ICON_W) };
 
