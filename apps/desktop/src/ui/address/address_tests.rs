@@ -106,6 +106,16 @@ fn candidates_lists_opened_then_sessions_then_recent() {
     );
     assert_eq!(rows[0].label, "web");
     assert_eq!(rows[1].label, "db");
+    // 浮层里那两行的分组名仍是 `Opened` / `Session`（取词走 t()，中英都要有）。
+    assert_eq!(
+        term_app::i18n::t(term_app::i18n::Lang::En, rows[0].kind.label()),
+        "Opened"
+    );
+    assert_eq!(
+        term_app::i18n::t(term_app::i18n::Lang::En, rows[1].kind.label()),
+        "Session"
+    );
+    assert!(!term_app::i18n::t(term_app::i18n::Lang::Zh, rows[0].kind.label()).is_empty());
     // 最近使用那段是裸地址串：label 与 target 都填它（画行时不会重复写两遍）。
     assert_eq!(rows[2].label, "ssh://1.2.3.4:22");
     assert_eq!(rows[2].target, "ssh://1.2.3.4:22");
@@ -322,6 +332,66 @@ fn an_open_address_bar_paints_input_and_rows() {
         frames_of_address_bar(&mut win, 2) > 0,
         "地址栏开着，两帧之后一个形状都没画——输入框与候选行都没出来"
     );
+
+    // 点输入框：聚焦 + **全选**，不是展开下拉。光标停在末尾（primary），
+    // 选区从 0 起（secondary）——这样敲第一个字就整串改写。
+    let prefilled = "shell:///shell sessions/csh";
+    win.address.state.input = prefilled.to_string();
+    frames_of_address_bar(&mut win, 2);
+    let input_id = egui::Id::new(super::ADDRESS_INPUT_ID);
+    let full_selection = |ctx: &egui::Context| -> bool {
+        let len = prefilled.chars().count();
+        egui::TextEdit::load_state(ctx, input_id)
+            .and_then(|state| state.cursor.char_range())
+            .map(|range| {
+                range.primary.index == len
+                    && range.secondary.index == 0
+                    && range.primary.index != range.secondary.index
+            })
+            .unwrap_or(false)
+    };
+    let layers_before = ctx.memory(|m| m.areas().visible_layer_ids().len());
+    let mut clicked_input = false;
+    'input: for yi in 0..10 {
+        for xi in 0..20 {
+            let pos = egui::pos2(40.0 + xi as f32 * 20.0, 152.0 + yi as f32 * 2.0);
+            click_at(&ctx, &mut win, pos);
+            if full_selection(&ctx) {
+                clicked_input = true;
+                break 'input;
+            }
+        }
+    }
+    assert!(clicked_input, "点输入框没有全选现有文字（TextEdit 状态里没有整段选区）");
+    assert_eq!(
+        ctx.memory(|m| m.areas().visible_layer_ids().len()),
+        layers_before,
+        "点输入框不该展开任何下拉/菜单"
+    );
+
+    // `>` 按钮：与 Enter 共用落地路径——输入能解析就连接并关掉浮层。
+    win.address.recent.clear();
+    win.address.state.input = "shell:///bin/bash".to_string();
+    win.address.state.selected = 0;
+    win.address.state.open_with("shell:///bin/bash");
+    frames_of_address_bar(&mut win, 2);
+    let tabs_before = win.tabs.len();
+    let mut clicked_go = false;
+    'go: for yi in 0..8 {
+        for xi in 0..18 {
+            let pos = egui::pos2(468.0 + xi as f32 * 4.0, 152.0 + yi as f32 * 2.0);
+            click_at(&ctx, &mut win, pos);
+            if !win.address.state.open {
+                clicked_go = true;
+                break 'go;
+            }
+        }
+    }
+    assert!(clicked_go, "点 `>` 没有把当前地址落地（浮层仍未关闭）");
+    assert!(
+        win.tabs.len() > tabs_before,
+        "点 `>` 没有像 Enter 那样新建连接（标签数没增加）"
+    );
 }
 
 // ── 工具栏接线：点一下开地址栏，拖一下照旧拖整条 ─────────────────────────
@@ -441,16 +511,15 @@ fn dragging_the_panel_segment_still_moves_the_whole_row() {
 }
 
 #[test]
-fn the_arrow_menu_opens_and_its_first_row_opens_the_new_session_dialog() {
-    // `▾` 菜单：它必须**真的能点开、点了有反应**。
-    // 这条不钉像素坐标，而是在「输入框右端」那条带里找一个能点开的点：
-    // 字体 / 行高变了也不该让这条测试变得「红得对不上原因」。
-    //
-    // 夹具故意**零会话、零最近使用**：候选表为空（下拉只有 No matches），
-    // 于是任何落到下拉区域的误点都不会触发连接或写 prefs。
+fn the_arrow_menu_opens_the_recent_list_and_its_rows_act() {
+    // `▾` 菜单按原版：Reopen Closed View / 最近会话 URL / Clear Recent Urls。
+    // 不钉像素坐标：在「输入框右端」那条带里找一个能点开的点，字体/行高变了
+    // 也不该让这条测试「红得对不上原因」。
     let ctx = egui::Context::default();
     let pool = std::sync::Arc::new(term_session::SessionPool::new());
     let mut win = crate::ui::lifecycle_test_support::window_with(pool, &ctx, Vec::new());
+    // Shell URL 走同步落地路径（SSH 要走异步握手），单测里才能立刻看到标签。
+    win.address.recent = vec!["shell:///shell sessions/zsh".to_string()];
     win.address.state.open_with("");
     win.address.anchor = Some(egui::Rect::from_min_size(
         egui::pos2(20.0, 120.0),
@@ -460,10 +529,12 @@ fn the_arrow_menu_opens_and_its_first_row_opens_the_new_session_dialog() {
     settle(&mut win);
     let base_layers = ctx.memory(|m| m.areas().visible_layer_ids().len());
 
+    // 找 ▾：点一下，菜单层出现。
+    // 只扫 ▾ 自己那一小条：再往左就是 `>`，点它会直接把地址落地、关掉浮层。
     let mut opened = None;
-    'find_arrow: for yi in 0..8 {
-        for xi in 0..24 {
-            let pos = egui::pos2(500.0 + xi as f32 * 5.0, 150.0 + yi as f32 * 3.0);
+    'find_arrow: for yi in 0..9 {
+        for xi in 0..22 {
+            let pos = egui::pos2(521.0 + xi as f32, 156.0 + yi as f32 * 2.0);
             click_at(&ctx, &mut win, pos);
             if ctx.memory(|m| m.areas().visible_layer_ids().len()) > base_layers {
                 opened = Some(pos);
@@ -471,23 +542,54 @@ fn the_arrow_menu_opens_and_its_first_row_opens_the_new_session_dialog() {
             }
         }
     }
-    let arrow = opened.expect("输入框右端那颗 ▾ 点不开任何菜单");
-    // 菜单开着的时候，第一行 `New Session` 应当打开新建会话对话框。
-    let mut fired = false;
-    for dy in 0..12 {
-        let pos = egui::pos2(arrow.x, arrow.y + 18.0 + dy as f32 * 2.0);
+    let arrow = opened.expect("输入框右端那颗 ▾ 点不开菜单");
+
+    // 中间那段是**真实**的最近 URL（数据，不造假）：点一条就跳到它。
+    // 菜单从锚点下缘 181 起、内边距 6、行高约 28：URL 那行落在 220..245。
+    let mut jumped = false;
+    for y in (220..250).step_by(2) {
+        let pos = egui::pos2(530.0, y as f32);
         click_at(&ctx, &mut win, pos);
-        if win.view.show_new_session {
-            fired = true;
+        if win.tabs.iter().any(|t| t.config.name == "/shell sessions/zsh") {
+            jumped = true;
             break;
         }
-        // 点空地会把菜单关掉：重新点开再继续找下一行。
-        if ctx.memory(|m| m.areas().visible_layer_ids().len()) == base_layers {
+        if !win.address.state.open {
+            win.address.state.open_with("");
+            settle(&mut win);
             click_at(&ctx, &mut win, arrow);
         }
     }
-    assert!(
-        fired,
-        "▾ 菜单打开了，但第一行 `New Session` 点了没反应（空转开关）"
-    );
+    assert!(jumped, "▾ 菜单里的最近 URL 点了没跳到那条会话");
+    // Clear Recent 没被这版交互弄丢：入口仍在菜单源码里，且仍能落到同一个函数。
+    let source = include_str!("mod.rs");
+    assert!(source.contains("t(lang, \"Clear Recent Urls\")"));
+    assert!(source.contains("MenuPick::ClearRecent) => self.clear_recent_targets()"));
+
+    // 第一行 Reopen Closed View：复用标签右键那条命令，把最近关闭的视图开回来。
+    // Shell 会话走同步建标签（SSH 默认 builtin_ssh 会转异步握手，单测看不到标签）。
+    win.sessions.push(session(Protocol::Shell, "db", "", 0));
+    win.closed_sessions.push("db".to_string());
+    win.address.state.open_with("");
+    // `close_address_bar` 会清掉锚点；重新播种，否则浮层会跳到窗口左上角。
+    win.address.anchor = Some(egui::Rect::from_min_size(
+        egui::pos2(20.0, 120.0),
+        egui::vec2(520.0, 26.0),
+    ));
+    settle(&mut win);
+    // 第一行在菜单内边距之后：约 187..215。
+    click_at(&ctx, &mut win, arrow);
+    let mut reopened = false;
+    for y in (188..216).step_by(2) {
+        let pos = egui::pos2(530.0, y as f32);
+        click_at(&ctx, &mut win, pos);
+        if win.tabs.iter().any(|t| t.config.name == "db") {
+            reopened = true;
+            break;
+        }
+        if ctx.memory(|m| m.areas().visible_layer_ids().len()) <= base_layers {
+            click_at(&ctx, &mut win, arrow);
+        }
+    }
+    assert!(reopened, "▾ 菜单第一行 Reopen Closed View 点了没重开视图");
 }
