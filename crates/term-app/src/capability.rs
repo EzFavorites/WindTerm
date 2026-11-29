@@ -147,6 +147,35 @@ mod tests {
             all.iter().any(|c| c.id == "Terminal.TabReopenClosed"),
             "菜单栏 / 标签右键共用的 Reopen 仍要在表里，且只出现一次"
         );
+        // 行过滤按 Find 同款提升到 Search 段：紧挨 Find，派 FilterAction::Open。
+        let search = menu::menus()
+            .into_iter()
+            .find(|m| m.label == "Search")
+            .expect("Search 菜单");
+        let labels: Vec<&str> = search
+            .items
+            .iter()
+            .map(|i| match i {
+                Item::Action { label, .. } | Item::Check { label, .. } => *label,
+                Item::Submenu { label, .. } => *label,
+                Item::Separator => "|",
+            })
+            .collect();
+        let at = labels
+            .iter()
+            .position(|l| *l == "Filter")
+            .expect("Search ▸ Filter 必须在菜单树里");
+        assert_eq!(labels[at - 1], "Find", "Filter 紧挨 Find");
+        let id = match &search.items[at] {
+            Item::Action { id, .. } => *id,
+            _ => panic!("Filter 必须是命令行"),
+        };
+        assert_eq!(id, "Text.Filter");
+        assert_eq!(
+            Action::parse(id),
+            Some(Action::Filter(crate::vocab::FilterAction::Open)),
+            "菜单入口派 FilterAction::Open，不造第二套"
+        );
     }
 
     #[test]
@@ -329,10 +358,12 @@ mod tests {
         // 2026-11-27：`Tool ▸ Script` 新增 Run / Stop / Record / New / Manage
         // 五条并接线（面板显隐仍只有 `Window.TogglePaneScript` 一条）→ 已接线
         // 252→257、占位 4 不变、总数 256→261。
+        // 2026-11-29：`Search ▸ Filter`（`Text.Filter`）按 Find 同款提升为
+        // 一等菜单命令并接线 → 已接线 257→258、占位 4 不变、总数 261→262。
         let (implemented, planned) = counts();
-        assert_eq!(implemented, 257, "已接线命令数变化需显式确认");
+        assert_eq!(implemented, 258, "已接线命令数变化需显式确认");
         assert_eq!(planned, 4, "占位命令数变化需显式确认");
-        assert_eq!(inventory().len(), 261);
+        assert_eq!(inventory().len(), 262);
     }
 
 #[cfg(test)]

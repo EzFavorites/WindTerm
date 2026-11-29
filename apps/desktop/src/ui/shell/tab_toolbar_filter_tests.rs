@@ -44,7 +44,14 @@
             self_src.contains("glyph::paint_cross"),
             "关闭叉必须复用 glyph，不许第二套画法"
         );
-        assert!(src.contains("(\"sysmon_filter\", p)"), "Filter 按钮 id 带 pane_salt");
+        assert!(
+            !src.contains("sysmon_filter"),
+            "关闭态细带不再有常驻 Filter 按钮（连命中 id 都没有）"
+        );
+        assert!(
+            !src.contains("self.tr(\"Filter:\")"),
+            "关闭态细带不画 Filter 字样"
+        );
         assert!(
             self_src.contains("(\"tab_toolbar_filter_query\", pane_salt)"),
             "输入 id 带 pane_salt"
@@ -83,16 +90,15 @@
             src.contains(") -> f32 {\n        TAB_TOOLBAR_H\n    }"),
             "tab_toolbar_height 只返回一个高度"
         );
-        // 开合两态都在同一条 25pt 带内：标签命中区与整条同高、同中线，
-        // 且两态共用同一个矩形函数（不存在 25 ↔ 43 的第二档）。
+        // 展开态仍在 25pt 条内；关闭态整条只剩 Sysmon，没有标签命中区。
         let bar = wide_bar();
-        let collapsed = filter_label_button_rect(bar);
-        let expanded = filter_label_button_rect(bar);
-        assert_eq!(collapsed, expanded, "两态命中区同一块像素");
-        assert_eq!(collapsed.height(), TAB_TOOLBAR_H);
-        assert_eq!(expanded.height(), bar.height());
-        assert_eq!(collapsed.center().y, bar.center().y);
-        assert_eq!(expanded.center().y, bar.center().y);
+        let geom = filter_row_geom(bar, 46.0, 38.0, MODE_W);
+        assert_eq!(geom.edit.center().y, bar.center().y);
+        assert_eq!(geom.close.center().y, bar.center().y);
+        assert!(
+            src.contains("let sysmon_left = rect.left()"),
+            "关闭态从条左沿起步，不给 Filter 按钮留位"
+        );
     }
 
     /// 过滤激活态那条 1px 顶部横线：与 Find 栏同坐标、同色口径，横贯整条；
@@ -116,24 +122,28 @@
     }
 
     /// 无常驻输入框外壳：底部分隔线与常驻描边都不存在；聚焦指示框宽度贴合
-    /// 内联输入区，高度封顶 25pt，不会变成 23.5pt 大盒子。
+    /// 内联输入区，**高度铺满整条 25pt 细带**，上下不再留白。
     #[test]
     fn filter_edit_has_no_permanent_shell() {
         let bar = wide_bar();
         let geom = filter_row_geom(bar, 46.0, 38.0, MODE_W);
-        let frame = filter_focus_frame_rect(bar, geom.edit, 16.0);
+        let frame = filter_focus_frame_rect(bar, geom.edit);
         assert_eq!(frame.left(), geom.edit.left());
         assert_eq!(frame.right(), geom.edit.right());
         assert_eq!(frame.width(), geom.edit.width());
-        assert!(frame.height() < TAB_TOOLBAR_H, "不是 23.5pt 大盒子");
-        assert!(frame.top() >= bar.top() && frame.bottom() <= bar.bottom());
-        let clamped = filter_focus_frame_rect(bar, geom.edit, 100.0);
-        assert_eq!(clamped.height(), TAB_TOOLBAR_H, "高度封顶在 25pt 条内");
-        assert!(clamped.top() >= bar.top() && clamped.bottom() <= bar.bottom());
+        assert_eq!(frame.height(), bar.height(), "聚焦框高度 == 细带高度");
+        assert_eq!(frame.height(), TAB_TOOLBAR_H);
+        assert_eq!(frame.top(), bar.top(), "上沿无空隙");
+        assert_eq!(frame.bottom(), bar.bottom(), "下沿无空隙");
         let self_src = include_str!("tab_toolbar_filter.rs");
         let bottom_line = ["bar.bottom()", " - 0.5"].concat();
         assert!(!self_src.contains(bottom_line.as_str()), "无常驻底部分隔线");
         assert!(self_src.contains(".frame(false)"), "TextEdit 自身无框");
+        assert!(
+            self_src.contains("let h = bar.height()"),
+            "不再拿文字行高限框"
+        );
+        assert!(!self_src.contains("text_h.min"), "没有上下留白的旧口径");
     }
 
     /// 指示框只在聚焦时画：焦点来自 TextEdit 响应，失焦分支不落笔。
@@ -306,8 +316,8 @@
         assert_eq!(geom.close.center().y, bar.center().y);
     }
 
-    /// 收起态按钮与展开态标签是同一枚标签：同一矩形、同一画法、同一字号，
-    /// 右沿停在输入文字起点之前；Sysmon 快速按钮也与它同高、同中线。
+    /// 关闭态不再画 `Filter:`；展开态标签仍用同一枚画法、同一字号与中线，
+    /// 且 Sysmon 快速按钮与整条同高。
     #[test]
     fn filter_button_stays_25pt_in_the_25pt_bar() {
         let bar = wide_bar();
@@ -322,23 +332,21 @@
 
         let toolbar_src = include_str!("tab_toolbar.rs");
         let self_src = include_str!("tab_toolbar_filter.rs");
-        assert_eq!(
-            toolbar_src.matches("filter_label_button_rect(rect)").count(),
-            1,
-            "命中几何只有一份，两态共用"
+        assert!(
+            !toolbar_src.contains("filter_label_button_rect("),
+            "关闭态不再有 Filter 按钮几何"
         );
         assert!(
-            !toolbar_src.contains("filter_button_rect"),
-            "收起态不再有第二套按钮几何"
+            !toolbar_src.contains("paint_filter_label("),
+            "关闭态不画 Filter 标签"
         );
         assert!(
-            toolbar_src.contains("paint_filter_label(") && self_src.contains("paint_filter_label("),
-            "两态共用同一标签画法"
+            self_src.contains("paint_filter_label("),
+            "展开态行内标签仍用同一画法"
         );
         assert!(
-            toolbar_src.contains("let filter_label = self.tr(\"Filter:\")")
-                && self_src.contains("let label = t(lang, \"Filter:\")"),
-            "两态同一文案（含下划线标签的冒号）"
+            self_src.contains("let label = t(lang, \"Filter:\")"),
+            "展开态标签文案"
         );
         assert!(
             self_src.contains("crate::ui::type_scale::font(LABEL_FONT_PT)"),

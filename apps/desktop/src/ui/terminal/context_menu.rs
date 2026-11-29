@@ -195,6 +195,8 @@ impl TerminalWindow {
                 // 菜单树里的命令（`Log ▸` 的七条）：与菜单栏点同一条命令是
                 // 同一条落地路径——判态用同一个 `action_state`，派发用同一个
                 // `dispatch`，两处不存在第二份实现。
+                // `Text.Filter`（Find 后面那一行）就走这里：与菜单栏同一 ID，
+                // `dispatch` → `Action::Filter(FilterAction::Open)`。
                 Work::Command(id) => self.dispatch(id),
             }
         }

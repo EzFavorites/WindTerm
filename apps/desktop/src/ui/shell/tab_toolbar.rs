@@ -9,10 +9,10 @@
 //! 带上的两种形态，切换只翻一个状态位（`show_pane_sysmon`），所以夹具 `--demo sysmon`
 //! 派发一次 `TogglePanel` 就正好定格在展开读数。
 //!
-//! 行过滤器：左端 `Filter:` 标签把同一条工具条在「T/C/M 读数」与「紧凑过滤行」之间
-//! 切换。收起态按钮与展开态标签共用同一命中矩形、同一字号与同一画法，切换只换旁边的
-//! 控件，标签本身不位移。过滤状态**按会话持有**（`Tab.filter`），不是全局、不在面板里、
-//! 也不在 `ViewState`；标签与过滤行都只操作本工具条归属的那一条 tab。
+//! 行过滤器：**关闭态不在这条细带上留任何字样**。入口与 Find 同级——
+//! `Search ▸ Filter` / 终端右键菜单，走 `FilterAction::Open` 打开；展开后 `Filter:`
+//! 标签才出现在行内。过滤状态**按会话持有**（`Tab.filter`），不是全局、不在面板里、
+//! 也不在 `ViewState`；过滤行只操作本工具条归属的那一条 tab。
 //!
 //! # 高度恒定
 //!
@@ -315,16 +315,13 @@ impl TerminalWindow {
 
     /// 画这条工具条。`pane_salt`：分屏时每片 pane 一份 `egui::Id`，全窗传 `None`。
     ///
+    /// 关闭态只有 Sysmon（按钮或读数），**没有 `Filter:` 字样**；行过滤由
+    /// `Search ▸ Filter` / 终端右键菜单派 `FilterAction::Open` 打开。展开态的
+    /// `Filter:` 标签画在过滤行内，与街道共用同一条 25pt 细带。
+    ///
     /// `target_session`：本条工具条归属的会话。**行过滤按会话生效**——分屏时每个
-    /// pane 传自己那条会话，左端 `Filter` 按钮与过滤行只操作它；单窗格传当前活动
-    /// 会话。
-    ///
-    /// 过滤行与 Sysmon 读数**共用同一条** `TopBottomPanel`（不新增第二条）；高度恒为
-    /// [`TAB_TOOLBAR_H`]（`tab_toolbar_height`），`ui.max_rect()` 就是本帧真实高度。
-    ///
-    /// `target_session`：本细带归属的会话。**行过滤按会话生效**——分屏时每个 pane
-    /// 传自己那条会话，左端 `Filter` 按钮与过滤行只操作它；单窗格传当前活动会话。
-    /// 这条细带不另起 `TopBottomPanel`，过滤行与 Sysmon 读数共用同一条 25pt 细带。
+    /// pane 传自己那条会话，过滤行只操作它；单窗格传当前活动会话。过滤行与 Sysmon
+    /// 读数共用同一条 `TopBottomPanel`，高度恒为 [`TAB_TOOLBAR_H`]。
     pub(in crate::ui) fn draw_tab_toolbar(
         &mut self,
         ui: &mut egui::Ui,
@@ -344,49 +341,12 @@ impl TerminalWindow {
             filter_session.and_then(|sid| self.tabs.iter().position(|t| t.identity == sid));
         let filter_visible = filter_slot.is_some_and(|slot| self.tabs[slot].filter.visible);
 
-        // ── 左端 `Filter` 标签：把细带在「T/C/M 读数」与「紧凑过滤行」之间切换 ──
-        // 收起态按钮与展开态标签共用同一个命中矩形、同一个画法（`paint_filter_label`）：
-        // 同一横坐标 / 字号 / 下划线，开合时只换旁边的控件，标签本身一动不动。
-        // id 带 pane_salt：分屏时每个 pane 只翻自己那条会话的过滤位，不撞 ID。
-        let filter_label = self.tr("Filter:");
-        let filter_rect = super::filter_label_button_rect(rect);
-        // 左端 `Filter` 与右端 Sysmon 读数**共用同一条**，谁也不能越到对方身上：
-        // 读数条右对齐后往左撑开，在窄条里会一路撑到条左沿、正好压住 `Filter`。
-        // Sysmon 那一侧的左边界：永远从 `Filter` 标签右边起步。
-        let sysmon_left = filter_rect.right() + GAP;
-        let filter_id = match pane_salt {
-            Some(p) => egui::Id::new(("sysmon_filter", p)),
-            None => egui::Id::new("sysmon_filter"),
-        };
-        let filter_resp = ui.interact(filter_rect, filter_id, egui::Sense::click());
+        // 关闭态的细带上**没有 `Filter:` 按钮**：入口参考 Find，只在
+        // `Search ▸ Filter` 与终端右键菜单里，走 `FilterAction::Open` 打开。
+        // Sysmon 因此可以从条左沿起步，不再给一枚常驻按钮让位。
+        let sysmon_left = rect.left();
 
-        // ── `Filter` 标签绘制 + 点击翻转本会话的过滤位 ──
-        // hover 底色先落笔；激活态标签由 `draw_filter_row` 用同一个函数画，
-        // 收起态这里画——两态的横坐标 / 字号 / 下划线完全相同。
-        let hovered = filter_resp.hovered();
-        let p = ui.painter();
-        if hovered {
-            p.rect_filled(filter_rect, 2.0, crate::theme::chrome(CHROME_SCALE.hover));
-        }
-        if !filter_visible {
-            super::paint_filter_label(
-                p,
-                rect,
-                filter_label,
-                crate::theme::chrome(if hovered {
-                    CHROME_SCALE.text_strong
-                } else {
-                    CHROME_SCALE.text
-                }),
-            );
-        }
-        let filter_clicked = filter_resp.clicked();
-        if hovered || filter_clicked {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-
-        // Sysmon 读数仍要能切回去：过滤态下藏起 T/C/M，但 `Filter` 按钮一直在，
-        // 点它回到 Sysmon 读数；Sysmon 那个命中区在过滤态下不登记。
+        // 过滤态由行内的 `×` / Esc 关闭；Sysmon 那个命中区在过滤态下不登记。
         if filter_visible {
             // ── 紧凑过滤行：占用同一条工具条的剩余宽度，不新增任何面板/底栏 ──
             self.draw_filter_row(ui, rect, filter_session, filter_slot, pane_salt);
@@ -452,14 +412,6 @@ impl TerminalWindow {
                     if self.view.sysmon_remote { "on" } else { "off" },
                     r_detail
                 ));
-            }
-        }
-
-        // 点击最后落地（绘制时仍读本帧旧状态，关栏不会先闪一帧空查询）。
-        // `Action::Filter` 不写 `ViewState`，对本会话那条 tab 落地（分屏互不串味）。
-        if filter_clicked {
-            if let Some(session) = filter_session {
-                self.apply_filter_on(session, term_app::vocab::FilterAction::Toggle);
             }
         }
     }

@@ -77,7 +77,6 @@ pub(in crate::ui) use popup_lists::{
 };
 pub(in crate::ui) use quick_command_bar::draw_quick_command_bar;
 pub(in crate::ui) use tab_toolbar::{label_width, tab_toolbar_frame, EDGE_PAD, TAB_TOOLBAR_H};
-pub(in crate::ui) use tab_toolbar_filter::{filter_label_button_rect, paint_filter_label};
 
 // 2026-11-25：点外收起那一击的判据不止快捷栏按钮要用——终端的折叠列点击与
 // xterm 鼠标报告同样得跳过它，所以按原样再导出，判据只有 `click_not_consumed` 一份。

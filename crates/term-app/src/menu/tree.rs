@@ -182,6 +182,13 @@ pub fn menus() -> Vec<Menu> {
                     label: "Find",
                     id: "Text.Find",
                 },
+                // 行过滤与 Find 同级、同模式：`Search ▸ Filter` / `Text.Filter`
+                // 经 `Action::parse` 落到 `FilterAction::Open`。关闭态不再占细带，
+                // 入口只在这里与终端右键（与 Find 同一位置）出现。
+                Item::Action {
+                    label: "Filter",
+                    id: super::context_ids::FILTER,
+                },
                 // 参考这一层是六个搜索引擎（菜单配置里写一条 `Text.SearchOnline`，
                 // 运行期由设置里的引擎表展开成六行）。本版六条各带自己的引擎名，
                 // 经 `ShellAction::SearchOnlineWith` → `Effect::SearchOnlineWith`

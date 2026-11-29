@@ -188,6 +188,7 @@ fn every_implemented_command_has_a_reader() {
         "Terminal.NewScript",
         "Terminal.ManageScripts",
         "Terminal.ClearRecentUrls",
+        "Text.Filter",
         "Text.Find",
         "Text.FindNext",
         "Text.FindPrevious",

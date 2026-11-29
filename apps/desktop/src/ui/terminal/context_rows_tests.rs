@@ -11,8 +11,8 @@ fn terminal_menu_keeps_the_reference_row_order_and_groups() {
     let labels: Vec<&str> = TERMINAL_ROWS.iter().filter(|r| !r.label.is_empty()).map(|r| r.label).collect();
     assert_eq!(labels.first(), Some(&"Copy"));
     assert_eq!(labels.last(), Some(&"Reset"));
-    assert_eq!(labels.len(), 18, "视觉基线 18 个文字行");
-    assert_eq!(TERMINAL_ROWS.len(), 28, "18 行 + 1 圆点行 + 8 分隔线 + 空占位");
+    assert_eq!(labels.len(), 19, "视觉基线 18 行 + Filter 一等入口");
+    assert_eq!(TERMINAL_ROWS.len(), 29, "19 行 + 1 圆点行 + 8 分隔线 + 空占位");
     assert_eq!(TERMINAL_ROWS.iter().filter(|r| r.separator).count(), 9, "9 条分隔线");
     assert_eq!(TERMINAL_ROWS.iter().filter(|r| r.swatches).count(), 1, "一排七色圆点");
     assert_eq!(TERMINAL_ROWS.iter().filter(|r| r.submenu).count(), 4, "4 个子菜单箭头");
@@ -20,6 +20,20 @@ fn terminal_menu_keeps_the_reference_row_order_and_groups() {
     let find = TERMINAL_ROWS.iter().find(|r| r.label == "Find").unwrap();
     // 列里存语义写法 `Cmd+`（平台主修饰键），展示时才折成 `Meta+` / `Ctrl+`。
     assert_eq!(find.shortcut, "Cmd+F");
+    // Filter 紧挨 Find、同一档一等入口：菜单 ID 与 Search ▸ Filter 同源，
+    // 派的是 FilterAction::Open；没有默认绑定就不在快捷键列摆假键位。
+    let filter = TERMINAL_ROWS.iter().find(|r| r.label == "Filter").unwrap();
+    let at = TERMINAL_ROWS.iter().position(|r| r.label == "Filter").unwrap();
+    assert_eq!(TERMINAL_ROWS[at - 1].label, "Find");
+    assert_eq!(filter.shortcut, "");
+    assert_eq!(filter.gate, Some(term_app::menu::context_ids::FILTER));
+    assert!(matches!(filter.work, Some(Work::Command(id)) if id == term_app::menu::context_ids::FILTER));
+    assert_eq!(
+        term_app::action::Action::parse(term_app::menu::context_ids::FILTER),
+        Some(term_app::action::Action::Filter(
+            term_app::vocab::FilterAction::Open
+        ))
+    );
     let goto = TERMINAL_ROWS.iter().find(|r| r.label == "Goto Previous Command").unwrap();
     assert_eq!(goto.shortcut, "Cmd+Shift+Left");
 }

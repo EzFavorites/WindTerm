@@ -8,7 +8,8 @@
 //! 功能区之间用 1px 竖线分隔（与上边线同色、`ROW_INSET_Y` 收在条内），细淡不抢
 //! 内容，也不给每个图标格描框。收起态（只剩 Sysmon）不画这些线。
 //! 只有输入控件拿到焦点时才画一枚贴合内联输入区的 1px 指示框（正则非法转红），
-//! 失焦即消失，回到与背景同色的内联文本。
+//! 框高铺满整条细带（不是文字行高），上下不再留白；失焦即消失，回到与背景同色的
+//! 内联文本。
 //!
 //! 视觉语言仍与 Find 同源：标签画法、图标格（`.*` / `Aa` / 纯画笔两向箭头）的
 //! active / hover / 错误红、右端与 Find 同列的无边框 `×`（`glyph::paint_cross`）。
@@ -261,14 +262,13 @@ pub(in crate::ui) fn paint_invert_icon(
     }
 }
 
-/// 输入聚焦时的指示框：宽度**贴合内联输入区**，高度是文字行高且封顶 25pt，
-/// 所以不会变成 Find 那种 23.5pt 的大盒子，也不会越过本条细带。
-pub(in crate::ui) fn filter_focus_frame_rect(
-    bar: egui::Rect,
-    edit: egui::Rect,
-    text_h: f32,
-) -> egui::Rect {
-    let h = text_h.min(bar.height());
+/// 输入聚焦时的指示框：宽度**贴合内联输入区**，高度**铺满整条细带**。
+///
+/// 旧实现把高度封顶在文字行高，25pt 条里上下各剩几磅白边——就是
+/// 「激活输入框才能看到的上下间隙」。现在直接用 `bar.height()`，
+/// 描边落在 `shrink(0.5)` 的框上，1px 正好收在细带内沿，视觉上不再有空隙。
+pub(in crate::ui) fn filter_focus_frame_rect(bar: egui::Rect, edit: egui::Rect) -> egui::Rect {
+    let h = bar.height();
     let cy = bar.center().y;
     egui::Rect::from_min_max(
         egui::pos2(edit.left(), cy - h / 2.0),
@@ -417,8 +417,7 @@ impl TerminalWindow {
         // 无框内联文本；把文字行高精确居中，margin 清零，避免自带 padding
         // 把字顶到细带上沿。缓冲克隆进 child，取回后写回本会话，再统一派发 `SetQuery`。
         if geom.edit.width() > 0.0 {
-            let text_h = ui.text_style_height(&egui::TextStyle::Body);
-            let edit_rect = filter_focus_frame_rect(bar, geom.edit, text_h);
+            let edit_rect = filter_focus_frame_rect(bar, geom.edit);
             let mut focused = false;
             let edited = ui.scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
                 let mut buf = synced.clone();
@@ -437,8 +436,9 @@ impl TerminalWindow {
                 self.tabs[slot].filter_input = buf;
                 changed
             });
-            // 激活指示框只在输入控件拿到焦点时出现：1px、贴合内联输入区、封顶 25pt；
-            // 失焦后这里不落笔，回到无外壳的内联文本。正则非法时与 `.*` 同红。
+            // 激活指示框只在输入控件拿到焦点时出现：1px、贴合内联输入区、
+            // 高度铺满整条细带；失焦后这里不落笔，回到无外壳的内联文本。
+            // 正则非法时与 `.*` 同红。
             if focused {
                 ui.painter().rect_stroke(
                     edit_rect.shrink(0.5),

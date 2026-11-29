@@ -66,6 +66,9 @@ pub mod context_ids {
     /// UI 侧不许写 ID 字面量（4e），所以在这里给出唯一的数据层入口。
     pub const TEXT_TOGGLE_WORD_WRAP: &str = "Text.ToggleWordWrap";
     pub const SEARCH_ONLINE: &str = "Text.SearchOnline";
+    /// `Search ▸ Filter` 与终端右键共用的命令 ID。与 `Text.Find` 同档，
+    /// UI 侧只引用这个名字，不写 ID 字面量（verify.sh 4e）。
+    pub const FILTER: &str = "Text.Filter";
 
     /// 终端**内容**右键的四条真实命令。它们不在菜单栏里，但和标签右键的
     /// 影子入口一样是真实可点入口：这里给出唯一的 ID 数据表，UI 只引用名字

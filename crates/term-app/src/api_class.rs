@@ -120,6 +120,7 @@ static CLASSES: &[(&str, ApiClass)] = &[
     ("Text.Copy", ApiClass::Equivalent("clipboard_set")),
     ("Text.DropSelection", ApiClass::Interactive),
     ("Text.ExchangeCaretAndAnchor", ApiClass::Interactive),
+    ("Text.Filter", ApiClass::Interactive),
     ("Text.Find", ApiClass::Interactive),
     ("Text.FindNext", ApiClass::Interactive),
     ("Text.FindNextSelection", ApiClass::Interactive),

@@ -185,6 +185,10 @@ pub(in crate::ui) const TERMINAL_ROWS: &[Row] = &[
     command("Highlight Text", "", Some(0), term_app::menu::context_ids::HIGHLIGHT_TEXT),
     sep(),
     row("Find", "Cmd+F", Some(0), Some(Work::Find)),
+    // 行过滤按 Find 同款一等入口：与 `Search ▸ Filter` 同一个命令 ID，
+    // 走 `Work::Command` → `dispatch` → `Action::Filter(FilterAction::Open)`。
+    // 没有默认快捷键就不在快捷键列摆字面量（`map.display` 也返回空）。
+    command("Filter", "", Some(0), term_app::menu::context_ids::FILTER),
     // 菜单树里 `Search Online ▸` 有一棵真子树（`Text.SearchOnline` 已接线），
     // 原来用 `sub()` 画成灰箭头，与菜单栏不一致；改用 `sub_live` 读同一棵树。
     sub_live("Search Online", Some(0), "Search Online"),
