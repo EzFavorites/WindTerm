@@ -10,7 +10,6 @@
 //! 一行探测都没执行。真正的宿主读取在 `term_io::host_shells`，这里只把结果
 //! 投影成会话配置。
 
-use term_core::config::DEFAULT_GROUP;
 use term_core::session::SessionConfig;
 use term_io::host_shells::DetectedShell;
 
@@ -21,8 +20,9 @@ pub(in crate::ui) const SHELL_GROUP: &str = "Shell sessions";
 ///
 /// `loaded` 有值时**逐字交回**，不追加、不覆盖、不探测（用户数据优先）。
 /// 否则按探测顺序造本地 Shell 会话：名字是 shell 显示名，用户名取宿主
-/// 登录名，路径写进 `shell_command`；分组保留 `Servers` 供新建 SSH 使用，
-/// 但不再造 `My Server` 这类假条目。
+/// 登录名，路径写进 `shell_command`；只造 `Shell sessions` 一组——这次启动
+/// 没有 SSH 会话，预留空的 `Servers` 组只会在会话树上多出一行空分组。
+/// 用户日后真建 SSH 会话时分组会被自动加回，不需要在这里提前占位。
 pub(in crate::ui) fn startup_defaults(
     loaded: Option<(Vec<String>, Vec<SessionConfig>)>,
     detect: impl FnOnce() -> Vec<DetectedShell>,
@@ -42,10 +42,7 @@ pub(in crate::ui) fn startup_defaults(
             cfg
         })
         .collect();
-    (
-        vec![SHELL_GROUP.to_string(), DEFAULT_GROUP.to_string()],
-        sessions,
-    )
+    (vec![SHELL_GROUP.to_string()], sessions)
 }
 
 #[cfg(test)]
@@ -80,7 +77,7 @@ mod tests {
             || vec![detected("zsh", "/bin/zsh"), detected("bash", "/bin/bash")],
             || "alice".to_string(),
         );
-        assert_eq!(groups, [SHELL_GROUP, DEFAULT_GROUP]);
+        assert_eq!(groups, [SHELL_GROUP]);
         assert_eq!(sessions.len(), 2);
         for (cfg, (name, path)) in sessions
             .iter()
@@ -92,6 +89,19 @@ mod tests {
             assert_eq!(cfg.username, "alice");
             assert_eq!(cfg.shell_command, path);
         }
+    }
+
+    #[test]
+    fn first_start_does_not_reserve_an_empty_servers_group() {
+        // 没有探测到任何 SSH 会话，就不该凭空多出一个空的 `Servers` 分组。
+        // 真建 SSH 会话时 sidebar 会按 cfg.group 把分组加回来。
+        let (groups, sessions) = startup_defaults(
+            None,
+            || vec![detected("zsh", "/bin/zsh")],
+            || "alice".to_string(),
+        );
+        assert_eq!(groups, [SHELL_GROUP]);
+        assert!(sessions.iter().all(|cfg| cfg.group == SHELL_GROUP));
     }
 
     #[test]

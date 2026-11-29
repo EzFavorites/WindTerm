@@ -34,15 +34,154 @@ pub(super) fn protocol_color(protocol: Protocol) -> u32 {
     }
 }
 
-/// 彩色终端窗图标：圆角方底 + 顶部暗标题条 + 白色提示符 `>_`（全用几何画）。
+// ── Shell 名 → 内置图标 ──
+//
+// 原版参考图里每种 shell 各有各的彩色图标，而协议色板里 `Shell` 只有一个灰值。
+// 这里按 shell 名给每种一份「底色 + 首字母几何轮廓」。每种颜色刻意拉开色相，
+// 符号也各不相同，于是同一组里 zsh / bash / sh 一眼可分。
+//
+// 不改 `term-core::theme::SESSION_TREE`：那只描述协议色，shell 的细分是 UI 层
+// 的事，放这里就不会牵动跨 crate 的公共常量。
+
+/// 一条笔画 `(x0, y0, x1, y1)`，坐标以图标半径 r 为单位（字形范围约 ±0.6）。
+type Stroke = (f32, f32, f32, f32);
+
+/// 内置 shell 图标：独立底色 + 用直线勾出的首字母（不引字体字形）。
+pub(super) struct ShellIcon {
+    color: u32,
+    strokes: &'static [Stroke],
+}
+
+// 首字母轮廓，全部落在 ±0.6 的方框里；y 向下，所以负 y 是「上」。
+static B: &[Stroke] = &[
+    (-0.45, -0.60, -0.45, 0.60),
+    (-0.45, -0.60, 0.18, -0.60),
+    (0.18, -0.60, 0.45, -0.35),
+    (0.45, -0.35, 0.18, -0.02),
+    (-0.45, -0.02, 0.18, -0.02),
+    (0.18, -0.02, 0.50, 0.25),
+    (0.50, 0.25, 0.18, 0.60),
+    (0.18, 0.60, -0.45, 0.60),
+];
+static Z: &[Stroke] = &[
+    (-0.48, -0.60, 0.48, -0.60),
+    (0.48, -0.60, -0.48, 0.60),
+    (-0.48, 0.60, 0.48, 0.60),
+];
+static S: &[Stroke] = &[
+    (0.45, -0.55, -0.35, -0.55),
+    (-0.35, -0.55, -0.48, -0.05),
+    (-0.48, -0.05, 0.35, 0.05),
+    (0.35, 0.05, 0.48, 0.55),
+    (0.48, 0.55, -0.45, 0.55),
+];
+static C: &[Stroke] = &[
+    (0.45, -0.55, -0.40, -0.55),
+    (-0.40, -0.55, -0.50, 0.00),
+    (-0.50, 0.00, -0.40, 0.55),
+    (-0.40, 0.55, 0.45, 0.55),
+];
+static T: &[Stroke] = &[
+    (-0.50, -0.58, 0.50, -0.58),
+    (0.00, -0.58, 0.00, 0.60),
+];
+static K: &[Stroke] = &[
+    (-0.45, -0.60, -0.45, 0.60),
+    (-0.45, 0.05, 0.48, -0.60),
+    (-0.45, 0.05, 0.50, 0.60),
+];
+static D: &[Stroke] = &[
+    (-0.45, -0.60, -0.45, 0.60),
+    (-0.45, -0.60, 0.18, -0.60),
+    (0.18, -0.60, 0.48, -0.30),
+    (0.48, -0.30, 0.18, 0.60),
+    (0.18, 0.60, -0.45, 0.60),
+];
+static F: &[Stroke] = &[
+    (-0.45, -0.60, -0.45, 0.60),
+    (-0.45, -0.60, 0.48, -0.60),
+    (-0.45, -0.02, 0.30, -0.02),
+];
+static P: &[Stroke] = &[
+    (-0.45, -0.60, -0.45, 0.60),
+    (-0.45, -0.60, 0.18, -0.60),
+    (0.18, -0.60, 0.48, -0.30),
+    (0.48, -0.30, -0.45, 0.00),
+];
+
+static ICON_BASH: ShellIcon = ShellIcon { color: 0x89E051, strokes: B };
+static ICON_ZSH: ShellIcon = ShellIcon { color: 0x4A9EF7, strokes: Z };
+static ICON_SH: ShellIcon = ShellIcon { color: 0xF2C14E, strokes: S };
+static ICON_CSH: ShellIcon = ShellIcon { color: 0xEF6B6B, strokes: C };
+static ICON_TCSH: ShellIcon = ShellIcon { color: 0xC678DD, strokes: T };
+static ICON_KSH: ShellIcon = ShellIcon { color: 0x4ECDC4, strokes: K };
+static ICON_DASH: ShellIcon = ShellIcon { color: 0xFF8C42, strokes: D };
+static ICON_FISH: ShellIcon = ShellIcon { color: 0x5BC0EB, strokes: F };
+static ICON_PWSH: ShellIcon = ShellIcon { color: 0xB48AEF, strokes: P };
+
+/// 归一 shell 名：去路径、去扩展名与版本号，大小写不敏感。
+/// `/bin/zsh`、`zsh-5.9`、`ZSH.EXE` 都落到 `zsh`。
+fn normalize_shell_name(name: &str) -> String {
+    let base = name
+        .rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .unwrap_or(name)
+        .trim()
+        .to_ascii_lowercase();
+    let without_ext = base.strip_suffix(".exe").unwrap_or(&base);
+    let stem = without_ext.trim_end_matches(|c: char| {
+        c.is_ascii_digit() || matches!(c, '.' | '-' | '_')
+    });
+    stem.to_string()
+}
+
+/// shell 名 → 内置图标；未识别的名字返回 `None`（回落到协议灰图标）。
+fn shell_icon(name: &str) -> Option<&'static ShellIcon> {
+    match normalize_shell_name(name).as_str() {
+        "bash" => Some(&ICON_BASH),
+        "zsh" => Some(&ICON_ZSH),
+        "sh" => Some(&ICON_SH),
+        "csh" => Some(&ICON_CSH),
+        "tcsh" => Some(&ICON_TCSH),
+        "ksh" => Some(&ICON_KSH),
+        "dash" => Some(&ICON_DASH),
+        "fish" => Some(&ICON_FISH),
+        "pwsh" | "powershell" => Some(&ICON_PWSH),
+        _ => None,
+    }
+}
+
+/// 图标样式的纯决策，便于单测钉死优先级：
+/// `override_color` 最高——给了就用它 + 通用提示符；只有 `color = None` 且
+/// 协议是 Shell 且名字识别成功时才换成 shell 内置色与符号；其余保持协议原样。
+pub(super) fn icon_style(
+    protocol: Protocol,
+    override_color: Option<u32>,
+    shell_name: &str,
+) -> (u32, Option<&'static ShellIcon>) {
+    if let Some(c) = override_color {
+        return (c, None);
+    }
+    if protocol == Protocol::Shell {
+        if let Some(icon) = shell_icon(shell_name) {
+            return (icon.color, Some(icon));
+        }
+    }
+    (protocol_color(protocol), None)
+}
+
+/// 彩色终端窗图标：圆角方底 + 顶部暗标题条 + 白色符号（全用几何画）。
+/// Shell 且未设自定义色时符号换成该 shell 的首字母轮廓。
 pub(super) fn paint_protocol_icon(
     p: &egui::Painter,
     center: egui::Pos2,
     r: f32,
     protocol: Protocol,
     override_color: Option<u32>,
+    shell_name: &str,
 ) {
-    let color = crate::theme::chrome(override_color.unwrap_or_else(|| protocol_color(protocol)));
+    let (raw_color, shell) = icon_style(protocol, override_color, shell_name);
+    let color = crate::theme::chrome(raw_color);
     let rect = egui::Rect::from_center_size(center, egui::vec2(2.0 * r, 2.0 * r));
     p.rect_filled(rect, 2.5, color);
     p.rect_filled(
@@ -55,31 +194,44 @@ pub(super) fn paint_protocol_icon(
     );
     let white = egui::Color32::from_rgb(0xF0, 0xF0, 0xF0);
     let st = egui::Stroke::new(1.1, white);
-    let cx = center.x - 0.22 * r;
-    let cy = center.y + 0.18 * r;
-    // `>`
-    p.line_segment(
-        [
-            egui::pos2(cx - 0.28 * r, cy - 0.30 * r),
-            egui::pos2(cx + 0.12 * r, cy),
-        ],
-        st,
-    );
-    p.line_segment(
-        [
-            egui::pos2(cx + 0.12 * r, cy),
-            egui::pos2(cx - 0.28 * r, cy + 0.30 * r),
-        ],
-        st,
-    );
-    // `_`
-    p.line_segment(
-        [
-            egui::pos2(cx + 0.34 * r, cy + 0.30 * r),
-            egui::pos2(cx + 0.80 * r, cy + 0.30 * r),
-        ],
-        st,
-    );
+    if let Some(icon) = shell {
+        // 首字母轮廓用同一根 1.1 白笔画，只换形状与底色。
+        for &(x0, y0, x1, y1) in icon.strokes {
+            p.line_segment(
+                [
+                    egui::pos2(center.x + x0 * r, center.y + y0 * r),
+                    egui::pos2(center.x + x1 * r, center.y + y1 * r),
+                ],
+                st,
+            );
+        }
+    } else {
+        let cx = center.x - 0.22 * r;
+        let cy = center.y + 0.18 * r;
+        // `>`
+        p.line_segment(
+            [
+                egui::pos2(cx - 0.28 * r, cy - 0.30 * r),
+                egui::pos2(cx + 0.12 * r, cy),
+            ],
+            st,
+        );
+        p.line_segment(
+            [
+                egui::pos2(cx + 0.12 * r, cy),
+                egui::pos2(cx - 0.28 * r, cy + 0.30 * r),
+            ],
+            st,
+        );
+        // `_`
+        p.line_segment(
+            [
+                egui::pos2(cx + 0.34 * r, cy + 0.30 * r),
+                egui::pos2(cx + 0.80 * r, cy + 0.30 * r),
+            ],
+            st,
+        );
+    }
 }
 
 /// 青色渐变文件夹：顶部一条深蓝背板 + 主体自上而下由亮青渐变到青蓝。
@@ -148,4 +300,78 @@ pub(super) fn paint_chevron(
         ]
     };
     p.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    const SHELLS: &[&str] = &[
+        "bash", "zsh", "sh", "csh", "tcsh", "ksh", "dash", "fish", "pwsh",
+    ];
+
+    #[test]
+    fn each_known_shell_has_a_distinct_color_and_symbol() {
+        let mut colors = HashSet::new();
+        let mut symbols = HashSet::new();
+        for &name in SHELLS {
+            let icon = shell_icon(name).unwrap_or_else(|| panic!("{name} 应有内置图标"));
+            assert!(!icon.strokes.is_empty(), "{name} 的符号不能是空的");
+            assert!(colors.insert(icon.color), "{name} 配色与别的 shell 撞了");
+            assert!(
+                symbols.insert(format!("{:?}", icon.strokes)),
+                "{name} 符号与别的 shell 撞了"
+            );
+        }
+        assert_eq!(colors.len(), SHELLS.len());
+        assert_eq!(symbols.len(), SHELLS.len());
+    }
+
+    #[test]
+    fn shell_name_is_normalized_for_path_case_version_and_extension() {
+        for raw in [
+            "/bin/zsh",
+            "ZSH",
+            "zsh-5.9",
+            "zsh.exe",
+            "/usr/local/bin/zsh",
+        ] {
+            let (color, icon) = icon_style(Protocol::Shell, None, raw);
+            assert_eq!(color, ICON_ZSH.color, "{raw} 应识别为 zsh");
+            assert!(icon.is_some(), "{raw} 应有 zsh 符号");
+        }
+        let (color, icon) = icon_style(Protocol::Shell, None, "some-unknown-shell");
+        assert_eq!(color, SESSION_TREE.shell);
+        assert!(icon.is_none());
+    }
+
+    #[test]
+    fn color_override_wins_and_restores_the_generic_prompt() {
+        let (color, icon) = icon_style(Protocol::Shell, Some(0x112233), "zsh");
+        assert_eq!(color, 0x112233);
+        assert!(icon.is_none(), "给了自定义色就该用通用提示符，override 仍是 override");
+
+        let (color, icon) = icon_style(Protocol::Shell, None, "zsh");
+        assert_eq!(color, ICON_ZSH.color);
+        assert!(icon.is_some());
+    }
+
+    #[test]
+    fn non_shell_protocols_are_unchanged() {
+        for protocol in [
+            Protocol::Ssh,
+            Protocol::Telnet,
+            Protocol::Tcp,
+            Protocol::Serial,
+        ] {
+            let (color, icon) = icon_style(protocol, None, "zsh");
+            assert_eq!(color, protocol_color(protocol));
+            assert!(icon.is_none(), "非 Shell 协议不该吃 shell 名");
+
+            let (color, icon) = icon_style(protocol, Some(0x445566), "zsh");
+            assert_eq!(color, 0x445566);
+            assert!(icon.is_none());
+        }
+    }
 }
