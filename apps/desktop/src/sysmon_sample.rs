@@ -9,9 +9,6 @@
 //! scrollback（见 `term-session/src/sysmon.rs` 模块头）。这里在宿主进程另起
 //! 短命命令，输出只进模型，也不碰 PTY。
 //!
-//! 远端那一路由 `sysmon_remote` 负责：它走 `term_ssh::exec_capture` 的第二条
-//! 非交互 exec 通道，字节进内存快照、不进用户 PTY / scrollback，最后复用本文件的
-//! `Reading` 与 term-session 的纯解析器。两路互不覆盖，界面按开关选一路读。
 //!
 //! 三列的显示开关也放这里（原子位掩码）：它是进程级监控器的列配置，不是某个
 //! 窗口的投影态。界面切换只是一次 `fetch_xor`，没有第二份可失同步的状态。
