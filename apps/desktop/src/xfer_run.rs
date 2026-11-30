@@ -911,7 +911,7 @@ impl StagedFile {
             StageError::Io(format!("同步临时文件 {} 失败：{e}", self.temp_path.display()))
         })?;
         drop(file); // Windows 上句柄占着时 rename 会失败
-        std::fs::rename(&self.temp_path, &self.final_path).map_err(|e| {
+        term_paths::replace_file(&self.temp_path, &self.final_path).map_err(|e| {
             StageError::Io(format!(
                 "把临时文件 {} 覆盖到 {} 失败：{e}",
                 self.temp_path.display(),

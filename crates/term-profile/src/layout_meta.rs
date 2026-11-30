@@ -206,5 +206,11 @@ mod tests {
             "消费之后不该还留着上一轮的 clean"
         );
         assert_eq!(crate::layout_state::load_from(&path), Some(layout), "消费也不能动布局");
+        // 两次覆盖写（盖标记 / 消费标记）都不许留下临时文件：Windows 上
+        // 目标一直存在，写句柄刷盘 + 覆盖替换两步都必须成立。
+        assert!(
+            crate::persist::tmp_leftovers(path.parent().unwrap()).is_empty(),
+            "clean-exit 标记写完不该留下 tmp 残留"
+        );
     }
 }

@@ -514,7 +514,7 @@ impl StagedLocal {
             TransferError::Failed(format!("同步临时文件 {} 失败：{e}", self.temp.display()))
         })?;
         drop(file); // Windows 上句柄占着时 rename 会失败
-        std::fs::rename(&self.temp, target).map_err(|e| {
+        replace_file(&self.temp, target).map_err(|e| {
             TransferError::Failed(format!(
                 "把临时文件 {} 覆盖到 {} 失败：{e}",
                 self.temp.display(),
@@ -524,6 +524,28 @@ impl StagedLocal {
         self.committed = true;
         sync_parent_dir(target);
         Ok(())
+    }
+}
+
+/// 同目录替换：Windows 标准库的 rename 已带 MOVEFILE_REPLACE_EXISTING，普通
+/// 目标能直接覆盖；兜底处理「替换被 ACL / 占用拒绝」——先复制旧目标（原件
+/// 不动），删掉后再 rename，失败则把原件放回去，绝不留下半截目标。
+fn replace_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    match std::fs::rename(tmp, target) {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(first) if target.is_file() => {
+            let backup = tmp.with_extension("bak");
+            std::fs::copy(target, &backup).map_err(|_| first)?;
+            let retried = std::fs::remove_file(target).and_then(|()| std::fs::rename(tmp, target));
+            if retried.is_ok() {
+                let _ = std::fs::remove_file(&backup);
+            } else if std::fs::rename(&backup, target).is_err() {
+                eprintln!("· 无法恢复 {}，副本在 {}", target.display(), backup.display());
+            }
+            retried
+        }
+        Err(err) => Err(err),
     }
 }
 

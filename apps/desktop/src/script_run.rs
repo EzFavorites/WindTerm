@@ -949,7 +949,7 @@ where
             // 宁可这次保存失败，也不能悄悄丢掉唯一那份旧内容。
             std::fs::copy(target, &bak).map_err(|e| io_error(&bak.to_string_lossy(), e))?;
         }
-        std::fs::rename(&temp, target).map_err(|e| io_error(&displayed, e))?;
+        term_paths::replace_file(&temp, target).map_err(|e| io_error(&displayed, e))?;
         sync_parent_dir(target);
         Ok(())
     })();

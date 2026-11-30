@@ -24,11 +24,21 @@ pub struct Row {
 }
 
 /// 当前用户的家目录。读不到时用当前目录兜底，绝不返回空路径。
+///
+/// Windows 上通常**没有** `HOME`（只有 `USERPROFILE`）。早先只读 `HOME`，于是
+/// 「用户目录」档退化成相对路径 "."：首次启动选出的 profile 目录也跟着相对，
+/// 换个工作目录就指向别处。这里先认 `HOME`，再认 `USERPROFILE`，再走 `dirs`
+/// 的平台实现（Windows 的 Known Folder / Unix 的 passwd），最后才用当前目录。
+/// 每一步都要求是绝对路径且真实存在，避免把 user 手填的相对值带进标记文件。
 pub fn home() -> PathBuf {
     std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| PathBuf::from("."))
+        .or_else(term_paths::home_dir)
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .unwrap_or_else(|| {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        })
 }
 
 /// 列一个本地目录：**目录在前**，其余按小写名字排；读不到就返回空列表

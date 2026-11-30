@@ -278,19 +278,23 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), SshError> {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    std::fs::write(&temp, text).map_err(|e| {
-        SshError::HostKey(crate::error::HostKeyProblem::Unreadable(format!(
-            "写不了临时文件 {}：{e}",
-            temp.display()
-        )))
-    })?;
-    if let Err(e) = std::fs::File::open(&temp).and_then(|f| f.sync_all()) {
+    // 刷盘必须在写句柄上做：Windows 的 FlushFileBuffers 要求 GENERIC_WRITE，
+    // `File::open`（只读）句柄上的 sync_all 会返回 AccessDenied。
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true)
+            .open(&temp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    })();
+    if let Err(e) = written {
         let _ = std::fs::remove_file(&temp);
-        return Err(SshError::HostKey(crate::error::HostKeyProblem::Unreadable(
-            format!("临时文件刷盘失败 {}：{e}", temp.display()),
-        )));
+        return Err(SshError::HostKey(crate::error::HostKeyProblem::Unreadable(format!(
+            "临时文件刷盘失败 {}：{e}",
+            temp.display()
+        ))));
     }
-    if let Err(e) = std::fs::rename(&temp, path) {
+    if let Err(e) = replace_file(&temp, path) {
         let _ = std::fs::remove_file(&temp);
         return Err(SshError::HostKey(crate::error::HostKeyProblem::Unreadable(
             format!("替换 {} 失败：{e}", path.display()),
@@ -302,6 +306,30 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), SshError> {
         )));
     }
     Ok(())
+}
+
+/// 同目录替换：普通 rename 就是原子的（Windows 标准库走 MoveFileExW +
+/// MOVEFILE_REPLACE_EXISTING，普通文件同样能覆盖）。Windows 额外兜底「替换
+/// 被 ACL / 占用拒绝」：先复制旧账本到同目录（备份名从唯一的临时名派生），
+/// 删旧目标后再 rename；失败则恢复原件，恢复不了就留下完整副本并报错。
+fn replace_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    match std::fs::rename(tmp, target) {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(first) if target.is_file() => {
+            let backup = tmp.with_extension("bak");
+            std::fs::copy(target, &backup).map_err(|_| first)?;
+            let retried = std::fs::remove_file(target)
+                .and_then(|()| std::fs::rename(tmp, target));
+            if retried.is_ok() {
+                let _ = std::fs::remove_file(&backup);
+            } else if std::fs::rename(&backup, target).is_err() {
+                eprintln!("· 无法恢复 {}，副本在 {}", target.display(), backup.display());
+            }
+            retried
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Unix 上目录也能只读打开并 `sync_all`；Windows 靠 `%USERPROFILE%/.ssh` 的
@@ -514,6 +542,31 @@ mod tests {
         let text = fs::read_to_string(&path).expect("读回");
         assert!(text.starts_with("[example.com]:2222 "), "{text}");
         assert!(text.ends_with('\n'), "结尾要有换行，否则下一条记录会粘上来");
+
+        // 再换一次钥匙：目标已存在，写句柄刷盘 + 覆盖替换都要成立，
+        // 且同目录不许留下临时文件（Windows 上这两步曾是发布阻断）。
+        let second = trust(&path, "example.com", 2222, &key(CLIENT_PUB)).expect("覆盖已有账本");
+        assert_eq!(second.removed, 1);
+        let after = fs::read_to_string(&path).expect("读回");
+        assert!(after.starts_with("[example.com]:2222 "), "{after}");
+        assert_ne!(after, text, "覆盖之后账本内容必须换成新钥匙");
+        assert_eq!(
+            crate::known_hosts::verify(
+                crate::options::HostKeyPolicy::Strict,
+                "example.com",
+                2222,
+                Some(&path),
+                &key(CLIENT_PUB),
+            )
+            .expect("换上的钥匙应被信任"),
+            crate::known_hosts::Decision::Trusted
+        );
+        let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .expect("列临时目录")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "原子写不该留下临时文件：{leftovers:?}");
     }
 
     #[test]

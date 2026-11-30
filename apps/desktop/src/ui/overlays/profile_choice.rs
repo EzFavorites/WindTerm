@@ -15,7 +15,7 @@ use crate::ui::kit::spec::FooterButton;
 use crate::ui::kit::window::{Chrome, DialogId, DialogWindow};
 use crate::ui::path_picker::PathTarget;
 use crate::ui::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 选中档位：0 = 应用程序目录，1 = 用户目录，2 = 指定目录。
 /// 出厂选「用户目录」，与截图一致（也是唯一在所有平台都成立的一档）。
@@ -65,6 +65,22 @@ fn option_parent(option: usize, custom: &str) -> Option<PathBuf> {
             (!p.as_os_str().is_empty()).then_some(p)
         }
         _ => None,
+    }
+}
+
+/// 选中的父目录 → 绝对 profile 目录。
+///
+/// 标记文件里只能存绝对路径：用户手填的「指定目录」可能是相对的，而 Windows
+/// 上 `HOME` 常常不存在（早先「用户目录」档因此退化成 "."）。相对路径落盘后，
+/// 换个工作目录启动就会读到另一处配置——看起来选成功了，重启却全丢。
+fn absolute_profile_dir(parent: &Path) -> PathBuf {
+    let dir = parent.join(".wind");
+    if dir.is_absolute() {
+        dir
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&dir))
+            .unwrap_or(dir)
     }
 }
 
@@ -168,7 +184,7 @@ impl TerminalWindow {
             self.profile_choice.error = Some(t(self.view.lang, "Choose a valid directory.").into());
             return;
         };
-        let profile_dir = parent.join(".wind");
+        let profile_dir = absolute_profile_dir(&parent);
         if std::fs::create_dir_all(&profile_dir).is_err() {
             self.profile_choice.error =
                 Some(t(self.view.lang, "The selected directory is not writable.").into());
@@ -208,10 +224,19 @@ mod tests {
             Some(PathBuf::from("/tmp/my profiles"))
         );
         assert_eq!(option_parent(2, "   "), None);
+        // 手填相对目录也要落成绝对路径，才能安全写进标记文件。
+        let resolved = absolute_profile_dir(&PathBuf::from("my profiles"));
+        assert!(resolved.is_absolute());
+        assert_eq!(resolved.file_name().and_then(|n| n.to_str()), Some(".wind"));
+        assert!(resolved.parent().unwrap().ends_with("my profiles"));
     }
 
     #[test]
     fn the_user_directory_always_resolves() {
-        assert!(option_parent(1, "").is_some());
+        let home = option_parent(1, "").expect("用户目录要能解析");
+        assert!(!home.as_os_str().is_empty());
+        // Windows 没有 HOME：早先只读 HOME 的实现退回 "."，选择随后写出
+        // 相对路径标记，重启后按 CWD 解析——这里必须钉死绝对路径。
+        assert!(home.is_absolute() && home.is_dir(), "家目录 {home:?} 不可用");
     }
 }
