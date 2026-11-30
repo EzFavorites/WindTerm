@@ -3,6 +3,39 @@
 本文件记录本项目面向用户的显著变更。格式沿用 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 发布工作流直接把本文件当发布说明，所以 0.0.1 节排在 beta3 之前——读者不必从 beta3 读起。
 
+## [0.0.1-beta5] - 2026-11-30
+
+### Added
+
+- 独立审查流程：每个 worker 的交付都必须经独立 agent 按 spec 逐条核对、实跑门禁并检查越界，通过后才合并；这轮多次打回返工（右键菜单错配、地址栏两行、Sysmon R 方块、File 面板语义）都靠它拦住。
+- 视觉基线确定性：全部 demo 夹具钉死墙钟（`DEMO_CLOCK_BASE` / `FIXTURE_CLOCK`），`fixture_is_deterministic` 覆盖 16 个具名夹具与 `row_times`；`VERIFY_SCREENSHOT=1` 可逐字节复验 135 张基线。
+
+### Changed
+
+- 会话面板标题带恢复：正文底色不再盖掉容器画的标题（`Session` + 齿轮 + ×）。
+- File 面板底栏按原版语义重做：状态行只 `N items <size>`（去掉 by Name），三颗图标按当前会话数据源自适应（SSH→远端 SFTP，否则本地目录），窄宽度折进 `»` 菜单不再重叠。
+- File 面板底栏三图标（`+` 箭头 / 定位钉 / 人形）用 Lucide 统一折线画法，字体无关。
+- Sysmon 移除 R 源切换方块及孤儿远端模块，读数条只 T/C/M；悬浮提示改为原版紧凑表格（Time / Load average / Cpu / Memory / Network）。
+- 连接提示条按原版三区布局：与整体一致的底色 + 细外框、左红圆 × / 中两行文字 / 右端贴边关闭 ×。
+- 会话树图标缩到原版尺寸（半径 4 逻辑点、分组文件夹 10×8），保留 9 种 shell 彩色区分。
+- 终端软折边栏按原版：续段时间戳保留、行号画 `-`、符号列留空；未结束行行尾画青色折返箭头，真换行行尾空白；可折叠标记 `┐`/`┘` 语义不变。
+- 地址栏四态对齐原版：默认面包屑（`▸ 协议 ▸ 分组 ▸ 会话`）、激活整条蓝框 + 浅蓝全选、断开态 `↻` + `▾` + `⋮`、失焦自动还原；激活文字垂直居中。
+- 工具栏四控件 1:1：`+`/`▾` 一体、灰底仅 hover 出现、`×` 真关 view、`○` 历史菜单、`⋮` 裸三点；按钮几何按原版放大图逐像素对齐。
+- 过滤器按 Find 模式：关闭态细带不再常驻 `Filter:` 按钮，入口移到 `Search ▸ Filter` 与终端右键；聚焦框铺满细带无上下间隙。
+- 触发器与快捷命令内嵌脚本片段（源码 + SHA-256 自校验）及 Script-only `request()` HTTP 动词（ADR-0031）。
+- 删掉旧配置搬迁：不再把 beta 旧配置复制进新 profile；`WINDTERM_PROFILE_DIR` 指定目录即全新启动。
+- 首次启动欢迎页重做：分层标题 + 三条要点 + 主次按钮。
+
+### Fixed
+
+- 连接态按 Enter 不再触发重连：全局快捷键按断开态唯一判据跳过裸 Return，真终端 `HELLO_MARK` 回车正常回显。
+- 关闭最后一条 tab 不再冒出默认 Local Shell，空窗口保持空。
+- 标签 hover 缩略图与右键菜单互斥：右键优先，弹层打开时不画缩略图、不触发 hover 激活。
+- `Close View` 的 tooltip、点击与 `Meta+Shift+W` 语义一致（都真关标签）。
+- New Session 正文左右两栏 `ScrollArea` 加 `id_salt`，消除 egui ID 冲突红字。
+- 终端 `Restored session: …` 噪声行在 PTY 输出边界精确过滤，跨 chunk 也拦。
+- CI Linux 命令超时测试：检测帧立即回执，不再等被 kill 子进程的 inherited pipe。
+
 ## [0.0.1] - 2026-11-28
 
 ### Added
