@@ -3,6 +3,19 @@
 本文件记录本项目面向用户的显著变更。格式沿用 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 发布工作流直接把本文件当发布说明，所以 0.0.1 节排在 beta3 之前——读者不必从 beta3 读起。
 
+## [0.0.1-beta5b] - 2026-11-30
+
+### Fixed
+
+- Windows 原子写全链路修复：旧代码用只读句柄 `sync_all()` 刷盘，Windows 的
+  `FlushFileBuffers` 要求 `GENERIC_WRITE`、必返回 AccessDenied，导致首次启动的
+  profile 目录选择标记、退出标记、prefs / layout / 命令历史 / 保险库 /
+  known_hosts / SFTP 传输 / 脚本保存等所有原子写失败。统一改为可写句柄刷盘 +
+  Windows 安全的替换原语（目标存在或 ACL 拒绝时先备份旧目标再重试，失败恢复原件）。
+- Windows 无 `HOME` 时家目录退化为相对路径、选中目录未绝对化就写进标记的问题，
+  改为 HOME → USERPROFILE → dirs::home_dir() → 当前目录的回退顺序，并写绝对路径。
+  beta5 Windows 实测的「无法写入标记 / 初始化目录选择失败」由此修复。
+
 ## [0.0.1-beta5] - 2026-11-30
 
 ### Added
