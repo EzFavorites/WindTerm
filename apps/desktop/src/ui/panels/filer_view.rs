@@ -12,7 +12,7 @@
 //! │  Name                 Date   │ HEAD_H = 18，左右两列
 //! │  ▪ AITOSee      2026/11/07   │ ROW_H  = 19，蓝色文件夹方块 + 名字 + 日期
 //! │  …                             │
-//! │  21 items  4.3 KB      by Name│ FOOT_H = 20，贴着面板下沿
+//! │  21 items  4.3 KB   ▸ ▸ ▸   │ FOOT_H = 20，`N items  <size>` + 三颗动作；窄了折进 »
 //! └──────────────────────────────┘
 //! ```
 //!
@@ -91,7 +91,6 @@ impl TerminalWindow {
         let name_head = self.tr("Name");
         let date_head = self.tr("Date");
         let items_word = t(lang, "items");
-        let by_word = t(lang, "by");
 
         let mut lines = self.filer_lines();
         // 先按 Filter 行收窄，再排序：底部计数与总大小都只算当前可见的文件。
@@ -510,25 +509,25 @@ impl TerminalWindow {
             );
         }
 
-        // ── 底部状态行 ──
-        let foot_p = ui.painter();
-        foot_p.text(
-            egui::pos2(foot_rect.left() + 2.0, foot_rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            format!("{count} {items_word}  {}", term_sftp::format_size(total)),
-            crate::ui::type_scale::micro(),
-            dim,
-        );
+        // ── 底部状态行：`N items  <size>`，排序不在这里 ──
+        // 数据源就是面板此刻实际显示的目录（SFTP 会话 → 远端；其余 → 本地），
+        // 三颗按钮的可用态跟着它和当前终端走，不再一律灰。
         let footer_clicks = self.draw_filer_footer_actions(
             ui,
             foot_rect,
-            &format!("{by_word} {}", t(lang, sort_by.label())),
-            path_block,
-            sync_ready,
-            sync_blocker,
+            &super::ops::filer_footer_status(count, total, &items_word),
+            super::ops::FilerFooterTargets {
+                terminal_writable: path_block != Some(super::ops::PathToTerminalBlock::NoSession)
+                    && path_block != Some(super::ops::PathToTerminalBlock::ReadOnly),
+                path_nonempty: !current_path.trim().is_empty(),
+                local_root: !sync_local_display.is_empty(),
+                remote_root: !is_local && connected && !current_path.trim().is_empty(),
+                sync_idle: sync_ready,
+            },
         );
         copy_path = footer_clicks.copy_path;
         sync_now |= footer_clicks.sync_now;
+        cycle_sort |= footer_clicks.cycle_sort;
 
         // ── 动作落地 ──
         if clear {

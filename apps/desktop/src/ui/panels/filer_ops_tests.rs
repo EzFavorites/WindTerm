@@ -131,6 +131,21 @@ fn copying_a_path_refuses_without_a_session_on_a_read_only_tab_or_with_no_path()
         path_to_terminal_blocker("", true, false),
         Some(PathToTerminalBlock::EmptyPath)
     );
+    // 按钮可用态跟「当前会话 + 面板实际数据源」走，不是一律灰、也不是只认 SFTP。
+    let base = FilerFooterTargets {
+        terminal_writable: true,
+        path_nonempty: true,
+        local_root: true,
+        remote_root: false,
+        sync_idle: true,
+    };
+    assert!(base.copy_enabled(), "本地 shell 的可写 PTY 也能收 F7 路径");
+    assert!(!base.sync_enabled(), "本地目录没有远端根，F8 不该亮");
+    assert!(FilerFooterTargets { remote_root: true, ..base }.sync_enabled());
+    assert!(!FilerFooterTargets { terminal_writable: false, ..base }.copy_enabled());
+    assert!(!FilerFooterTargets { path_nonempty: false, ..base }.copy_enabled());
+    assert!(!FilerFooterTargets { sync_idle: false, remote_root: true, ..base }.sync_enabled());
+    assert!(!FilerFooterTargets { local_root: false, remote_root: true, ..base }.sync_enabled());
 }
 
 #[test]
@@ -158,6 +173,34 @@ fn filer_footer_hover_never_advertises_unbound_function_keys() {
         !src.contains("{label} ({key})"),
         "hover 文案不许再往标签后面拼键名"
     );
+
+    // 原版语义：状态行只有 `N items  <size>`，排序文案不在这条线上。
+    let status = filer_footer_status(19, 491, "items");
+    assert_eq!(status, "19 items  491 Bytes");
+    assert!(!status.to_lowercase().contains("by name"), "状态行多了 by Name");
+    let view = include_str!("filer_view.rs");
+    assert!(!view.contains("by_word"), "绘制侧不许再把 by 拼进状态行");
+    assert!(
+        view.contains("filer_footer_status(count, total, &items_word)"),
+        "状态行必须走原版口径的纯函数"
+    );
+
+    // 渲染级几何：宽面板三颗全内联；窄面板收进 `»`，文字与按钮坐标不交叠。
+    let text_w = 96.0;
+    let (wide, over, limit) = filer_footer_layout(260.0, text_w);
+    assert_eq!(wide, vec![0, 1, 2]);
+    assert!(!over, "宽面板不该出现 »");
+    assert!(limit >= text_w);
+    assert!(2.0 + text_w <= 260.0 - FOOT_BTN_PITCH + FOOT_BTN_W / 2.0);
+    let (narrow, over, limit) = filer_footer_layout(FOOT_MIN_W, text_w);
+    assert_eq!(narrow, vec![0]);
+    assert!(over, "窄面板必须有 » 折叠指示");
+    assert!(limit >= text_w, "最小宽度仍要放得下整句状态文字");
+    // 一颗内联按钮 + 右边一颗 »：按钮占倒数第二格。
+    let first_btn_left = FOOT_MIN_W - 2.0 * FOOT_BTN_PITCH + FOOT_BTN_W / 2.0;
+    assert!(2.0 + text_w <= first_btn_left, "文字与按钮重叠了");
+    let (_, over, _) = filer_footer_layout(FOOT_MIN_W - 40.0, text_w);
+    assert!(over, "比最小宽度还窄时也要折叠，不能硬挤");
 
     // 同一条底栏的三颗图标已迁到注册中心：每颗都有生成折线，paint 不会拿到空集合。
     let boxed = egui::Rect::from_center_size(

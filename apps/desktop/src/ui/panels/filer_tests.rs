@@ -37,6 +37,10 @@ use super::*;
         assert!(!filer_uses_sftp(&config, true), "关掉 Sftp 不该起 SFTP");
         config.sftp = true;
         assert!(filer_uses_sftp(&config, true), "两项都满足才起 SFTP");
+        // 数据源按会话协议自适应：本地 Shell / Telnet 即使会给凭据也走 local_dir。
+        for proto in [Protocol::Shell, Protocol::Telnet, Protocol::Tcp, Protocol::Serial] {
+            assert!(!filer_uses_sftp(&SessionConfig::new(proto), false), "{proto:?} 应显示本地目录");
+        }
     }
 
     #[test]

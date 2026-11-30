@@ -485,12 +485,62 @@ impl TerminalWindow {
 pub(in crate::ui) struct FilerFooterClicks {
     pub copy_path: bool,
     pub sync_now: bool,
+    pub cycle_sort: bool,
 }
 
-/// 底栏右侧那一段的宽度：排序文案 + 三颗按钮。
-const FOOT_ACTIONS_W: f32 = 78.0;
+/// 底栏三颗按钮的可用态输入：**当前标签 + 面板实际数据源**，不是「只认 SFTP」。
+/// 本地 shell 的 PTY 一样可写，所以 F7 照样亮；F8 要本地根与 SFTP 远端根同时在。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct FilerFooterTargets {
+    pub terminal_writable: bool,
+    pub path_nonempty: bool,
+    pub local_root: bool,
+    pub remote_root: bool,
+    pub sync_idle: bool,
+}
+
+impl FilerFooterTargets {
+    pub fn copy_enabled(&self) -> bool {
+        self.terminal_writable && self.path_nonempty
+    }
+    pub fn sync_enabled(&self) -> bool {
+        self.local_root && self.remote_root && self.sync_idle
+    }
+}
+
+/// 原版语义：状态行只有 `N items  <size>`，排序文案不在这里（它属于路径栏的三点）。
+/// 原图的字节数写 `491 Bytes`（不是 `491 B`），KB 以上沿用既有人类可读口径。
+pub(in crate::ui) fn filer_footer_status(count: usize, total: u64, items_word: &str) -> String {
+    let size = if total < 1024 {
+        format!("{total} Bytes")
+    } else {
+        term_sftp::format_size(total)
+    };
+    format!("{count} {items_word}  {size}")
+}
+
+/// 三颗按钮的格距 / `»` 格宽 / 文字与按钮的最小留白。
 const FOOT_BTN_W: f32 = 16.0;
 const FOOT_BTN_PITCH: f32 = 18.0;
+const FOOT_GAP: f32 = 8.0;
+/// 原版给状态文字预留的最小宽度：短文案也按这个值占住，按钮据此提前折进 `»`。
+const FOOT_TEXT_MIN_W: f32 = 120.0;
+/// 原版底栏的最小宽度（面板内沿口径）：预留文字 + 一颗按钮 + `»`，再窄也不重叠。
+pub(in crate::ui) const FOOT_MIN_W: f32 = 164.0;
+
+/// 纯布局：返回 `(内联按钮序号, 是否画 », 状态文字的右边界)`。
+/// 按钮从右往左按 pitch 排，文字只占剩余的左侧——两者坐标不交叠。
+pub(in crate::ui) fn filer_footer_layout(foot_w: f32, text_w: f32) -> (Vec<usize>, bool, f32) {
+    let text_w = text_w.max(FOOT_TEXT_MIN_W);
+    for (n, over) in [(3usize, false), (2, true), (1, true), (0, true)] {
+        let used = (n + over as usize) as f32 * FOOT_BTN_PITCH;
+        let limit = (foot_w - used - FOOT_GAP).max(0.0);
+        if limit >= text_w {
+            return ((0..n).collect(), over, limit);
+        }
+    }
+    (Vec::new(), true, (foot_w - FOOT_BTN_PITCH - FOOT_GAP).max(0.0))
+}
 
 /// 底栏三颗图标：全部走统一注册中心，不再各自手画折线。
 ///
@@ -507,81 +557,53 @@ fn paint_footer_icon(p: &egui::Painter, r: egui::Rect, kind: usize, color: egui:
 }
 
 impl TerminalWindow {
-    /// 画底栏右侧：排序文案 + 三颗图标按钮。
+    /// 画底栏：左侧 `N items  <size>`，右侧三颗图标；装不下时把多余的收进 `»`。
     ///
-    /// 提示文案用金图上的英文原文走 `tr()`。键名**不**写进 hover：F7/F8/F9
-    /// 并没有绑进 `shortcut_map`，写出来就是「按了没反应」的假提示；命令面
-    /// 不为一个悬停文案扩张。灰掉的那颗把原因写进 hover——只灰不说，用户会
-    /// 以为面板坏了。
-    pub(in crate::ui) fn draw_filer_footer_actions(
-        &self,
-        ui: &mut egui::Ui,
-        foot_rect: egui::Rect,
-        sort_label: &str,
-        path_block: Option<PathToTerminalBlock>,
-        sync_ready: bool,
-        sync_reason: Option<&'static str>,
-    ) -> FilerFooterClicks {
+    /// 提示文案用英文原文走 `tr()`，键名**不**写进 hover：F7/F8/F9 没绑进
+    /// `shortcut_map`，写出来就是「按了没反应」的假提示。灰掉的那颗把原因写进
+    /// hover，只灰不说会让人以为面板坏了。
+    pub(in crate::ui) fn draw_filer_footer_actions(&self, ui: &mut egui::Ui, foot_rect: egui::Rect, status: &str, targets: FilerFooterTargets) -> FilerFooterClicks {
         let s = &term_core::theme::CHROME_SCALE;
-        let dim = crate::theme::chrome(s.text).gamma_multiply(0.62);
-        let rect = egui::Rect::from_min_size(
-            egui::pos2(foot_rect.right() - FOOT_ACTIONS_W, foot_rect.top() + 2.0),
-            egui::vec2(FOOT_ACTIONS_W - 2.0, foot_rect.height() - 4.0),
-        );
-        ui.painter().text(
-            egui::pos2(rect.left() - 4.0, foot_rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            sort_label,
-            crate::ui::type_scale::micro(),
-            dim,
-        );
-        let copy_reason = path_block.map(|b| match b {
-            PathToTerminalBlock::NoSession => self.tr("No session"),
-            PathToTerminalBlock::ReadOnly | PathToTerminalBlock::EmptyPath => {
-                self.tr("Not available")
-            }
-        });
-        // F9 恒灰：没有后台轮询 / 偏好开关，画成可点的开关就是假开关。
+        let text_col = crate::theme::chrome(s.text);
+        let dim = text_col.gamma_multiply(0.62);
+        let font = crate::ui::type_scale::micro();
+        // 先量状态文字再定按钮数：文字独占左段，按钮从右缘按 pitch 排，坐标必不交叠。
+        let text_w = ui.fonts(|f| f.layout_no_wrap(status.to_string(), font.clone(), dim)).size().x;
+        let (inline, overflow, _text_limit) = filer_footer_layout(foot_rect.width(), text_w);
+        // 单串绘制：`N items` 与 size 是同一句，不可能互相覆盖。
+        ui.painter().text(egui::pos2(foot_rect.left() + 2.0, foot_rect.center().y), egui::Align2::LEFT_CENTER, status, font, dim);
+        // 每行是 (hover 文案, 可用, 灰掉原因)；F9 没接后台轮询，诚实留灰。
         let rows = [
-            (
-                self.tr("Copy Directory Path To Terminal"),
-                path_block.is_none(),
-                copy_reason,
-            ),
-            (self.tr("Sync Terminal Folder"), sync_ready, sync_reason),
-            (
-                self.tr("Automatically Sync Terminal Folder"),
-                false,
-                Some(self.tr("Not wired (placeholder)")),
-            ),
+            (self.tr("Copy Directory Path To Terminal"), targets.copy_enabled(), (!targets.terminal_writable).then(|| self.tr("No session"))),
+            (self.tr("Sync Terminal Folder"), targets.sync_enabled(), if !targets.remote_root { Some(self.tr("Not connected to SFTP")) } else if !targets.sync_idle { Some(self.tr("Not available")) } else { None }),
+            (self.tr("Automatically Sync Terminal Folder"), false, Some(self.tr("Not wired (placeholder)"))),
         ];
+        let hint = |i: usize| match &rows[i].2 { Some(why) => format!("{} — {why}", rows[i].0), None => rows[i].0.to_string() };
         let mut clicks = FilerFooterClicks::default();
-        for (i, (label, enabled, reason)) in rows.into_iter().enumerate() {
-            let x = rect.right() - (rows.len() - i) as f32 * FOOT_BTN_PITCH;
-            let r = egui::Rect::from_min_size(
-                egui::pos2(x, rect.center().y - FOOT_BTN_W / 2.0),
-                egui::vec2(FOOT_BTN_W, FOOT_BTN_W),
-            );
-            paint_footer_icon(
-                ui.painter(),
-                r,
-                i,
-                if enabled { dim } else { dim.gamma_multiply(0.45) },
-            );
-            let hint = match reason {
-                Some(why) if !enabled => format!("{label} — {why}"),
-                _ => label.to_string(),
-            };
-            let resp = ui
-                .interact(r, egui::Id::new(("filer_footer_btn", i)), egui::Sense::click())
-                .on_hover_text(hint);
-            if enabled && resp.clicked() {
-                if i == 0 {
-                    clicks.copy_path = true;
-                } else if i == 1 {
-                    clicks.sync_now = true;
-                }
-            }
+        let fire = |i: usize, c: &mut FilerFooterClicks| { if i == 0 { c.copy_path = true; } else if i == 1 { c.sync_now = true; } };
+        let slots = inline.len() + overflow as usize;
+        for rank in 0..inline.len() {
+            // 右对齐、但保持 ①文件夹箭头 ②定位钉 ③人形 的左→右次序；» 永远最右。
+            let i = inline[rank];
+            let cx = foot_rect.right() - (slots - rank) as f32 * FOOT_BTN_PITCH + FOOT_BTN_PITCH / 2.0;
+            let r = egui::Rect::from_center_size(egui::pos2(cx, foot_rect.center().y), egui::Vec2::splat(FOOT_BTN_W));
+            // 可用的那颗用正文色（原图不是一片灰）；不可用的才压到 0.45 并说明原因。
+            paint_footer_icon(ui.painter(), r, i, if rows[i].1 { text_col } else { dim.gamma_multiply(0.45) });
+            let resp = ui.interact(r, egui::Id::new(("filer_footer_btn", i)), egui::Sense::click()).on_hover_text(hint(i));
+            if rows[i].1 && resp.clicked() { fire(i, &mut clicks); }
+        }
+        if overflow {
+            let r = egui::Rect::from_center_size(egui::pos2(foot_rect.right() - FOOT_BTN_PITCH / 2.0, foot_rect.center().y), egui::vec2(FOOT_BTN_W, foot_rect.height()));
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(r), |ui| {
+                let btn = egui::Button::new("»").frame(false).min_size(egui::Vec2::ZERO);
+                // 折进 » 的仍是同一批动作，外加排序入口（不占状态行）。
+                egui::menu::menu_custom_button(ui, btn, |ui| {
+                    for i in 0..rows.len() {
+                        if ui.add_enabled(rows[i].1, egui::Button::new(hint(i))).clicked() { fire(i, &mut clicks); ui.close_menu(); }
+                    }
+                    if ui.button(self.tr("Sort by Name")).clicked() { clicks.cycle_sort = true; ui.close_menu(); }
+                }).response.on_hover_text(self.tr("More"));
+            });
         }
         clicks
     }
