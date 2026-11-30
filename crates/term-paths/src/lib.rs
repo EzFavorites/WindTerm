@@ -25,6 +25,7 @@
 //! v0.0.1 尚未发布，没有需要保留的旧版配置：这里不做任何旧数据搬迁，
 //! `startup_tidy` 只清理当前 profile 目录自己原子写留下的临时文件。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// 应用在平台配置目录下的子目录名。
@@ -77,7 +78,15 @@ pub fn has_profile_dir_choice() -> bool {
 
 /// 读出用户选中的 profile 目录（不含首尾空白的空行视为没选）。
 pub fn read_profile_dir_choice() -> Option<PathBuf> {
-    let text = std::fs::read_to_string(choice_file()?).ok()?;
+    read_choice_from(&choice_file()?)
+}
+
+/// 路径无关形态：单测直接拿自己的标记文件读，不必改全局配置目录。
+///
+/// `lines()` 同时接受 `\n` 与 `\r\n`；`PathBuf::from(&str)` 在 Windows 上把
+/// `C:\...` 的反斜杠原样还原，不会把盘符或目录分隔符吃掉。
+fn read_choice_from(file: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(file).ok()?;
     let line = text.lines().next()?.trim();
     (!line.is_empty()).then(|| PathBuf::from(line))
 }
@@ -98,30 +107,100 @@ fn write_choice_to(file: &Path, dir: &Path) -> bool {
     let Some(parent) = file.parent() else {
         return false;
     };
+    // 标记里必须是绝对路径：相对路径会在「换了工作目录再启动」时指向另一处，
+    // 用户以为选好了，下次却落到别人的目录里（Windows 上 `HOME` 常常没设，
+    // 早先「用户目录」档退化成 "."，正是这种事故）。
+    if !dir.is_absolute() {
+        return false;
+    }
     if std::fs::create_dir_all(parent).is_err() {
         return false;
     }
     let tmp = file.with_extension("tmp");
     let line = format!("{}\n", dir.to_string_lossy());
-    if std::fs::write(&tmp, line).is_err() {
-        return false;
-    }
     // 只 rename 不 fsync 时，断电可能把这份选择还原成上一版（或空文件）——
     // 而它决定整个 profile 目录在哪，丢了会把用户带到错误的配置目录。
-    if sync_file(&tmp).is_err() {
+    //
+    // 刷盘必须用**可写句柄**：Windows 的 FlushFileBuffers 要求 GENERIC_WRITE，
+    // `File::open`（只读）句柄上的 sync_all 会返回 AccessDenied。早先这里
+    // `std::fs::write` 之后重新只读打开刷盘，Windows 上必失败 → UI 报
+    // 「Failed to save the profile directory choice」，选择永远存不下来。
+    if write_and_sync(&tmp, line.as_bytes()).is_err() {
         let _ = std::fs::remove_file(&tmp);
         return false;
     }
-    if std::fs::rename(&tmp, file).is_err() {
+    if replace_file(&tmp, file).is_err() {
         let _ = std::fs::remove_file(&tmp);
         return false;
     }
     sync_parent_dir(file)
 }
 
-/// 把临时文件刷到稳定存储；`write` 只保证进了页缓存。
-fn sync_file(path: &Path) -> std::io::Result<()> {
-    std::fs::File::open(path)?.sync_all()
+/// 用可写句柄写临时文件并刷盘（Windows 上只读句柄刷盘必失败，见上文）。
+fn write_and_sync(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// 把临时文件替换到 `target`，**目标已存在也必须成功**。
+///
+/// 先试普通 rename：同目录 rename 是原子替换，Windows 上标准库走
+/// `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`，普通文件同样能覆盖。兜底分支只在
+/// Windows 上编译，处理「替换被 ACL / 占用拒绝」的情形：先把旧目标**复制**到
+/// 同目录唯一备份名（原件不动），删掉旧目标再 rename；任一步失败都把原件恢复，
+/// 恢复不了就把备份留在原地并报错——绝不假装成功，也不留下半截选择。
+pub fn replace_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    match std::fs::rename(tmp, target) {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(first) if target.is_file() => {
+            let backup = unique_backup_path(target);
+            // 复制失败时返回第一次 rename 的错误，临时文件仍由调用方清理。
+            std::fs::copy(target, &backup).map_err(|_| first)?;
+            match std::fs::remove_file(target).and_then(|()| std::fs::rename(tmp, target)) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&backup);
+                    Ok(())
+                }
+                Err(retry) => {
+                    if std::fs::rename(&backup, target).is_err() {
+                        eprintln!(
+                            "· 无法恢复 {}，原文件完整副本在 {}",
+                            target.display(),
+                            backup.display()
+                        );
+                    }
+                    Err(retry)
+                }
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Windows 兜底用的同目录备份名：同目录 rename 才是原子的，名字带 pid +
+/// 纳秒 + 序号，避免两个进程 / 两次重试互相踩。
+#[cfg(windows)]
+fn unique_backup_path(target: &Path) -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    target.with_file_name(format!(
+        ".{name}.bak-{}-{nanos}-{seq}",
+        std::process::id()
+    ))
 }
 
 /// rename 改的是目录项，也要刷盘才耐断电。Windows 没有可移植的目录 fsync
@@ -142,7 +221,17 @@ fn sync_parent_dir(_file: &Path) -> bool {
 /// 平台配置目录（`profile_dir` 的**上一级**）：选择文件固定写在这里，
 /// 因为选中 profile 目录之前还不知道它会在哪。
 fn platform_dir() -> Option<PathBuf> {
-    dirs::config_dir().or_else(|| dirs::home_dir().map(|h| h.join(".config")))
+    dirs::config_dir().or_else(|| home_dir().map(|h| h.join(".config")))
+}
+
+/// 家目录的跨平台入口（Windows 没有 `HOME`，只有 `USERPROFILE` / Known Folder）。
+///
+/// 首次启动「用户目录」档与系统文件对话框的起点都靠它；早先直接读 `HOME`
+/// 的实现在 Windows 上会退化成相对路径 "."，于是选出来的 profile 目录也是
+/// 相对的，标记文件按 CWD 解析——用户换了工作目录启动就找不到自己的配置。
+/// 这里只做转发，让「家目录怎么算」只有一个真相源（`dirs`）。
+pub fn home_dir() -> Option<PathBuf> {
+    dirs::home_dir()
 }
 
 /// 一次启动期整理的结果：清掉几个原子写残留的临时文件。
@@ -262,11 +351,28 @@ mod tests {
                 .as_nanos()
         ));
         let file = root.join(APP_DIR).join(CHOICE_FILE);
-        let chosen = Path::new("/tmp/my-wind-profile/.wind");
-        assert!(write_choice_to(&file, chosen));
+        // 用 temp_dir() 拼路径：Windows 上自然带盘符与反斜杠，Unix 上仍是合法
+        // 绝对路径，一条用例同时覆盖两种分隔符的往返。
+        let chosen = std::env::temp_dir().join("my-wind-profile").join(".wind");
+        assert!(write_choice_to(&file, &chosen));
+        assert_eq!(read_choice_from(&file), Some(chosen.clone()), "写进去要能读回同一条路径");
         let read = std::fs::read_to_string(&file).unwrap();
-        assert!(read.starts_with("/tmp/my-wind-profile/.wind"));
-        assert!(read.trim().ends_with(".wind"));
+        assert_eq!(read, format!("{}\n", chosen.to_string_lossy()));
+        #[cfg(windows)]
+        {
+            assert!(chosen.is_absolute(), "Windows 路径必须带盘符");
+            assert!(read.contains('\\'), "反斜杠不能被转义或丢掉：{read}");
+        }
+
+        // 二次选择（标记文件已存在）必须覆盖成新值，且不留下临时文件。
+        let again = std::env::temp_dir().join("my-other-wind-profile").join(".wind");
+        assert!(write_choice_to(&file, &again), "目标已存在时也要写得进去");
+        assert_eq!(read_choice_from(&file), Some(again));
+        assert!(!file.with_extension("tmp").exists(), "原子写不许留下半截选择");
+
+        // 相对路径不许落盘：换了 CWD 启动会指向别处。
+        assert!(!write_choice_to(&file, Path::new(".wind")));
+        assert_eq!(read_choice_from(&file).unwrap().file_name().and_then(|n| n.to_str()), Some(".wind"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -297,6 +403,13 @@ mod tests {
         assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some(APP_DIR));
         assert_eq!(dir.parent(), Some(platform.as_path()));
         assert_eq!(default_profile_dir(None), None);
+        // Windows 上没有 HOME：家目录必须来自 dirs（USERPROFILE），绝不能
+        // 因为读不到 HOME 就退回相对路径，把首次目录选择带偏。
+        #[cfg(windows)]
+        {
+            let home = home_dir().expect("Windows 必须能拿到家目录");
+            assert!(home.is_absolute() && home.is_dir(), "家目录 {home:?} 不可用");
+        }
     }
 
     /// 每个用例一个独立临时目录。
@@ -337,6 +450,15 @@ mod tests {
             dir.join(".sessions.db-shm.migrating").is_file(),
             "搬迁已删除，.migrating 不再是我们的残留"
         );
+
+        // 替换原语本身：目标已存在也要落盘，且临时文件被消费掉。
+        let tmp_new = dir.join("replace.tmp");
+        let target = dir.join("replace.txt");
+        std::fs::write(&tmp_new, b"fresh").expect("写临时文件");
+        std::fs::write(&target, b"old").expect("写旧目标");
+        replace_file(&tmp_new, &target).expect("覆盖已存在的目标");
+        assert_eq!(std::fs::read(&target).unwrap(), b"fresh");
+        assert!(!tmp_new.exists(), "rename 后临时文件不该还在");
     }
 
     /// 一小时内写过的不删——可能是另一个实例正在写的文件。

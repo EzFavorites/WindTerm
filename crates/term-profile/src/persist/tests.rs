@@ -113,6 +113,17 @@ fn the_vault_file_is_written_atomically_and_read_back() {
     assert!(save_vault_to(&vault, b"sealed-again"));
     assert!(tmp_leftovers(vault.parent().unwrap()).is_empty());
     assert_eq!(std::fs::read(&vault).unwrap(), b"sealed-again");
+
+    // Windows 语义：非 Unix 分支必须在**写句柄**上刷盘。旧实现写完再用
+    // `File::open`（只读）重新打开 sync_all，FlushFileBuffers 要求
+    // GENERIC_WRITE，Windows 上必失败，整条原子写链（含 clean-exit 标记）全红。
+    #[cfg(not(unix))]
+    {
+        let tmp = unique_tmp(&vault);
+        assert!(write_tmp_private(&tmp, b"windows-sync"), "写句柄刷盘必须成功");
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"windows-sync");
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 #[cfg(unix)]

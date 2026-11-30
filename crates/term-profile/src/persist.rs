@@ -147,7 +147,9 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool {
         let _ = std::fs::remove_file(&tmp);
         return false;
     }
-    if std::fs::rename(&tmp, path).is_err() {
+    // 走共用的替换原语：Windows 上目标已存在 / 被 ACL 拒绝时也有兜底，
+    // 且兜底失败会把旧文件逐字放回去（见 term_paths::replace_file）。
+    if term_paths::replace_file(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
         return false;
     }
@@ -213,10 +215,22 @@ fn write_tmp_private(tmp: &Path, bytes: &[u8]) -> bool {
     }
     #[cfg(not(unix))]
     {
+        use std::io::Write;
         // Windows 无 Unix mode，隔离靠 profile 目录的用户 ACL（见模块头）。
-        std::fs::write(tmp, bytes)
-            .and_then(|_| std::fs::File::open(tmp).and_then(|f| sync_file(&f)))
-            .is_ok()
+        // 刷盘必须在**写句柄**上做：FlushFileBuffers 要求 GENERIC_WRITE，
+        // `File::open`（只读）上的 sync_all 返回 AccessDenied，于是原先这条
+        // 分支让 Windows 上所有原子写（prefs / layout / clean-exit 标记 /
+        // 保险库 / 命令历史）一律失败——用户看到的就是「无法写入标记」。
+        let written = (|| -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(tmp)?;
+            file.write_all(bytes)?;
+            sync_file(&file)
+        })();
+        written.is_ok()
     }
 }
 
