@@ -171,6 +171,13 @@ pub(in crate::ui) fn draw_active_input(
     let field = egui::Rect::from_min_max(
         egui::pos2(panel.left() + 31.0, panel.top() + 1.0),
         egui::pos2(panel.right() - 2.0, panel.bottom() - 1.0));
+    // 垂直留白按「行高在整条框里居中」算：`singleline` 的文本行盒约一行高，
+    // 上下 margin 各占剩余高度的一半（工具行 24pt / 行高 16pt 时约 4pt）。
+    // 不能强行 `.max(4.0)`：框比行高+8 矮时 outer rect 会顶出框、中心反偏。
+    // `vertical_align(Center)` 再保证 galley 落在 inner rect 中线——浅蓝全选
+    // 底色画进 galley 的 mesh，所以文字居中时它必然跟着居中。
+    let row_h = ui.fonts(|f| f.row_height(&font));
+    let v_margin = ((field.height() - row_h) * 0.5).max(0.0);
     ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| {
         ui.set_width(field.width());
         ui.visuals_mut().selection.bg_fill = ACTIVE_SELECTION_BG;
@@ -179,7 +186,8 @@ pub(in crate::ui) fn draw_active_input(
             .frame(false)
             .font(font.clone())
             .text_color(FG)
-            .margin(egui::Margin::symmetric(10.0, 1.0))
+            .margin(egui::Margin::symmetric(10.0, v_margin))
+            .vertical_align(egui::Align::Center)
             .min_size(field.size())
             .show(ui);
         let resp = out.response.clone();

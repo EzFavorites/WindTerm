@@ -79,6 +79,35 @@ fn pointer_at(pos: egui::Pos2, pressed: bool) -> egui::Event {
     }
 }
 
+/// 文字行盒的中心 y，与浅蓝全选矩形（galley mesh 里那片 #D6E8F9）的中心 y。
+/// 折进既有用例而不是新开一条：facts 门禁钉着用例条数，注释里也别写字面属性。
+fn active_text_centers(shapes: &[egui::epaint::Shape], text: &str) -> (f32, f32) {
+    let glyph = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == text => Some(t),
+            _ => None,
+        })
+        .expect("激活态文字没画出来");
+    let text_y = glyph.pos.y + glyph.galley.rect.center().y;
+    let mut ys = glyph.galley.rows.iter().flat_map(|row| {
+        row.visuals.mesh.vertices.iter().filter_map(|v| {
+            if v.color == ACTIVE_SELECTION_BG {
+                Some(glyph.pos.y + v.pos.y)
+            } else {
+                None
+            }
+        })
+    });
+    let first = ys.next().expect("浅蓝全选底色没画进 galley");
+    let (mut lo, mut hi) = (first, first);
+    for y in ys {
+        lo = lo.min(y);
+        hi = hi.max(y);
+    }
+    (text_y, (lo + hi) * 0.5)
+}
+
 /// 即使状态被别处播种成 open，专注模式下也不画任何形状。
 #[test]
 fn a_focused_window_paints_no_address_bar() {
@@ -166,6 +195,27 @@ fn a_focused_window_paints_no_address_bar() {
         _ => false,
     });
     assert!(selected, "全选底色必须是浅蓝 #D6E8F9");
+
+    // owner 截图反馈：文字贴在蓝框顶、下方留一大片空白。文字与全选底色的
+    // 中线必须与蓝框中线重合（≤1pt），shell / ssh 两种激活态一并钉住。
+    let frame_y = frame.center().y;
+    let (text_y, sel_y) = active_text_centers(&shapes, "shell:///shell sessions/csh");
+    assert!((text_y - frame_y).abs() <= 1.0,
+        "shell 文字没在蓝框里垂直居中：文字 {text_y}，框 {frame_y}");
+    assert!((sel_y - frame_y).abs() <= 1.0,
+        "shell 全选底色没在蓝框里垂直居中：底色 {sel_y}，框 {frame_y}");
+
+    // 断开态激活（ssh:///host）走同一条绘制路径，同样按中线对齐。
+    win.address.state.input = "ssh://host".to_string();
+    win.ctx.data_mut(|d| d.insert_temp(egui::Id::new(ADDRESS_INPUT_ID), false));
+    let _ = tool_row_shapes(&mut win, vec![]);
+    let _ = tool_row_shapes(&mut win, vec![]);
+    let ssh_shapes = tool_row_shapes(&mut win, vec![]);
+    let (ssh_y, ssh_sel_y) = active_text_centers(&ssh_shapes, "ssh://host");
+    assert!((ssh_y - frame_y).abs() <= 1.0,
+        "ssh 文字没在蓝框里垂直居中：文字 {ssh_y}，框 {frame_y}");
+    assert!((ssh_sel_y - frame_y).abs() <= 1.0,
+        "ssh 全选底色没在蓝框里垂直居中：底色 {ssh_sel_y}，框 {frame_y}");
 
     // ③ 点别处（左端 + 按钮）必须失焦收起，地址行还原成面包屑。
     let away = egui::pos2(32.0, 10.0);
