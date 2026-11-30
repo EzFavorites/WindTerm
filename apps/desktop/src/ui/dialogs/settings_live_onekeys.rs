@@ -48,7 +48,7 @@
 //! - 密码与键盘交互应答都属凭据，**明文不进 prefs.json**（vault 以
 //!   `onekey:<name>` 为 id），锁着时 `Ok` 禁用。
 
-use super::dialog_chrome::{framed_button, place, plain_button, rgb, tiny_button};
+use super::dialog_chrome::{framed_button, place, plain_button, plain_glyph_button, rgb};
 use super::settings_live_onekeys_modal::new_scheme_dialog;
 use super::settings_live_onekeys_pages::{account_editor, sessions_editor};
 use super::settings_live_onekeys_ssh::ssh_editor;
@@ -254,63 +254,74 @@ pub(in crate::ui) fn onekeys(win: &mut TerminalWindow, ui: &mut egui::Ui) {
     // 与 Triggers 的两条工具条同形；不再被左侧大框吞掉。
     let strip = egui::Rect::from_min_size(egui::pos2(body.min.x, tool_y), egui::vec2(LIST_W, TOOL_H));
     if !is_sessions {
-        ui.painter()
-            .rect_stroke(strip, egui::Rounding::ZERO, egui::Stroke::new(0.5, rgb(0x444444)));
+        // 视觉基线工具条 20.5pt 高、上下各一条 1pt 线（物理 2px）。
+        // 上边与左列表框的下边是**同一根线**：整框 rect_stroke 会把 1pt
+        // 画两遍（实测 4 物理像素），所以这里连上边自己画、列表只留上/左/右；
+        // 上下各带 0.5pt 栅格补偿，压到参考图的 y=1148/1149 与 1188/1189。
+        let p = ui.painter().clone();
+        let st = egui::Stroke::new(1.0, rgb(0x444444));
+        let bottom = strip.bottom() - 0.5;
+        let top = strip.top() - 0.5;
+        p.line_segment([egui::pos2(strip.left(), top), egui::pos2(strip.right(), top)], st);
+        p.line_segment([egui::pos2(strip.left(), top), egui::pos2(strip.left(), bottom)], st);
+        p.line_segment([egui::pos2(strip.right(), top), egui::pos2(strip.right(), bottom)], st);
+        p.line_segment([egui::pos2(strip.left(), bottom), egui::pos2(strip.right(), bottom)], st);
         let can_edit = edit
             .selected
             .zip(edit.draft.as_ref())
             .is_some_and(|(i, d)| i < d.len());
+        // `+` / `-` 是无框纯字符：参考图中心距条左 10pt / 29pt，这里用
+        // 9.5 / 28.5pt（半点栅格补偿）让墨迹中心也落在那两列，垂直居中。
+        // 以前用 flow + tiny_button：19×16 的方框把字形推到 x≈7.5pt（偏左 2pt），
+        // 还画出参考图没有的边框。这里按实测中心定点，命中区 16×20。
+        let center_y = strip.center().y - 1.0;
+        let glyph_rect = |dx: f32| {
+            egui::Rect::from_center_size(
+                egui::pos2(strip.left() + dx, center_y),
+                egui::vec2(16.0, TOOL_H),
+            )
+        };
+        if plain_glyph_button(ui, glyph_rect(9.5), "+", true) {
+            // 参考图里点 `+` 会先弹「Enter a name for the new OneKey.」模态框，
+            // 由用户输入名字再 Create，不是直接塞一个 onekey_N。
+            edit.new_scheme_buf = edit
+                .draft
+                .as_ref()
+                .map(|d| new_name(d))
+                .unwrap_or_else(|| "onekey_1".to_string());
+            edit.new_scheme_modal = true;
+        }
+        // `-` 删的是**当前选中**项；没有选中时字形压暗且只收 hover，
+        // 不会再出现「看着能点却没反应」的假按钮。
+        if plain_glyph_button(ui, glyph_rect(28.5), "-", can_edit) {
+            if let Some(draft) = edit.draft.as_mut() {
+                if let Some(i) = edit.selected.filter(|i| *i < draft.len()) {
+                    draft.remove(i);
+                    edit.selected = None;
+                    edit.renaming = false;
+                }
+            }
+        }
         place(ui, strip.shrink2(egui::vec2(10.0, 0.0)), |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                if tiny_button(ui, "+").clicked() {
-                    // 参考图里点 `+` 会先弹「Enter a name for the new OneKey.」模态框，
-                    // 由用户输入名字再 Create，不是直接塞一个 onekey_N。
-                    edit.new_scheme_buf = edit
-                        .draft
-                        .as_ref()
-                        .map(|d| new_name(d))
-                        .unwrap_or_else(|| "onekey_1".to_string());
-                    edit.new_scheme_modal = true;
-                }
-                // `-` 删的是**当前选中**项；没有选中就置灰可辨（`tiny_button` 在
-                // disabled 的 ui 里自动只收 hover，见它的实现）。
-                let del = place(
-                    ui,
-                    egui::Rect::from_min_size(ui.cursor().min, egui::vec2(19.0, 16.0)),
-                    |ui| {
-                        ui.add_enabled_ui(can_edit, |ui| tiny_button(ui, "-")).inner
-                    },
-                );
-                if del.clicked() {
-                    if let Some(draft) = edit.draft.as_mut() {
-                        if let Some(i) = edit.selected.filter(|i| *i < draft.len()) {
-                            draft.remove(i);
-                            edit.selected = None;
-                            edit.renaming = false;
-                        }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // 两个纯文字按钮必须留缝：`plain_button` 的响应矩形就是文字宽度，
+                // 间距为 0 时渲染出来是 `DuplicateRename` 连成一串。
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if plain_button(ui, "Rename", can_edit).clicked() {
+                    if let Some(name) = edit
+                        .selected
+                        .and_then(|i| edit.draft.as_ref()?.get(i))
+                        .map(|k| k.name.clone())
+                    {
+                        edit.renaming = true;
+                        edit.rename_buf = name;
                     }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // 两个纯文字按钮必须留缝：`plain_button` 的响应矩形就是文字宽度，
-                    // 间距为 0 时渲染出来是 `DuplicateRename` 连成一串。
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if plain_button(ui, "Rename", can_edit).clicked() {
-                        if let Some(name) = edit
-                            .selected
-                            .and_then(|i| edit.draft.as_ref()?.get(i))
-                            .map(|k| k.name.clone())
-                        {
-                            edit.renaming = true;
-                            edit.rename_buf = name;
-                        }
-                    }
-                    if plain_button(ui, "Duplicate", can_edit).clicked() {
-                        // 结构变更不能在这里直接 push：`edit.draft` 还被本帧的列表
-                        // 迭代借着，统一攒到帧末（与 `-` 的删一致）。
-                        duplicate = edit.selected;
-                    }
-                });
+                if plain_button(ui, "Duplicate", can_edit).clicked() {
+                    // 结构变更不能在这里直接 push：`edit.draft` 还被本帧的列表
+                    // 迭代借着，统一攒到帧末（与 `-` 的删一致）。
+                    duplicate = edit.selected;
+                }
             });
         });
     }
@@ -392,8 +403,13 @@ pub(in crate::ui) fn onekeys(win: &mut TerminalWindow, ui: &mut egui::Ui) {
 fn write_body(ui: &mut egui::Ui, body: egui::Rect, win: &mut TerminalWindow, edit: &mut OneKeysEdit) {
     let list = egui::Rect::from_min_size(body.min, egui::vec2(LIST_W, LIST_H));
     // 列表边框实测 (68,68,68)，比 `line` 亮一档。
-    ui.painter()
-        .rect_stroke(list, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x444444)));
+    // 下边不画：它与工具行的上边是同一根线，工具行按参考图 y=1148 定位，
+    // 这里再画一遍会把 2 物理像素的线叠成 4 像素。
+    let lp = ui.painter().clone();
+    let ls = egui::Stroke::new(1.0, rgb(0x444444));
+    lp.line_segment([list.left_top(), list.right_top()], ls);
+    lp.line_segment([list.left_top(), list.left_bottom()], ls);
+    lp.line_segment([list.right_top(), list.right_bottom()], ls);
     place(ui, list.shrink(2.0), |ui| {
         let Some(draft) = edit.draft.as_mut() else {
             return;
