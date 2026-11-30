@@ -527,6 +527,13 @@ const FOOT_GAP: f32 = 8.0;
 const FOOT_TEXT_MIN_W: f32 = 120.0;
 /// 原版底栏的最小宽度（面板内沿口径）：预留文字 + 一颗按钮 + `»`，再窄也不重叠。
 pub(in crate::ui) const FOOT_MIN_W: f32 = 164.0;
+/// 原版悬停态：图标背后一块圆角灰底（#444444，4pt 圆角），平时没有底色。
+const FOOT_HOVER_BG: egui::Color32 = egui::Color32::from_rgb(0x44, 0x44, 0x44);
+const FOOT_HOVER_ROUNDING: f32 = 4.0;
+/// 底色宽 16、高底栏减 2pt，圆心与图标同心；纯几何，便于测试钉住。
+fn footer_hover_rect(center: egui::Pos2, foot_h: f32) -> egui::Rect {
+    egui::Rect::from_center_size(center, egui::vec2(FOOT_BTN_W, foot_h - 2.0))
+}
 
 /// 纯布局：返回 `(内联按钮序号, 是否画 », 状态文字的右边界)`。
 /// 按钮从右往左按 pitch 排，文字只占剩余的左侧——两者坐标不交叠。
@@ -587,9 +594,14 @@ impl TerminalWindow {
             let i = inline[rank];
             let cx = foot_rect.right() - (slots - rank) as f32 * FOOT_BTN_PITCH + FOOT_BTN_PITCH / 2.0;
             let r = egui::Rect::from_center_size(egui::pos2(cx, foot_rect.center().y), egui::Vec2::splat(FOOT_BTN_W));
+            let resp = ui.interact(r, egui::Id::new(("filer_footer_btn", i)), egui::Sense::click());
+            // 先铺灰底再画图标：三颗都适用，灰掉的第三颗悬停也一样出底。
+            if resp.hovered() {
+                ui.painter().rect_filled(footer_hover_rect(r.center(), foot_rect.height()), FOOT_HOVER_ROUNDING, FOOT_HOVER_BG);
+            }
             // 可用的那颗用正文色（原图不是一片灰）；不可用的才压到 0.45 并说明原因。
             paint_footer_icon(ui.painter(), r, i, if rows[i].1 { text_col } else { dim.gamma_multiply(0.45) });
-            let resp = ui.interact(r, egui::Id::new(("filer_footer_btn", i)), egui::Sense::click()).on_hover_text(hint(i));
+            let resp = resp.on_hover_text(hint(i));
             if rows[i].1 && resp.clicked() { fire(i, &mut clicks); }
         }
         if overflow {
