@@ -282,6 +282,7 @@ pub(in crate::ui) fn window_with(
         drag_released_this_frame: false,
         restore_focus: false,
         restore_focus_shell: false,
+        pane_focus_id: None,
         find_input: String::new(),
         palette_input: String::new(),
         goto_input: String::new(),

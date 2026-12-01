@@ -228,7 +228,12 @@ impl TerminalWindow {
 
         // Allocate interactive area for the terminal so it receives keyboard focus
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
-        eprintln!("PANEDBG rect={:?} clicked={} gained={} has_focus={} active={:?} identity={:?}", rect, resp.clicked(), resp.gained_focus(), resp.has_focus(), self.active, tab.identity);
+        // 记下本帧画出的终端 surface id：帧首的 `handle_global_shortcuts` 靠它
+        // 判断「终端有焦点」——`Text.LineUp`/`Text.LineDown` 与 egui 焦点跳转
+        // 不许在终端有焦点时抢走 ↑/↓。分屏 / Shell 面板最后画的那个 surface
+        // 覆盖前一个，但只有真正 `has_focus` 的才算（见 `dispatchable` 判据），
+        // 所以这里总是记，判断方再对照 `ctx.memory.focused()`。
+        self.pane_focus_id = Some(resp.id);
         if resp.clicked() || resp.gained_focus() {
             resp.request_focus();
             // 分屏时点哪个窗格，哪个就是活动标签（键盘随之过去）。
