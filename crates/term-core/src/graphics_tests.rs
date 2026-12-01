@@ -60,9 +60,9 @@ fn g0_and_g1_are_independent_and_si_so_switches() {
     let mut cs = CharsetPair::default();
     assert_eq!(cs.active_charset(), StandardCharset::Ascii);
 
-    // `ESC ( 0` 只改 G0，且不切换活动档。
+    // `ESC ( 0` 只改 G0，活动档默认就是 G0，所以立即可见。
     cs.set(CharsetIndex::G0, StandardCharset::SpecialCharacterAndLineDrawing);
-    assert_eq!(cs.map('q'), 'q', "活动档仍是 G1（ASCII）");
+    assert_eq!(cs.map('q'), '─', "活动档默认 G0，立即吃到线画字符");
 
     // `SO` 选 G1（此时仍是 ASCII），`SI` 选回 G0 才吃到线画字符。
     cs.set(CharsetIndex::G1, StandardCharset::Ascii);

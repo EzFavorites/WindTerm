@@ -21,7 +21,7 @@ use vte::ansi::{CharsetIndex, StandardCharset};
 ///
 /// `ch` 落在 0x5F..=0x7E 时换成对应的线画 / 符号字形；否则原样返回。
 pub fn dec_special_graphics(ch: char) -> char {
-    if (0x5F..=0x7E).contains(&ch as u8) {
+    if (0x5F..=0x7E).contains(&(ch as u8)) {
         match ch {
             '_' => ' ',
             '`' => '◆',

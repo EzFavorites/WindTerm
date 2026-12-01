@@ -32,7 +32,15 @@ impl TabStops {
     /// 变宽只补默认周期（不猜测用户想要什么），变窄截断。旧位一律保留，
     /// 所以「先 `ESC H` 设一个非 8 的位、再拉宽窗口」不会丢那个位。
     pub fn resize(&mut self, cols: usize) {
-        self.stops.resize_with(cols, |c| c % 8 == 0);
+        let old_len = self.stops.len();
+        if cols < old_len {
+            self.stops.truncate(cols);
+        } else {
+            self.stops.reserve(cols - old_len);
+            for c in old_len..cols {
+                self.stops.push(c % 8 == 0);
+            }
+        }
     }
 
     /// `ESC H`：把当前列设成制表位。列宽之外无操作。
@@ -42,17 +50,15 @@ impl TabStops {
         }
     }
 
-    /// `CSI ? 5 W`（`HTS`）：恢复默认每 8 列一个。
+    /// `CSI ? 5 W`（`HTS`）：恢复每 `interval` 列一个制表位。
     ///
     /// `vte` 只对参数 5 派发这个回调，所以这里的 `interval` 恒为 8；保留参数
-    /// 是为了回调签名一致，非 8 的间隔本版不做。
+    /// 是为了回调签名一致，非 8 的间隔本版不做（`interval == 0` 也按 8 走）。
     pub fn reset_interval(&mut self, interval: u16) {
         let step = if interval == 0 { 8 } else { interval as usize };
-        let cols = self.stops.len();
         for (c, slot) in self.stops.iter_mut().enumerate() {
             *slot = c % step == 0;
         }
-        let _ = cols;
     }
 
     /// `CSI Ps g`：0 = 清当前列，3 = 全清。
@@ -63,7 +69,7 @@ impl TabStops {
         }
     }
 
-    /// 清当前列。
+    /// 清当前列（`CSI 0 g`）。
     pub fn clear_current(&mut self, col: usize) {
         if let Some(slot) = self.stops.get_mut(col) {
             *slot = false;
@@ -79,8 +85,8 @@ impl TabStops {
 
     /// 从 `col` 出发向右找下一个制表位，跳 `count` 个。
     ///
-    /// 返回落点。起点本身不算命中：光标已经停在位上时仍要走到下一个，
-    /// 这是 HT 的语义。次数耗尽前没有位可跳时停在最后一列。
+    /// 起点本身不算命中：光标已经停在位上时仍要走到下一个，这是 HT 的语义。
+    /// 次数耗尽前没有位可跳时停在最后一列。
     pub fn next(&self, col: usize, count: u16) -> usize {
         let cols = self.stops.len();
         let col = col.min(cols.saturating_sub(1));
@@ -113,13 +119,13 @@ impl TabStops {
         0
     }
 
-    pub fn len(&self) -> usize {
-        self.stops.len()
-    }
-
     /// 当前哪些列是制表位。
     #[cfg(test)]
     pub fn flags(&self) -> &[bool] {
         &self.stops
     }
 }
+
+#[cfg(test)]
+#[path = "tabs_tests.rs"]
+mod tabs_tests;
