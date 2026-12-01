@@ -637,6 +637,12 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "Unlock" => "解锁",
         "Create vault & unlock" => "创建保险库并解锁",
         "Cancel" => "取消",
+        // ── 2026-12-01 OneKeys 新建方案 / 解锁模态框（`settings_live_onekeys_modal.rs`）──
+        "Unlock to make changes." => "解锁以进行更改。",
+        "Master password:" => "主密码：",
+        "Enter a name for the new OneKey." => "为新 OneKey 输入名称。",
+        "Name:" => "名称：",
+        "Create" => "创建",
         // ── 会话树右键「Logon Script…」：菜单 / 对话框 / 提示 ──
         "Logon Script…" => "登录脚本…",
         "Logon script:" => "登录脚本：",
