@@ -24,13 +24,12 @@
 //! `pgup`/`pageup`…），不做「猜你想按哪个键」——认不出来就报错，由调用方
 //! 改键名。静默丢弃一个键名会让脚本在后面某一步等一个永远不会来的提示。
 
-use crate::vt::{arrow_bytes_for, Arrow};
-
+use crate::term_type::TerminalType;
 /// 这个键名是不是方向键（决定要不要问 `DECSET 1`）。
 ///
 /// 调用方（桥接、脚本）据此决定「一次按键要不要多取一次屏幕」。
 pub fn is_arrow(name: &str) -> bool {
-    matches!(normalize(name).as_str(), "up" | "down" | "left" | "right")
+    matches!(normalize_name(name).as_str(), "up" | "down" | "left" | "right")
 }
 
 /// `Session ▾ Keyboard ▸ Backspace sends:` 的三种编码。
@@ -171,15 +170,24 @@ pub fn text_bytes_for_modifiers(
 /// 键名 → 字节。认不出来返回 `None`（调用方报参数错，不要静默发空串）。
 ///
 /// `application_cursor_keys` 只影响方向键，其余键名照旧。
+///
+/// 本函数是**默认类型**（`Xterm256`，与 `config::DEFAULT_TERM` 一致）的档位：
+/// `keymap::key_bytes_for` 按类型给出同一枚键的字节，这里固定取 xterm 那一档。
+/// 脚本 / 桥接走这条路（它们不持有终端类型），界面按真实类型走 `keymap`。
+///
+/// 修饰键组合（`ctrl+x` / `alt+x`）留在本函数：它不属于任何一个终端类型的
+/// 预设，`TerminalType` 不改变控制字符的编码。
 pub fn key_bytes(name: &str, application_cursor_keys: bool) -> Option<String> {
-    let name = normalize(name);
-    if let Some(fixed) = fixed(&name) {
-        return Some(fixed.to_string());
+    let normalized = normalize_name(name);
+    if let Some(bytes) = crate::keymap::key_bytes_for(
+        TerminalType::Xterm256,
+        &normalized,
+        application_cursor_keys,
+        false,
+    ) {
+        return Some(bytes);
     }
-    if let Some(arrow) = arrow_of(&name) {
-        return Some(arrow_bytes_for(arrow, application_cursor_keys).to_string());
-    }
-    control(&name).or_else(|| alt(&name))
+    control(&normalized).or_else(|| alt(&normalized))
 }
 
 /// 全部可用的键名（报错文案用）。刻意写成一行可读的清单，不是机器清单：
@@ -187,7 +195,9 @@ pub fn key_bytes(name: &str, application_cursor_keys: bool) -> Option<String> {
 pub fn known_names() -> &'static str {
     "enter / tab / space / esc / backspace / delete / insert / home / end / \
      pageup / pagedown / up / down / left / right / f1..f12 / shift+tab / \
-     ctrl+a..ctrl+z（含 ctrl+space ctrl+[ ctrl+\\ ctrl+] ctrl+^ ctrl+_）/ alt+<单字符>"
+     keypad 0..9 / keypad+ / keypad- / keypad* / keypad/ / keypad. / keypad, / \
+     keypadenter / ctrl+a..ctrl+z（含 ctrl+space ctrl+[ ctrl+\\ ctrl+] ctrl+^ ctrl+_）/ \
+     alt+<单字符>"
 }
 
 /// 小写 + 分隔符归一（`-`/`_`/`+` → `+`）+ 去空白。
@@ -195,7 +205,7 @@ pub fn known_names() -> &'static str {
 /// 只归一**分隔符**，不动别的字符：`ctrl++` 这种写不出来，`alt++` 要按 `+` 键
 /// 本身——归一之后剩 `alt+` 再加一个 `+`，所以 `alt++` 里的第二个 `+` 会被
 /// 当成键值本身（见 [`alt`]），不会变成一个空键名。
-fn normalize(name: &str) -> String {
+pub(crate) fn normalize_name(name: &str) -> String {
     let lowered = name.trim().to_ascii_lowercase();
     let mut out = String::with_capacity(lowered.len());
     for ch in lowered.chars() {
@@ -207,50 +217,6 @@ fn normalize(name: &str) -> String {
     out
 }
 
-/// 与终端状态无关的固定键。
-fn fixed(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "enter" | "return" | "cr" => "\r",
-        "tab" => "\t",
-        "shift+tab" | "backtab" => "\x1b[Z",
-        "space" => " ",
-        "esc" | "escape" => "\x1b",
-        // 退格键发 DEL 而不是 BS：xterm / Linux 控制台 / 所有 readline 用法
-        // 都按 0x7f 理解 `Backspace`；发 0x08 会变成 ^H 插入。
-        "backspace" | "bs" => "\x7f",
-        "delete" | "del" => "\x1b[3~",
-        "insert" | "ins" => "\x1b[2~",
-        "home" => "\x1b[H",
-        "end" => "\x1b[F",
-        "pageup" | "pgup" | "prior" => "\x1b[5~",
-        "pagedown" | "pgdn" | "next" => "\x1b[6~",
-        // F1..F4 走 SS3（`ESC O x`），F5 起走 CSI（`ESC [ nn ~`）——
-        // 这是 xterm 的既有约定，不是随意分配。
-        "f1" => "\x1bOP",
-        "f2" => "\x1bOQ",
-        "f3" => "\x1bOR",
-        "f4" => "\x1bOS",
-        "f5" => "\x1b[15~",
-        "f6" => "\x1b[17~",
-        "f7" => "\x1b[18~",
-        "f8" => "\x1b[19~",
-        "f9" => "\x1b[20~",
-        "f10" => "\x1b[21~",
-        "f11" => "\x1b[23~",
-        "f12" => "\x1b[24~",
-        _ => return None,
-    })
-}
-
-fn arrow_of(name: &str) -> Option<Arrow> {
-    Some(match name {
-        "up" => Arrow::Up,
-        "down" => Arrow::Down,
-        "left" => Arrow::Left,
-        "right" => Arrow::Right,
-        _ => return None,
-    })
-}
 
 /// `ctrl+<键>` → C0 控制字符（`ctrl+a` = 0x01 … `ctrl+z` = 0x1a）。
 ///

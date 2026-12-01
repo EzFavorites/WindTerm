@@ -133,12 +133,16 @@ pub(in crate::ui) fn tab_from(
     let prefs = term_runtime::prefs::load().unwrap_or_default();
     let hex = hex_defaults(&prefs);
     let marks = marks_defaults(&prefs);
+    // 会话配置的 `TERM` 值建标签时定格成类型：`TerminalType` 决定这一端的
+    // 按键预设与 DA 应答档位，之后不随会话改变。
+    let term_type = term_core::term_type::from_term(&config.term);
     let tab = {
         let mut tab = Tab {
             pool: pool.clone(),
             session,
             identity,
             config,
+            term_type,
             view: snapshot.to_screen_image(),
             snapshot,
             screen: None,

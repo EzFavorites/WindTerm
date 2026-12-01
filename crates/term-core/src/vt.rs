@@ -18,6 +18,7 @@ use crate::coords::ViewRange;
 use crate::grid::{Attrs, Cell, Colour, CursorShape, GridSnapshot, LineSlice, Rgb, ScreenImage};
 use crate::mouse_report::{MouseConfig, MouseEncoding, MouseMode};
 use crate::osc133::{blocks_at, segments, CommandBlock, Mark, Segment};
+use crate::term_type::TerminalType;
 use crate::theme::Palette;
 use std::collections::VecDeque;
 use vte::ansi::{Handler, Processor};
@@ -163,6 +164,16 @@ pub struct Terminal {
     pub autowrap: bool,
     /// `DECSET 1`: arrow keys send `ESC O A` instead of `ESC [ A`.
     pub application_cursor_keys: bool,
+    /// `ESC =` / `ESC >`（DECKPAM / DECKPNM）：数字小键盘走转义序列还是字面字符。
+    ///
+    /// 与 `application_cursor_keys` 互不影响：DECCKM 只管方向键，DECNKM 只管
+    /// 小键盘（见 `keymap` 的模块文档）。`ESC =` 置位、`ESC >` 复位，
+    /// `ESC c` 复位。
+    pub application_keypad_keys: bool,
+    /// 本终端的类型（`TERM` 值对应的能力集）。出厂 [`TerminalType::Xterm256`]，
+    /// 与 `Terminal::new` 的既有行为一致；由宿主在构造后按会话配置设置。
+    term_type: TerminalType,
+
     /// `DECSET 6`: cursor addressing counts from the region's top line.
     pub origin_mode: bool,
     /// `DECSET 2004`: paste arrives wrapped in `ESC [ 200~ … ESC [ 201~`.
@@ -264,6 +275,8 @@ impl Terminal {
             wrap_pending: false,
             autowrap: true,
             application_cursor_keys: false,
+            application_keypad_keys: false,
+            term_type: TerminalType::Xterm256,
             origin_mode: false,
             bracketed_paste: false,
             mouse_reporting: false,
@@ -283,6 +296,17 @@ impl Terminal {
 
     pub fn in_alt_screen(&self) -> bool {
         self.alt_screen
+    }
+
+    /// 本终端的类型。出厂 [`TerminalType::Xterm256`]；宿主在构造后按会话配置设置。
+    pub fn term_type(&self) -> TerminalType {
+        self.term_type
+    }
+
+    /// 设置本终端的类型（`TERM` 值对应的能力集）。宿主在构造后调用，
+    /// 决定 DECCKM / DECNKM / 功能键 / DA 应答的档位。
+    pub fn set_term_type(&mut self, t: TerminalType) {
+        self.term_type = t;
     }
 
     /// Feed shell output through the escape-sequence parser.
@@ -476,6 +500,7 @@ impl Terminal {
             version,
             bytes_received: self.received_bytes,
             application_cursor_keys: self.application_cursor_keys,
+            application_keypad_keys: self.application_keypad_keys,
             bracketed_paste: self.bracketed_paste,
             mouse_reporting: self.mouse_reporting,
             mouse_mode: self.mouse.mode,
@@ -1261,9 +1286,19 @@ impl vte::ansi::Handler for Terminal {
     }
 
     fn identify_terminal(&mut self, _intermediate: Option<char>) {
-        // Answer as a VT220 with VT320-level features: what a program running
-        // under `TERM=xterm-256color` expects to hear.
-        self.reply("\x1b[?62;1;2;6;9;15;18;21;22c");
+        let da = match self.term_type {
+            // VT52 只答自己的 DA1（`ESC [ ? 1 c`）。
+            TerminalType::Vt52 => "\x1b[?1c",
+            // VT100 / VT102 答 VT100 档。
+            TerminalType::Vt100 | TerminalType::Vt102 => "\x1b[?6c",
+            // VT220 / VT320 答 VT220 档（VT320 无 Sixel）。
+            TerminalType::Vt220 | TerminalType::Vt320 => "\x1b[?62;1c",
+            // VT340 / VT420 / VT520 带 Sixel（4 号能力）。
+            TerminalType::Vt340 | TerminalType::Vt420 | TerminalType::Vt520 => "\x1b[?62;1;4c",
+            // xterm / xterm-256color / screen / linux：保持今天的档位。
+            _ => "\x1b[?62;1;2;6;9;15;18;21;22c",
+        };
+        self.reply(da);
     }
 
     fn text_area_size_chars(&mut self) {
@@ -1276,6 +1311,7 @@ impl vte::ansi::Handler for Terminal {
         self.reset_region();
         self.autowrap = true;
         self.application_cursor_keys = false;
+        self.application_keypad_keys = false;
         self.origin_mode = false;
         self.bracketed_paste = false;
         self.mouse_flags = MouseFlags::default();
@@ -1311,6 +1347,17 @@ impl vte::ansi::Handler for Terminal {
         // OSC 52 "query": the clipboard lives with the UI layer, so park the request
         // and let the frame handler answer it (see `answer_clipboard`).
         self.clipboard_query = Some(clipboard);
+    }
+
+    fn set_keypad_application_mode(&mut self) {
+        // `ESC =`（DECKPAM）：数字小键盘走转义序列。这是 ESC 序列不是 CSI，
+        // 所以不走 `set_private_mode`——vte 0.15 把它送到这条 Handler 回调。
+        self.application_keypad_keys = true;
+    }
+
+    fn unset_keypad_application_mode(&mut self) {
+        // `ESC >`（DECKPNM）：数字小键盘回字面字符。
+        self.application_keypad_keys = false;
     }
 }
 

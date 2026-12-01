@@ -232,6 +232,14 @@ macOS 上是 Command，Windows / Linux 上归一为 Ctrl；设置里可以改绑
 - 偏好、会话库、布局、保险库、日志、脚本都放在同一个 profile 目录里，便于整体
   备份或搬走：
 
+- **终端类型真的改变按键字节**：新建 / 编辑会话的 `Terminal ▸ Mode ▸ Terminal type`
+  下拉（`xterm-256color` / `vt52` / `vt100` / `vt220` / `vt420` 等 16 项）决定这一端
+  发出的功能键、方向键与小键盘字节——选了 `vt52` 方向键是 `ESC A`、选了 `vt420`
+  F5 是 `ESC [ 17 ~`，不再一律发 xterm 的 `ESC O A` / `ESC [ 15 ~`。`DECCKM`
+  （方向键 Normal / Application）与 `DECNKM`（小键盘 Normal / Application）都真正
+  接线：`ESC =` / `ESC >` 与 `CSI ? 1 h/l` 一样由内核维护，`Terminal ▸ Mode ▸
+  Numeric keypad mode` 不再是装饰品。
+
   | 平台 | 目录 |
   | --- | --- |
   | macOS | `~/Library/Application Support/WindTerm/` |

@@ -560,20 +560,16 @@ impl TerminalWindow {
                                 want_select = Some(op);
                                 continue;
                             }
-                            let bytes = match key {
-                                egui::Key::Enter => b"\r"[..].into(),
-                                egui::Key::Backspace => keys::backspace_bytes(tab.config.backspace_sends).as_bytes(),
-                                egui::Key::Delete => keys::delete_bytes(tab.config.delete_sends).as_bytes(),
-                                egui::Key::Tab => b"\t"[..].into(),
-                                egui::Key::Escape => b"\x1b"[..].into(),
-                                egui::Key::ArrowUp => arrow_bytes_for(Arrow::Up, tab.snapshot.application_cursor_keys).as_bytes(),
-                                egui::Key::ArrowDown => arrow_bytes_for(Arrow::Down, tab.snapshot.application_cursor_keys).as_bytes(),
-                                egui::Key::ArrowRight => arrow_bytes_for(Arrow::Right, tab.snapshot.application_cursor_keys).as_bytes(),
-                                egui::Key::ArrowLeft => arrow_bytes_for(Arrow::Left, tab.snapshot.application_cursor_keys).as_bytes(),
-                                _ => &[],
-                            };
-                            if !bytes.is_empty() {
-                                key_bytes.extend_from_slice(bytes);
+                            let bytes = super::pane_keys::key_bytes(
+                                *key,
+                                tab.term_type,
+                                tab.snapshot.application_cursor_keys,
+                                tab.snapshot.application_keypad_keys,
+                                tab.config.backspace_sends,
+                                tab.config.delete_sends,
+                            );
+                            if let Some(b) = bytes {
+                                key_bytes.extend_from_slice(b.as_bytes());
                             }
                         }
                         _ => {}

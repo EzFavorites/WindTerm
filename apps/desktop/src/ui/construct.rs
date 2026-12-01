@@ -222,6 +222,7 @@ impl TerminalWindow {
                 dns_over_proxy: true,
                 initial_auto_wrap: true,
                 initial_cursor_keys_application: false,
+                initial_application_keypad: false,
                 backspace_sends: 0,
                 delete_sends: 0,
                 alt_modifier_sends: 0,

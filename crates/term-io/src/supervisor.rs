@@ -855,6 +855,7 @@ fn initial_size(config: &SessionConfig, cols: usize, rows: usize) -> (usize, usi
 fn apply_initial_modes(vt: &mut Terminal, config: &SessionConfig) {
     vt.autowrap = config.initial_auto_wrap;
     vt.application_cursor_keys = config.initial_cursor_keys_application;
+    vt.application_keypad_keys = config.initial_application_keypad;
 }
 
 fn start(
@@ -908,6 +909,9 @@ fn start(
             // 初始 DEC 模式在造 VT 时一次写入：远端随后发来的 DECSET/DECRST
             // 照常覆盖，这里只决定「还没收到任何转义序列时」的状态。
             let mut vt = Terminal::new(init_cols, init_rows, scrollback);
+            // 会话配置的 `TERM` 值决定这一端的按键预设与 DA 应答档位
+            // （`term_type`）：远端按自己的 terminfo 绑键，这里发同一套。
+            vt.set_term_type(term_core::term_type::from_term(&config.term));
             apply_initial_modes(&mut vt, &config);
             let bell = crate::bell::BellPolicy::from_config(&config).gate();
             let note = Arc::clone(&worker_exit_note);
@@ -1787,13 +1791,31 @@ mod tests {
         apply_initial_modes(&mut vt, &default);
         assert!(vt.autowrap);
         assert!(!vt.application_cursor_keys);
+        assert!(!vt.application_keypad_keys, "出厂 DECNKM = Normal 档");
 
         let mut custom = default.clone();
         custom.initial_auto_wrap = false;
         custom.initial_cursor_keys_application = true;
+        custom.initial_application_keypad = true;
         apply_initial_modes(&mut vt, &custom);
         assert!(!vt.autowrap, "关掉 DECAWM 要真的落到 VT 上");
         assert!(vt.application_cursor_keys, "DECCKM 应用模式要真的落到 VT 上");
+        assert!(vt.application_keypad_keys, "DECNKM 应用模式要真的落到 VT 上");
+    }
+
+    /// 会话配置的 `TERM` 值必须真的落到内核类型上（否则按键预设与 DA 都不对）。
+    #[test]
+    fn term_type_comes_from_the_session_config() {
+        let mut vt = Terminal::new(80, 24, 100);
+        let mut config = SessionConfig::new(Protocol::Shell);
+        config.term = "vt220".to_string();
+        vt.set_term_type(term_core::term_type::from_term(&config.term));
+        assert_eq!(vt.term_type(), term_core::term_type::TerminalType::Vt220);
+
+        // 认不出的串回落默认（与 session_form 的既有行为一致）。
+        config.term = "no-such-term".to_string();
+        vt.set_term_type(term_core::term_type::from_term(&config.term));
+        assert_eq!(vt.term_type(), term_core::term_type::TerminalType::Xterm256);
     }
 
     /// 不起真实进程的确定性通道，用来端到端验证「意图上行 → 事实下行」。

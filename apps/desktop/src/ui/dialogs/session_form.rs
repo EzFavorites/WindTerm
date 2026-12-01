@@ -144,6 +144,8 @@ pub(in crate::ui) struct NewSessionData {
     /// `Terminal ▾ Mode` 的两项初始值（DECAWM / DECCKM）。
     pub(in crate::ui) initial_auto_wrap: bool,
     pub(in crate::ui) initial_cursor_keys_application: bool,
+    /// `Terminal ▸ Mode ▸ Numeric keypad mode (DECNKM)` 的初始值。
+    pub(in crate::ui) initial_application_keypad: bool,
     /// `Keyboard ▸ Backspace / Delete sends:` 的两个下标。
     pub(in crate::ui) backspace_sends: usize,
     pub(in crate::ui) delete_sends: usize,
@@ -232,6 +234,7 @@ impl NewSessionData {
             dns_over_proxy: config.dns_over_proxy,
             initial_auto_wrap: config.initial_auto_wrap,
             initial_cursor_keys_application: config.initial_cursor_keys_application,
+            initial_application_keypad: config.initial_application_keypad,
             backspace_sends: config.backspace_sends,
             delete_sends: config.delete_sends,
             alt_modifier_sends: config.alt_modifier_sends,
@@ -364,6 +367,7 @@ impl NewSessionData {
         c.dns_over_proxy = self.dns_over_proxy;
         c.initial_auto_wrap = self.initial_auto_wrap;
         c.initial_cursor_keys_application = self.initial_cursor_keys_application;
+        c.initial_application_keypad = self.initial_application_keypad;
         c.backspace_sends = self.backspace_sends;
         c.delete_sends = self.delete_sends;
         c.alt_modifier_sends = self.alt_modifier_sends;
@@ -798,6 +802,7 @@ mod tests {
         old.clipboard_write_policy = 2;
         old.initial_auto_wrap = false;
         old.initial_cursor_keys_application = true;
+        old.initial_application_keypad = true;
         old.backspace_sends = 1;
         old.delete_sends = 2;
         old.alt_modifier_sends = 1;
@@ -818,6 +823,7 @@ mod tests {
         assert_eq!(f.clipboard_write_policy, 2);
         assert!(!f.initial_auto_wrap);
         assert!(f.initial_cursor_keys_application);
+        assert!(f.initial_application_keypad);
         assert_eq!(f.backspace_sends, 1);
         assert_eq!(f.delete_sends, 2);
         assert_eq!(f.alt_modifier_sends, 1);
@@ -839,6 +845,7 @@ mod tests {
         f.clipboard_write_policy = 0;
         f.initial_auto_wrap = true;
         f.initial_cursor_keys_application = false;
+        f.initial_application_keypad = false;
         f.backspace_sends = 2;
         f.delete_sends = 0;
         f.alt_modifier_sends = 0;
@@ -859,6 +866,7 @@ mod tests {
         assert_eq!(saved.clipboard_write_policy, 0);
         assert!(saved.initial_auto_wrap);
         assert!(!saved.initial_cursor_keys_application);
+        assert!(!saved.initial_application_keypad);
         assert_eq!(saved.backspace_sends, 2);
         assert_eq!(saved.delete_sends, 0);
         assert_eq!(saved.alt_modifier_sends, 0);
@@ -916,6 +924,7 @@ mod tests {
         assert!(f.sftp_fix_invalid_path, "非法路径修正默认开");
         assert!(f.initial_auto_wrap, "默认自动换行与内核出厂态一致");
         assert!(!f.initial_cursor_keys_application, "默认方向键是 Normal");
+        assert!(!f.initial_application_keypad, "默认小键盘是 Normal（字面）");
         assert_eq!(f.alt_modifier_sends, 0, "Alt 默认 8-bit characters");
         assert_eq!(f.meta_modifier_sends, 1, "Meta 默认 ESC 前缀");
         assert_eq!(f.bell_style, 1, "Bell 默认 Beep");
