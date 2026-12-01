@@ -49,7 +49,7 @@
 //!   `onekey:<name>` 为 id），锁着时 `Ok` 禁用。
 
 use super::dialog_chrome::{framed_button, place, plain_button, plain_glyph_button, rgb};
-use super::settings_live_onekeys_modal::new_scheme_dialog;
+use super::settings_live_onekeys_modal::{new_scheme_dialog, unlock_dialog};
 use super::settings_live_onekeys_pages::{account_editor, sessions_editor};
 use super::settings_live_onekeys_ssh::ssh_editor;
 use crate::ui::*;
@@ -110,6 +110,10 @@ pub(in crate::ui) struct OneKeysEdit {
     /// 弹出「Enter a name for the new OneKey.」+ Name 输入框 + Cancel/Create。
     pub(in crate::ui) new_scheme_modal: bool,
     pub(in crate::ui) new_scheme_buf: String,
+    /// 页脚铜锁（锁态）弹出的「输入主密码」模态框：只操作 OneKeys 保险库，
+    /// 绝不碰屏幕锁（`view.lock`）。密码跨帧缓冲，`TextEdit` 需要稳定缓冲区。
+    pub(in crate::ui) unlock_modal: bool,
+    pub(in crate::ui) unlock_buf: String,
 }
 
 fn new_name(existing: &[OneKey]) -> String {
@@ -175,6 +179,28 @@ fn onekeys_tab(
         p.circle_filled(rect.min + egui::vec2(15.0, 10.5), 2.5, rgb(color));
     }
     resp
+}
+
+/// 页脚铜锁点击后的唯一语义：只操作 OneKeys 保险库，绝不派 `LockAction::Lock`。
+///
+/// 抽成纯函数仅为了让「OneKeys 锁分支不锁屏」可被单测钉死。这条曾经写反过：
+/// 锁态分支派了 `LockAction::Lock`，reducer 把 `view.lock.locked` 置真，弹出全屏
+/// 「Screen Locked」遮罩——owner 实测就是「点铜锁直接锁屏」。屏幕锁只有一个入口，
+/// 归状态栏 / 超时 / 遮罩自己，本对话框不参与。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FooterLockClick {
+    /// 保险库已解锁 → 锁回保险库（清内存条目与运行时凭据，不动屏幕锁）。
+    LockVault,
+    /// 保险库锁着 → 弹出输入主密码的解锁模态框。
+    OpenUnlock,
+}
+
+fn footer_lock_click(vault_unlocked: bool) -> FooterLockClick {
+    if vault_unlocked {
+        FooterLockClick::LockVault
+    } else {
+        FooterLockClick::OpenUnlock
+    }
 }
 
 /// OneKeys 对话框的入口：标签条 + 左列表 + 右字段 + 页脚，全部按实测坐标摆。
@@ -337,18 +363,26 @@ pub(in crate::ui) fn onekeys(win: &mut TerminalWindow, ui: &mut egui::Ui) {
         |ui| write_footer(ui, win, &mut save, &mut close, &mut toggle_lock),
     );
 
-    // 新建方案模态框盖在最上层（参考图点 `+` 后的形态）。
+    // 页脚铜锁只操作 OneKeys 保险库：**绝不**派 `LockAction::Lock`（那会锁整屏）。
+    if toggle_lock {
+        match footer_lock_click(win.vault_unlocked()) {
+            FooterLockClick::LockVault => win.lock_vault(),
+            FooterLockClick::OpenUnlock => {
+                // 走 Authentication 页那条只读解锁路径：模态框把密码填进
+                // `vault_form.password` 后调 `submit_vault_form(false)`，不写盘。
+                edit.unlock_modal = true;
+                edit.unlock_buf.clear();
+                win.vault_form.error = None;
+            }
+        }
+    }
+
+    // 模态框盖在最上层：新建方案先画，解锁框后画（后者永远压在前者之上）。
     if edit.new_scheme_modal {
         new_scheme_dialog(ui, origin, &mut edit);
     }
-
-    // 页脚的黄色锁是真入口：锁着 → 复用锁屏问主密码；开着 → 直接锁回去。
-    if toggle_lock {
-        if win.vault_unlocked() {
-            win.lock_vault();
-        } else {
-            win.dispatch_action(Action::Lock(term_app::vocab::LockAction::Lock));
-        }
+    if edit.unlock_modal {
+        unlock_dialog(ui, origin, win, &mut edit);
     }
 
     // ── 帧末：草稿上的复制（删除已在按钮处就地做掉） ──
@@ -626,5 +660,11 @@ mod tests {
         assert_eq!(new_name(&[key("onekey_1"), key("onekey_2")]), "onekey_3");
         // 中间空出来的号可以复用：列表里没有就算没占用。
         assert_eq!(new_name(&[key("onekey_1"), key("onekey_3")]), "onekey_2");
+
+        // 页脚铜锁的语义边界（并入本用例，不新增测试函数扰动 tests_desk 账本）：
+        // 锁态只能弹解锁框，绝不派 `LockAction::Lock` 去锁整屏。屏幕锁只有
+        // 状态栏 / 超时 / 遮罩三个入口，OneKeys 对话框不参与。
+        assert_eq!(footer_lock_click(false), FooterLockClick::OpenUnlock);
+        assert_eq!(footer_lock_click(true), FooterLockClick::LockVault);
     }
 }
