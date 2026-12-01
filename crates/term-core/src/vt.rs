@@ -18,6 +18,8 @@ use crate::coords::ViewRange;
 use crate::grid::{Attrs, Cell, Colour, CursorShape, GridSnapshot, LineSlice, Rgb, ScreenImage};
 use crate::mouse_report::{MouseConfig, MouseEncoding, MouseMode};
 use crate::osc133::{blocks_at, segments, CommandBlock, Mark, Segment};
+use crate::graphics::CharsetPair;
+use crate::tabs::TabStops;
 use crate::theme::Palette;
 use std::collections::VecDeque;
 use vte::ansi::{Handler, Processor};
@@ -177,10 +179,25 @@ pub struct Terminal {
     mouse_flags: MouseFlags,
     /// `IRM` (`ESC [ 4 h`): printing inserts blank cells instead of overwriting.
     pub insert_mode: bool,
-
-    parser: Processor,
-    /// Bytes the emulator owes the shell (device attributes, cursor position).
-    replies: Vec<u8>,
+    /// `G0` / `G1` 两个图形字符集与当前活动档（`ESC ( X` / `ESC ) X` / `SI` / `SO`）。
+    /// 终端状态而非屏状态：`resize` 与切备用屏都不动它，`ESC c` 复位成 ASCII。
+    charsets: CharsetPair,
+    /// 制表位表（长度恒等于 `cols`），默认每 8 列一个。
+    /// `ESC H` 设、`CSI g` 清、`HT` / `CSI I` / `CSI Z` 按它走。
+    tab_stops: TabStops,
+    /// 屏上每一行自己的**身份**（单调序号），与 `grid` 逐行对齐。
+    ///
+    /// `scroll_region_up` 与「`CSI J` 擦除的内容进 scrollback」都要判「这一行进
+    /// 过历史没有」。内容不能当身份（两行可能同内容），屏内行号不行（`DL` /
+    /// `IL` / 滚动会搬行），绝对行号也不行（历史被裁剪时行号整体左移，同号会在
+    /// 不同行上重现）。所以每一行出生时领一个只增不回收的号，随这一行一起被搬、
+    /// 被删、被裁；每处改动 `grid` 的地方都同步这张表。
+    row_tokens: Vec<u64>,
+    /// 下一个身份号。
+    next_row_token: u64,
+    /// 已经进过 `scrollback` 的身份。[`Terminal::drop_history`] 清零：历史没了，
+    /// 「这一行进过没有」这个问题也要重来。
+    pushed_rows: std::collections::HashSet<u64>,
     /// Total bytes received, for the status bar.
     pub received_bytes: u64,
     /// 累计 BEL 次数。宿主靠它的**变化**决定要不要响铃；语义层自己不读钟、
@@ -210,6 +227,10 @@ impl Terminal {
         self.cmd_marks.clear();
         self.row_times.clear();
         self.wrap_rows.clear();
+        // 身份表跟着一起清零：历史没了，「这一行进过没有」的问题也要重来，
+        // 否则清历史之后被 `ED 2` 再推一次的内容会因为号还在表里而被当成
+        // 「已经进过」丢掉。
+        self.pushed_rows.clear();
     }
 
     /// `Terminal.ClearScrollback` — drop every line above the current screen.
@@ -239,6 +260,10 @@ impl Terminal {
             rows,
             grid: Self::blank_grid(cols, rows),
             scrollback: VecDeque::new(),
+            // 每一行出生时领一个身份号；`grid` 有几行就发几个。
+            row_tokens: (0..rows.max(1) as u64).collect(),
+            next_row_token: rows.max(1) as u64,
+            pushed_rows: std::collections::HashSet::new(),
             max_scrollback: max_scrollback.clamp(0, crate::config::MAX_SCROLLBACK),
             cursor_row: 0,
             cursor_col: 0,
@@ -270,6 +295,8 @@ impl Terminal {
             mouse: MouseConfig::default(),
             mouse_flags: MouseFlags::default(),
             insert_mode: false,
+            charsets: CharsetPair::default(),
+            tab_stops: TabStops::default_for(cols),
             parser: Processor::new(),
             replies: Vec::new(),
             received_bytes: 0,
@@ -279,6 +306,35 @@ impl Terminal {
 
     fn blank_grid(cols: usize, rows: usize) -> Vec<Vec<Cell>> {
         vec![vec![Cell::default(); cols.max(1)]; rows.max(1)]
+    }
+
+    /// 给一行领一个**新的身份号**：只在「这一行是新生的」时调用（滚动补白、
+    /// `IL` / `DL` 插进来的空行、`resize` 多出来的行）。已经有身份的行搬位置时
+    /// **换号**——号随那一行走，这是判「这一行进过历史没有」的唯一依据。
+    fn mint_row_token(&mut self) -> u64 {
+        let token = self.next_row_token;
+        self.next_row_token += 1;
+        token
+    }
+
+    /// 删掉屏内第 `row` 行时同步丢掉它的身份号（`grid` 与 `row_tokens` 对齐）。
+    fn drop_row_token(&mut self, row: usize) {
+        self.row_tokens.remove(row.min(self.row_tokens.len().saturating_sub(1)));
+    }
+
+    /// 在屏内第 `row` 行**之前**插入一行（带既有身份 `Some(t)` 或新生 `None`）。
+    fn insert_row_token(&mut self, row: usize, token: Option<u64>) {
+        let at = row.min(self.row_tokens.len());
+        self.row_tokens.insert(at, token.unwrap_or_else(|| self.mint_row_token()));
+    }
+
+    /// `grid` 的某一整行整体被换掉（`enter_alt_screen` 换入备用屏）时同步身份表。
+    fn reset_row_tokens(&mut self, rows: usize) {
+        let old = std::mem::take(&mut self.row_tokens);
+        let keep = old.len().min(rows);
+        let mut next = old.into_iter().take(keep).collect::<Vec<_>>();
+        next.resize(rows, self.mint_row_token());
+        self.row_tokens = next;
     }
 
     pub fn in_alt_screen(&self) -> bool {
@@ -649,12 +705,53 @@ impl Terminal {
         }
     }
 
-    fn linefeed(&mut self) {
-        if self.cursor_row == self.bottom_margin {
-            self.scroll_region_up(1);
-        } else if self.cursor_row < self.rows - 1 {
-            self.cursor_row += 1;
+    /// 一行进 scrollback，并记下它的**行身份**：同一行只进一次。
+    ///
+    /// `scroll_region_up` 与「`CSI J` 擦除的内容进历史」共用这一处，两条路径的
+    /// 记账（历史裁剪时 `cmd_marks` / `row_times` / `wrap_rows` 整体左移）因此
+    /// 只有一份实现。
+    ///
+    /// 行身份 = `(历史代数, 屏内行号)`，见 [`Terminal::pushed_rows`]。不用内容
+    /// 当身份（两行可能同内容），也不用绝对行号（历史裁剪时行号整体左移，同号
+    /// 会在不同行上重现）。
+    ///
+    /// `max_scrollback == 0`（历史被关闭）时不推进去，但身份照记：同一批输出里
+    /// 被清掉的内容不会被反复「补」回去——补了也立刻被丢掉。
+    fn push_history_row(&mut self, row: Vec<Cell>, screen_row: usize) {
+        let id = (self.history_epoch, screen_row);
+        if !self.pushed_rows.insert(id) {
+            return;
         }
+        if self.max_scrollback == 0 {
+            return;
+        }
+        self.scrollback.push_back(row);
+        // 历史长度超过上限就裁掉最老几行，并同步三张按绝对行号建的侧表。
+        self.trim_history(self.scrollback.len().saturating_sub(self.max_scrollback));
+    }
+
+    /// 从历史头部丢掉 `drop` 行，并把按**绝对行号**建的三张侧表整体左移。
+    ///
+    /// 三张表都在这里改：`cmd_marks` 丢掉已不存在行对应的标记（免得
+    /// `Select Command` 选到一条内容已不在缓冲里的命令），`row_times` 与
+    /// `wrap_rows` 用同一套行号，规则必须一致——差一行 margin 就会把 A 行的
+    /// 时间贴到 B 行上。
+    fn trim_history(&mut self, drop: usize) {
+            self.scrollback.pop_front();
+        }
+        let by = drop as i64;
+        for m in self.cmd_marks.iter_mut() {
+            m.0 -= by;
+        }
+        self.cmd_marks.retain(|m| m.0 >= 0);
+        for t in self.row_times.iter_mut() {
+            t.0 -= by;
+        }
+        self.row_times.retain(|t| t.0 >= 0);
+        for w in self.wrap_rows.iter_mut() {
+            *w -= by;
+        }
+        self.wrap_rows.retain(|w| *w >= 0);
     }
 
     fn scroll_region_up(&mut self, count: usize) {
@@ -669,27 +766,9 @@ impl Terminal {
             if keep {
                 if let Some(row) = self.grid.first() {
                     let row = row.clone();
-                    self.scrollback.push_back(row);
-                    while self.scrollback.len() > self.max_scrollback {
-                        self.scrollback.pop_front();
-                        // 历史少了一行，所有绝对行号整体左移；已经掉出去的行
-                        // 对应的标记也一并丢弃，免得 `Select Command` 选到
-                        // 一条内容已经不在缓冲里的命令。
-                        for m in self.cmd_marks.iter_mut() {
-                            m.0 -= 1;
-                        }
-                        self.cmd_marks.retain(|m| m.0 >= 0);
-                        // 时间戳与续行标记用的是同一套绝对行号，规则必须一致，
-                        // 否则 margin 会把 A 行的时间贴到 B 行上（差一行就全错）。
-                        for t in self.row_times.iter_mut() {
-                            t.0 -= 1;
-                        }
-                        self.row_times.retain(|t| t.0 >= 0);
-                        for w in self.wrap_rows.iter_mut() {
-                            *w -= 1;
-                        }
-                        self.wrap_rows.retain(|w| *w >= 0);
-                    }
+                    // 行身份取**推进之前**的绝对行号：推进会让所有行号整体 +1，
+                    // 事后算就会把这一行记成下一行，重复判定随即失效。
+                    self.push_history_row(row, self.abs_row(top));
                 }
             }
             if top < self.grid.len() {
