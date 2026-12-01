@@ -323,12 +323,19 @@ impl TerminalWindow {
 
 /// 此刻有没有浮层 / 对话框在吃键盘。`lock.locked` 已在统一前置阶段短路，
 /// 不必再列——它那帧根本走不到这里。
+///
+/// 与 `shell/pre_update_gate.rs` 的 `keyboard_whitelist` **同源**：浮层吃键盘的
+/// 判据与模态白名单判据必须来自同一组标志，否则 `goto` / `palette` / `center` /
+/// `shortcuts` / `tmux` 开着时 ↑/↓ 在事件层被丢，而 pane 的 `has_focus` 无从救场。
+/// 这里的 `v.show_*` 与 `modal_dialog_open` 正是 `keyboard_whitelist` 使用的同一批字段。
 fn overlay_open(win: &TerminalWindow) -> bool {
     let v = &win.view;
     win.modal_dialog_open()
         || v.command_palette.visible
         || v.goto.visible
         || v.center.visible
+        || v.show_shortcuts
+        || v.show_tmux
         || v.find.visible
         || win.path_picker.is_some()
         || win.upload_picker.is_some()

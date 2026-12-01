@@ -206,7 +206,11 @@ pub(in crate::ui) fn draw_active_input(
         }
         // 失焦即收起：点别处要把地址行还原成面包屑，不能永远停在编辑态。
         if resp.lost_focus() { *lost_focus = true; }
-        if !resp.has_focus() && !selected && !*lost_focus { resp.request_focus(); }
+        // 不再在这里**每帧自动夺回焦点**：地址栏开着的下一帧，`open_address_bar`
+        // 已经请求过焦点；而「点了终端」时终端的 `request_focus`（`pane.rs`）跑在
+        // 工具行之后，同一帧就赢。若这里再无条件 `request_focus`，终端拿到的焦点
+        // 会在下一帧被地址输入框抢回去（`!selected` 恒真时每帧都抢），方向键从此
+        // 不再进 PTY。开 / 点两条路都已请求焦点，这里不需要兜底。
         *changed |= resp.changed();
         ui.painter().rect_stroke(
             field,
@@ -308,8 +312,11 @@ impl TerminalWindow {
         self.address.problem = None;
         // 打开时只显示输入框；候选列表要用户点工具栏那颗 `▾` 才展开。
         self.address.candidates_open = false;
-        // 全选标记在**统一门**重置：Alt+D / 面板点击 / ▾ 所有入口都走这里。
         self.ctx.data_mut(|d| d.insert_temp(egui::Id::new(ADDRESS_INPUT_ID), false));
+        // 一次性请求焦点（替代旧的「每帧夺回」）：工具行画在终端之前，
+        // 同帧里终端点一下会把焦点赢走；下一帧起地址输入框不再抢，方向键
+        // 留在终端。Alt+D 这条没有点击的入口则在这里把焦点给到输入框。
+        self.ctx.memory_mut(|m| m.request_focus(egui::Id::new(ADDRESS_INPUT_ID)));
         // 「最近使用」只在打开这一刻读盘：它每帧都要参与候选拼接，而帧循环里
         // 不许碰文件（见 `AddressBar::recent` 的注释）。
         self.address.recent = term_runtime::prefs::load()

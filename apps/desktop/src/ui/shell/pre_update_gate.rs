@@ -105,12 +105,17 @@ fn should_eat(modal: bool, whitelisted: bool) -> bool {
 /// 所以清单按「有 TextEdit 或自定义键盘契约」逐项列全，而不是按 `DialogId` 猜。
 fn keyboard_whitelist(win: &TerminalWindow) -> bool {
     let v = &win.view;
+    // 与 `dialogs/shortcuts.rs` 的 `overlay_open` **同源**：`show_shortcuts` /
+    // `show_tmux` 这两个浮层既吃键盘（在 `overlay_open` 里），又带自己的
+    // `TextEdit`（快捷键重绑 / tmux 改名与发送），所以必须同时留在白名单——
+    // 否则它们的 ↑/↓/打字会在事件层被 `eat_modal_keys` 吞掉，pane 无从感知。
     v.show_settings
         || v.show_new_session
         || v.show_triggers
         || v.show_onekeys
         || v.show_quick_commands
         || v.show_shortcuts
+        || v.show_tmux
         || v.show_log_settings
         || v.show_preview
         || v.show_profile_choice
@@ -128,6 +133,185 @@ fn keyboard_whitelist(win: &TerminalWindow) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 记录写入字节的假通道：让「方向键确实进 PTY」成为可断言的客观事实。
+    /// `RecordingChannel`（lifecycle_test_support）的 `write` 是空操作，方向键
+    /// 字节到没到 PTY 只能靠它记下来。
+    ///
+    /// `Clone` 只克隆内部 `Arc`：通道拿走一份，测试侧留一份读字节。
+    #[derive(Clone, Default)]
+    struct ByteRec(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl ByteRec {
+        fn written(&self) -> Vec<u8> {
+            self.0
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    impl term_runtime::channel::TermChannel for ByteRec {
+        fn drain(&mut self) -> Vec<u8> {
+            Vec::new()
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            if let Ok(mut g) = self.0.lock() {
+                g.extend_from_slice(bytes);
+            }
+        }
+        fn resize(&mut self, _cols: usize, _rows: usize) {}
+        fn poll(&mut self) -> Option<String> {
+            None
+        }
+        fn finished(&self) -> bool {
+            false
+        }
+        fn close(&mut self) {}
+        fn description(&self) -> &str {
+            "byte-recorder"
+        }
+    }
+
+    /// 一枚方向键 / Tab / Esc 按下。
+    fn key_event(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// 带字节记录通道的窗口：一帧真 `draw`（含前置门控），方向键字节可读。
+    fn byte_window(
+        ctx: &egui::Context,
+        rec: &std::sync::Arc<ByteRec>,
+    ) -> crate::ui::TerminalWindow {
+        let pool = std::sync::Arc::new(term_session::SessionPool::new());
+        let ch = Box::new((**rec).clone()) as Box<dyn term_runtime::channel::TermChannel>;
+        let tab = crate::ui::terminal::make_tab_with_channel(
+            &pool,
+            term_core::session::SessionConfig::new(term_core::session::Protocol::Shell),
+            ch,
+            egui::Id::new(("focus_e2e", 0)),
+            ctx,
+        );
+        crate::ui::lifecycle_test_support::window_with(pool, ctx, vec![tab])
+    }
+
+    /// 点击终端区（与既有 `click_terminal` 同一条路径），再按方向键，断言 PTY 收到字节。
+    #[test]
+    fn arrow_keys_reach_the_pty_after_clicking_the_terminal() {
+        crate::ui::lifecycle_test_support::with_temp_profile(|| {
+            let ctx = egui::Context::default();
+            let rec = std::sync::Arc::new(ByteRec::default());
+            let mut win = byte_window(&ctx, &rec);
+
+            let pos = egui::Pos2::new(640.0, 400.0);
+            let click = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 760.0),
+                    )),
+                    events: click,
+                    ..Default::default()
+                },
+                |ctx| win.draw(ctx),
+            );
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 760.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| win.draw(ctx),
+            );
+            eprintln!("DEBUG focused={:?} tabs={} session_none={}", ctx.memory(|m| m.focused()), win.tabs.len(), win.tabs[0].session.is_none());
+            assert!(
+                ctx.memory(|m| m.focused().is_some()),
+                "终端必须先真的拿到焦点——否则方向键进不了 PTY"
+            );
+
+            // 按 ↑：过滤已生效，字节必须是 ESC [ A（DECCKM 关着）。
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 760.0),
+                    )),
+                    events: vec![key_event(egui::Key::ArrowUp)],
+                    ..Default::default()
+                },
+                |ctx| win.draw(ctx),
+            );
+            assert_eq!(rec.written(), b"\x1b[A", "按 ↑ 后 PTY 必须收到方向键字节");
+            assert!(
+                ctx.memory(|m| m.focused().is_some()),
+                "按 ↑ 后焦点必须还在终端——egui 不许把方向键拿去跳焦点"
+            );
+
+            // 再按 ↓：连续移动仍保持焦点，字节是 ESC [ B。
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 760.0),
+                    )),
+                    events: vec![key_event(egui::Key::ArrowDown)],
+                    ..Default::default()
+                },
+                |ctx| win.draw(ctx),
+            );
+            assert_eq!(rec.written(), b"\x1b[A\x1b[B", "连续按 ↓ 也必须进 PTY");
+            assert!(
+                ctx.memory(|m| m.focused().is_some()),
+                "连续按 ↓ 后焦点必须还在终端"
+            );
+        });
+    }
+
+    /// 焦点在 chrome 控件时按 ↑：不写 PTY（方向键只在终端里有焦点时进 PTY）。
+    #[test]
+    fn arrow_keys_do_not_reach_the_pty_when_focus_is_elsewhere() {
+        crate::ui::lifecycle_test_support::with_temp_profile(|| {
+            let ctx = egui::Context::default();
+            let rec = std::sync::Arc::new(ByteRec::default());
+            let mut win = byte_window(&ctx, &rec);
+            // 不给终端焦点，直接按 ↑。
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 760.0),
+                    )),
+                    events: vec![key_event(egui::Key::ArrowUp)],
+                    ..Default::default()
+                },
+                |ctx| win.draw(ctx),
+            );
+            assert_eq!(rec.written(), b"", "没有终端焦点时 ↑ 不许写 PTY");
+        });
+    }
 
     /// 灰罩吞鼠标不吞键盘：只有「模态 + 不在白名单」这一格才吞键盘。
     /// 白名单覆盖不全时，带输入框的弹窗会被这一刀割掉——四格里那两格必须保持 false。
