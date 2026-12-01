@@ -171,6 +171,11 @@ pub(in crate::ui) fn draw_active_input(
     let field = egui::Rect::from_min_max(
         egui::pos2(panel.left() + 31.0, panel.top() + 1.0),
         egui::pos2(panel.right() - 2.0, panel.bottom() - 1.0));
+    // owner 实拍：蓝框从面板最左缘起，把 `ⓘ` 也包在里面；`field` 只管文字，
+    // 两者不能合并——改动 field 会让浅蓝全选文字跟着挪位。
+    let frame_rect = egui::Rect::from_min_max(
+        egui::pos2(panel.left() + 1.0, panel.top()),
+        egui::pos2(panel.right() - 2.0, panel.bottom()));
     // 垂直留白按「行高在整条框里居中」算：`singleline` 的文本行盒约一行高，
     // 上下 margin 各占剩余高度的一半（工具行 24pt / 行高 16pt 时约 4pt）。
     // 不能强行 `.max(4.0)`：框比行高+8 矮时 outer rect 会顶出框、中心反偏。
@@ -208,9 +213,10 @@ pub(in crate::ui) fn draw_active_input(
         if resp.lost_focus() { *lost_focus = true; }
         if !resp.has_focus() && !selected && !*lost_focus { resp.request_focus(); }
         *changed |= resp.changed();
+        // 原版是方角（0 圆角），不是之前的 2pt 圆角。
         ui.painter().rect_stroke(
-            field,
-            2.0,
+            frame_rect,
+            0.0,
             egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.focus)),
         );
     });

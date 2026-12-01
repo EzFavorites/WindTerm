@@ -173,6 +173,8 @@ mod tests {
         // 就在地址栏里露一句英文。
         "Host, user@host, or pick a session", "connect", "Session Properties",
         "Clear Recent", "Enter a host, or an address like ssh://user@host:22.",
+        "Show current session property", "Url", "Connect Time", "Elapsed Time",
+        "Buffer Lines", "Buffer Characters", "Bytes",
         // 工具栏面包屑右端 `>` / `▾` 两颗方形按钮的 hover 文案。
         "Show candidates", "Recent connections",
         "This address has no host name.", "'{raw}' is not a port number (0-65535).",

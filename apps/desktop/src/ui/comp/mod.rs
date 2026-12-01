@@ -46,6 +46,8 @@ pub(in crate::ui) enum CompId {
     OutlineMoreMenu,
     /// `06-button-popups/11-address-bar-down.png`：地址栏下拉。
     AddressBarDropdown,
+    /// 工具栏 `ⓘ` 的会话属性浮层（不设基线，仅供出图核对；生产与夹具共用绘制路径）。
+    SessionPropertyPopover,
     /// Session Settings ▸ Logging 配置页（2026-11-08 视觉基线，Shell / Logging 态）。
     SessionLog,
     /// 内置 SSH 客户端的三个状态：连接中 / 要密码 / 失败。

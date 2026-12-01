@@ -47,8 +47,8 @@ const BADGE_BOX_H: f32 = 12.0;
 const BADGE_NOTCH: f32 = 5.0;
 
 // ── 面板段内部：相对面板左缘 ──
-const INFO_CX: f32 = 15.25;
-const INFO_SIZE: f32 = 15.5;
+pub(super) const INFO_CX: f32 = 15.25;
+pub(super) const INFO_SIZE: f32 = 15.5;
 const SEP_X: f32 = 32.5;
 const SEP_H: f32 = 12.0;
 const CRUMB_X0: f32 = 45.5;

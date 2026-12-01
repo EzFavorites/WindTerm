@@ -86,6 +86,7 @@ mod tests {
             triggers: term_core::automation::Evaluator::new(),
         pending_intents: Vec::new(),
         last_output_secs: None,
+            connected_at: None,
             was_live: false,
             just_connected: false,
             auto_reconnect_at: None,
