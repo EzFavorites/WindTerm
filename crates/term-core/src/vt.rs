@@ -163,6 +163,16 @@ pub struct Terminal {
     pub autowrap: bool,
     /// `DECSET 1`: arrow keys send `ESC O A` instead of `ESC [ A`.
     pub application_cursor_keys: bool,
+    /// `ESC =` / `ESC >`（DECKPAM / DECKPNM）：数字小键盘走转义序列还是字面字符。
+    ///
+    /// 与 `application_cursor_keys` 互不影响：DECCKM 只管方向键，DECNKM 只管
+    /// 小键盘（见 `keymap` 的模块文档）。`ESC =` 置位、`ESC >` 复位，
+    /// `ESC c` 复位。
+    pub application_keypad_keys: bool,
+    /// 本终端的类型（`TERM` 值对应的能力集）。出厂 [`TerminalType::Xterm256`]，
+    /// 与 `Terminal::new` 的既有行为一致；由宿主在构造后按会话配置设置。
+    term_type: TerminalType,
+
     /// `DECSET 6`: cursor addressing counts from the region's top line.
     pub origin_mode: bool,
     /// `DECSET 2004`: paste arrives wrapped in `ESC [ 200~ … ESC [ 201~`.
@@ -264,6 +274,8 @@ impl Terminal {
             wrap_pending: false,
             autowrap: true,
             application_cursor_keys: false,
+            application_keypad_keys: false,
+            term_type: TerminalType::Xterm256,
             origin_mode: false,
             bracketed_paste: false,
             mouse_reporting: false,
@@ -283,6 +295,17 @@ impl Terminal {
 
     pub fn in_alt_screen(&self) -> bool {
         self.alt_screen
+    }
+
+    /// 本终端的类型。出厂 [`TerminalType::Xterm256`]；宿主在构造后按会话配置设置。
+    pub fn term_type(&self) -> TerminalType {
+        self.term_type
+    }
+
+    /// 设置本终端的类型（`TERM` 值对应的能力集）。宿主在构造后调用，
+    /// 决定 DECCKM / DECNKM / 功能键 / DA 应答的档位。
+    pub fn set_term_type(&mut self, t: TerminalType) {
+        self.term_type = t;
     }
 
     /// Feed shell output through the escape-sequence parser.
