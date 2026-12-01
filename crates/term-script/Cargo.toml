@@ -1,6 +1,6 @@
 [package]
 name = "term-script"
-version = "0.0.1-beta5b"
+version = "0.0.1-beta5c"
 rust-version = "1.94"
 edition = "2021"
 
