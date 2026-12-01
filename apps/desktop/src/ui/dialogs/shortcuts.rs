@@ -202,6 +202,13 @@ impl TerminalWindow {
         // 裸 Return 照常被全局快捷键开火。
         // 这里在 `ctx.input` 闭包**外**取值，避免嵌套借用同一份 InputState。
         let reconnect_enter = self.disconnect_banner_visible(ctx);
+        // 终端 pane 有没有键盘焦点：`pane_focus_id` 是上一帧 `draw_tab` 记下的
+        // surface id，`ctx.memory.focused()` 是当前帧的焦点——两者都是「上一帧
+        // 画的」事实，焦点要一帧才换，所以同帧可比。终端有焦点时单段
+        // Enter/↑/↓ 归 PTY，不许被 `Text.LineUp`/`Text.LineDown` 等全局绑定抢走。
+        let terminal_focused = self
+            .pane_focus_id
+            .is_some_and(|id| ctx.memory(|m| m.focused() == Some(id)));
         let mut pressed: Vec<Press> = Vec::new();
         ctx.input(|i| {
             for event in &i.events {
@@ -222,9 +229,23 @@ impl TerminalWindow {
                     {
                         continue;
                     }
-                    if !crate::ui::shell::shortcut_gate::dispatchable(*key, *modifiers, overlay) {
+                    // 断开提示带可见时的裸 Return 归重连：它必须**绕过**终端
+                    // 焦点门——断开的标签的 pane id 上一帧还留在 `pane_focus_id`
+                    // 里（pane 仍被画着，dead-man's-switch 没清），若按终端焦点
+                    // 挡掉，Enter 就永远到不了 ReconnectSession（⑤ 号用例）。
+                    let reconnect_enter_key =
+                        *key == egui::Key::Enter && *modifiers == egui::Modifiers::NONE && reconnect_enter;
+                    if !reconnect_enter_key
+                        && !crate::ui::shell::shortcut_gate::dispatchable(
+                            *key,
+                            *modifiers,
+                            overlay,
+                            terminal_focused,
+                        )
+                    {
                         continue;
                     }
+
                     if let Some(name) = key_name(*key) {
                         pressed.push(Press {
                             chord: shortcuts::chord(
@@ -323,12 +344,19 @@ impl TerminalWindow {
 
 /// 此刻有没有浮层 / 对话框在吃键盘。`lock.locked` 已在统一前置阶段短路，
 /// 不必再列——它那帧根本走不到这里。
+///
+/// 与 `shell/pre_update_gate.rs` 的 `keyboard_whitelist` **同源**：浮层吃键盘的
+/// 判据与模态白名单判据必须来自同一组标志，否则 `goto` / `palette` / `center` /
+/// `shortcuts` / `tmux` 开着时 ↑/↓ 在事件层被丢，而 pane 的 `has_focus` 无从救场。
+/// 这里的 `v.show_*` 与 `modal_dialog_open` 正是 `keyboard_whitelist` 使用的同一批字段。
 fn overlay_open(win: &TerminalWindow) -> bool {
     let v = &win.view;
     win.modal_dialog_open()
         || v.command_palette.visible
         || v.goto.visible
         || v.center.visible
+        || v.show_shortcuts
+        || v.show_tmux
         || v.find.visible
         || win.path_picker.is_some()
         || win.upload_picker.is_some()

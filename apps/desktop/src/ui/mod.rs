@@ -386,6 +386,14 @@ pub struct TerminalWindow {
     /// 混成一份的下场：在面板里中键粘贴一次，主区那一帧就把旗子取走并抢走焦点，
     /// 下一次敲键盘进的是主区而不是面板——而粘贴的文字属于面板。
     restore_focus_shell: bool,
+    /// 终端 pane 上一帧画出的 focusable 控件 id。`handle_global_shortcuts`
+    /// 在帧首（`pre_update_gate`）判断「终端此刻有没有键盘焦点」用的就是它：
+    /// egui 的方向键焦点跳转与 `Text.LineUp`/`Text.LineDown` 这两条出厂绑定
+    /// 都不许在终端有焦点时抢走方向键——按 ↑ 的那一帧，全局快捷键先跑
+    /// （`pane.rs` 的键盘块在后），若它把 `Up` 匹配成 `Text.LineUp` 并 eat 掉，
+    /// 方向键就到不了 PTY。存 id 而不是 bool：同一窗口里有分屏与 Shell 面板
+    /// 多个 surface，只有**正持有焦点**的那一个才算「终端有焦点」。
+    pane_focus_id: Option<egui::Id>,
     /// R4：Find 输入框的编辑缓冲（控件状态，不是领域状态）。
     ///
     /// 为什么不能每帧用临时 `String` 喂 `TextEdit`：输入法的预编辑文本是写进

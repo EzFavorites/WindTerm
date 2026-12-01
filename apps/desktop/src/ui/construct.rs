@@ -359,6 +359,7 @@ impl TerminalWindow {
             drag_released_this_frame: false,
             restore_focus: false,
             restore_focus_shell: false,
+            pane_focus_id: None,
             pending_select: None,
             find_input: String::new(),
             palette_input: String::new(),
