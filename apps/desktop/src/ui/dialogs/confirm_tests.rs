@@ -28,6 +28,31 @@ fn the_dialog_is_centered_in_the_golden_window() {
     let s = win_rect(ConfirmClose::Tab(0));
     assert_eq!(s.min.y, 299.0);
     assert_eq!(s.height(), 162.0);
+
+    // 复选框整行只分配一个透明命中区：方框 + 右侧文字取并集。
+    // 固定 label 宽 160 验证几何，文字始终画在 (114, check_cy) 左中对齐。
+    let check_cy = 90.0;
+    let box_rect = egui::Rect::from_center_size(
+        r.min + egui::vec2(99.5, check_cy),
+        egui::vec2(15.0, 15.0),
+    );
+    let (label_w, label_h) = (160.0, 15.0);
+    let label_rect = egui::Rect::from_min_size(
+        egui::pos2(r.min.x + 114.0, r.min.y + check_cy - label_h / 2.0),
+        egui::vec2(label_w, label_h),
+    );
+    let hit = check_hit_rect(box_rect, label_w, label_h);
+    // 并集完整盖住方框与文字，左右两端都不漏。
+    assert!(hit.min.x <= box_rect.min.x && hit.min.y <= box_rect.min.y);
+    assert!(hit.max.x >= box_rect.max.x && hit.max.y >= box_rect.max.y);
+    assert!(hit.min.x <= label_rect.min.x && hit.min.y <= label_rect.min.y);
+    assert!(hit.max.x >= label_rect.max.x && hit.max.y >= label_rect.max.y);
+    assert_eq!(hit, box_rect.union(label_rect));
+    assert_eq!(hit.min, egui::pos2(r.min.x + 92.0, r.min.y + 82.5));
+    assert_eq!(hit.max, egui::pos2(r.min.x + 274.0, r.min.y + 97.5));
+    // 点方框与点文字都落在这同一块命中区里（只 allocate 一次，不会双翻转）。
+    assert!(hit.contains(egui::pos2(r.min.x + 99.5, r.min.y + check_cy)));
+    assert!(hit.contains(egui::pos2(r.min.x + 150.0, r.min.y + check_cy)));
 }
 
 #[test]

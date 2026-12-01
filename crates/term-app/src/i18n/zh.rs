@@ -761,6 +761,13 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "Copy Command" => "复制命令",
         "Clear Scrollback" => "清除回滚缓冲",
         "Clear All" => "全部清除",
+        "Show current session property" => "显示当前会话属性",
+        "Url" => "地址",
+        "Connect Time" => "连接时间",
+        "Elapsed Time" => "已运行时间",
+        "Buffer Lines" => "缓冲区行数",
+        "Buffer Characters" => "缓冲区字符数",
+        "Bytes" => "字节",
         "Session Triggers" => "会话触发器",
         "More" => "更多",
         // ：未挂接弹层（Outline ⋮ 菜单 + 地址栏下拉）的 chrome 文案。

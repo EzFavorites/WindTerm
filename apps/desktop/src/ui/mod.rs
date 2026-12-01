@@ -698,6 +698,9 @@ pub struct TerminalWindow {
     /// （`recent`）与一条待显示的报错文案——`ViewState` 只装领域语义，装不下
     /// 矩形与文案（同 `find_input` / `palette_input` 的分界）。
     address: address::AddressBar,
+    /// 工具栏 `ⓘ` 的会话属性浮层。与 `address` 同类投影态：只记会话身份与
+    /// 图标锚点，内容每帧从 tab 现算；整窗一份，点别的 `ⓘ` 即切换过去。
+    session_property: Option<shell::SessionPropertyState>,
     /// D6：首次启动引导的状态（页号 / 探测到的主机 / 勾选位 / 提示语）。
     ///
     /// 同样不进 `ViewState`：它带着一串 `DetectedHost`（会话名 + 目标 + 来源

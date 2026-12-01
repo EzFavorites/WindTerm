@@ -247,7 +247,10 @@ impl Tab {
             // 连接期结束：仲裁器从 P1 独占切到 Live，规则 / 显式调用才开写。
             crate::ui::trigger_intents::set_phase(self, Phase::Live);
             // 「刚连上」的边沿：窗口层的自动日志（`Log types`）只认这一处。
+            // `just_connected` 会被 `take_just_connected()` 取走；ⓘ 属性浮层要的
+            // 连接时刻必须持续留着，所以另记一份，断开边沿也不清。
             self.just_connected = true;
+            self.connected_at = Some(now);
             self.auto_reconnect_at = None;
             self.auto_reconnect_attempts = 0;
             self.triggers.reset();

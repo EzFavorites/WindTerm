@@ -503,6 +503,7 @@ impl TerminalWindow {
             // 地址栏浮层出厂关闭（没有任何锚点、没有待显示的报错）。
             // `recent` 也留空——它每次打开时从 `prefs.json` 读一次。
             address: crate::ui::address::AddressBar::new(),
+            session_property: None, // ⓘ 属性浮层出厂关着
             // D6：引导状态机出厂「关着、停在 Welcome、零探测结果」。
             // 探测要读文件（IO），所以不在这里做——由 `init ` 的
             // `open_onboarding ` 一次性完成，且只在真的要显示时才做。
