@@ -109,13 +109,22 @@ fn paint_copy(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, bg: egui::Co
 
 /// 画浮层本体。`close` 由调用方在返回后写回窗口状态（Area 的借用里不能改窗口）。
 pub(in crate::ui) fn draw(ctx: &egui::Context, props: &Props, close: &mut bool) {
-    const W: f32 = 320.0;
+    const W: f32 = 380.0;
     const PAD_X: f32 = 6.0;
     const PAD_Y: f32 = 6.0;
+    /// 标签列宽的下限；本页最长标签更宽时按实测加宽（见下面的 `label_w`）。
     const LABEL_W: f32 = 110.0;
+    /// 实测最长标签之外再留的空隙。标签按右缘对齐，所以这多出来的宽度就是
+    /// 最长标签墨迹到面板内缘的距离。
+    const LABEL_PAD: f32 = 13.0;
     const GAP: f32 = 10.0;
     const ROW_H: f32 = 18.0;
     const COPY_W: f32 = 9.0;
+    /// 值与复制图标之间的空隙：长值到这里为止，不再压在图标上。
+    const COPY_GAP: f32 = 4.0;
+    /// 面板**内宽**。`Frame` 的底色与描边按 `content_ui.min_rect() + inner_margin` 画，
+    /// 所以列宽、图标位置一律按内宽算：拿面板外宽 W 排内容会左右各溢出 `PAD_X`。
+    const INNER_W: f32 = W - 2.0 * PAD_X;
 
     let font = crate::ui::type_scale::font(crate::ui::type_scale::SIZE_BODY);
     let ink = crate::theme::chrome(CHROME_SCALE.text);
@@ -138,10 +147,6 @@ pub(in crate::ui) fn draw(ctx: &egui::Context, props: &Props, close: &mut bool) 
                 .rounding(3.0)
                 .inner_margin(egui::Margin::symmetric(PAD_X, PAD_Y))
                 .show(ui, |ui| {
-                    let inner = ui.min_rect();
-                    let label_right = inner.left() + LABEL_W;
-                    let value_x = label_right + GAP;
-                    let copy_x = inner.right() - COPY_W;
                     let rows = [
                         (t(props.lang, "Url"), props.url.clone(), true),
                         (t(props.lang, "Connect Time"), connect_text(props.connected_at), true),
@@ -153,26 +158,58 @@ pub(in crate::ui) fn draw(ctx: &egui::Context, props: &Props, close: &mut bool) 
                             false,
                         ),
                     ];
+                    // 标签列宽按本页最长标签**实测**（同 `kit/form.rs::label_col` 的套路）：
+                    // 写死的 110 只放得下 15 个等宽字符，`Buffer Characters`（实测 ≈116.5）
+                    // 顶穿面板左缘，其余标签却右对齐在 145——同一列两条基线。
+                    let label_w = rows
+                        .iter()
+                        .map(|(label, ..)| {
+                            ui.fonts(|f| {
+                                f.layout_no_wrap(label.to_string(), font.clone(), ink)
+                                    .size()
+                                    .x
+                            })
+                        })
+                        .fold(0.0_f32, f32::max)
+                        .max(LABEL_W)
+                        + LABEL_PAD;
+                    // 先把整块内宽与总高**占住**：`Frame::Prepared::paint` 画的矩形是
+                    // `content_ui.min_rect() + inner_margin`，而 painter 画的文字与线不登记
+                    // 空间——旧版 min_rect 只剩三次 `ui.interact` 的 13×13，于是面板底色只
+                    // 画出一个小方块、分隔线零长、复制图标落在面板左缘。
+                    let content_top = ui.cursor().min.y;
+                    ui.allocate_space(egui::vec2(INNER_W, rows.len() as f32 * ROW_H));
+                    let left = pos.x + PAD_X;
+                    let right = pos.x + W - PAD_X;
+                    let label_right = left + label_w;
+                    let value_x = label_right + GAP;
+                    let copy_x = right - COPY_W;
+                    // 一行的值最长写到这儿，不再压在复制图标上。
+                    let value_w = (copy_x - COPY_GAP - value_x).max(0.0);
                     let p = ui.painter();
-                    let mut y = inner.top();
                     for (i, (label, value, copyable)) in rows.iter().enumerate() {
+                        let y = content_top + i as f32 * ROW_H;
                         if i == 3 {
                             // 分隔线在第 3 行与 Buffer Lines 之间（原版同一位置）。
                             p.line_segment(
-                                [
-                                    egui::pos2(inner.left(), y - 3.0),
-                                    egui::pos2(inner.right(), y - 3.0),
-                                ],
+                                [egui::pos2(left, y - 3.0), egui::pos2(right, y - 3.0)],
                                 egui::Stroke::new(1.0, border),
                             );
                         }
                         let galley = p.layout_no_wrap(label.to_string(), font.clone(), ink);
                         p.galley(egui::pos2(label_right - galley.size().x, y), galley, ink);
-                        p.text(egui::pos2(value_x, y), egui::Align2::LEFT_TOP,
-                            value, font.clone(), ink);
+                        // 值按 value_w 截断：夹具那条 `ssh://…` 实测 208 宽 < 219 可用宽，
+                        // 整条写完；更长才在末尾补 `…`。
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(value, 0.0, egui::TextFormat::simple(font.clone(), ink));
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(value_w);
+                        p.galley(egui::pos2(value_x, y), p.layout_job(job), ink);
                         if *copyable {
+                            // 行内垂直居中：9 高的图标顶对齐会在 18 高的行里贴上一沿。
                             let icon = egui::Rect::from_min_size(
-                                egui::pos2(copy_x, y), egui::vec2(COPY_W, COPY_W));
+                                egui::pos2(copy_x, y + (ROW_H - COPY_W) * 0.5),
+                                egui::vec2(COPY_W, COPY_W),
+                            );
                             let hit = icon.expand(2.0);
                             let resp = ui.interact(
                                 hit,
@@ -184,17 +221,18 @@ pub(in crate::ui) fn draw(ctx: &egui::Context, props: &Props, close: &mut bool) 
                                 ctx.copy_text(value.clone());
                             }
                         }
-                        y += ROW_H;
                     }
                 });
-            // 顶部指向 ⓘ 的实心小三角：与底色同色，画在描边之上盖住那条边。
+            // 顶部指向 ⓘ 的实心小三角：与底色同色，**尖端顶到面板上沿之外**、底边压在
+            // 描边内侧盖住那一段。旧版把整个三角画在面板内：面板底色与三角同色，
+            // 面板画满宽度后三角就融进底色，指针看不见。
             let tip_x = props.anchor.center().x.clamp(pos.x + 8.0, pos.x + W - 8.0);
             let top = ui.min_rect().top();
             ui.painter().add(egui::Shape::convex_polygon(
                 vec![
-                    egui::pos2(tip_x, top),
-                    egui::pos2(tip_x - 5.0, top + 6.0),
-                    egui::pos2(tip_x + 5.0, top + 6.0),
+                    egui::pos2(tip_x, top - 5.0),
+                    egui::pos2(tip_x - 5.0, top + 1.0),
+                    egui::pos2(tip_x + 5.0, top + 1.0),
                 ],
                 bg,
                 egui::Stroke::NONE,
