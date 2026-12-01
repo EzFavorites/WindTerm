@@ -66,6 +66,12 @@ mod overlay_segments;
 /// 终端键盘落地：`pub(in crate::ui)` 让抢占回归测试复用生产同一条
 /// 「用户按键 → P0 抢占 → 写会话」漏斗，而不是另写一份假路径。
 pub(in crate::ui) mod pane;
+/// 终端键盘漏斗的纯键名映射与字节决策（`pane.rs` 用它转 `egui::Key`）。
+/// 拆出是因为 `pane.rs` 已 469 代码行、贴着上限；这里零 `egui` 状态，可单测。
+mod pane_keys;
+#[cfg(test)]
+#[path = "pane_keys_tests.rs"]
+mod pane_keys_tests;
 /// 正文**二选一**：字符网格（`view::paint_rows`）还是 hex 转储（`bin::paint`），
 /// 含 `Text ▸ Highlight Caret Line` 那个视口行号的算法。
 ///

@@ -180,6 +180,9 @@ pub struct GridSnapshot {
     pub bytes_received: u64,
     /// DECSET 1：方向键发 `ESC O A` 还是 `ESC [ A`。
     pub application_cursor_keys: bool,
+    /// `ESC =` / `ESC >`（DECNKM）：数字小键盘走转义还是字面字符。
+    /// 与 `application_cursor_keys` 正交，UI 据此调用 `keymap::key_bytes_for`。
+    pub application_keypad_keys: bool,
     /// DECSET 2004：粘贴要包进 `ESC[200~ … ESC[201~`。
     /// 投影据此调用 `paste_bytes_for`——它手上只有快照，没有 `Terminal`。
     pub bracketed_paste: bool,
@@ -232,6 +235,7 @@ impl GridSnapshot {
             version: 0,
             bytes_received: 0,
             application_cursor_keys: false,
+            application_keypad_keys: false,
             bracketed_paste: false,
             mouse_reporting: false,
             mouse_mode: MouseMode::Off,
@@ -646,6 +650,7 @@ mod tests {
             version: 1,
             bytes_received: 0,
             application_cursor_keys: false,
+            application_keypad_keys: false,
             bracketed_paste: false,
             mouse_reporting: false,
             mouse_mode: MouseMode::Off,

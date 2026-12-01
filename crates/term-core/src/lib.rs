@@ -81,3 +81,7 @@ mod keymap_tests;
 #[cfg(test)]
 #[path = "term_type_tests.rs"]
 mod term_type_tests;
+
+#[cfg(test)]
+#[path = "vt_dec_nkm_tests.rs"]
+mod vt_dec_nkm_tests;

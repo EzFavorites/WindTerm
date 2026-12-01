@@ -339,6 +339,10 @@ pub struct SessionConfig {
     /// `true` = 方向键发 `ESC O A`（应用模式），出厂 `false` = `ESC [ A`。
     #[serde(default)]
     pub initial_cursor_keys_application: bool,
+    /// `Terminal ▾ Mode ▸ Numeric keypad mode (DECNKM)` 的初始值。
+    /// `true` = 小键盘发转义序列（Application），出厂 `false` = 字面字符（Normal）。
+    #[serde(default)]
+    pub initial_application_keypad: bool,
     /// `Terminal ▾ Keyboard ▸ Backspace sends:` 的下标（0 = Automatic / 1 = BS /
     /// 2 = Delete 序列）。编码在 `crate::keys::backspace_bytes`。
     #[serde(default)]
@@ -619,6 +623,7 @@ impl SessionConfig {
             dns_over_proxy: true,
             initial_auto_wrap: true,
             initial_cursor_keys_application: false,
+            initial_application_keypad: false,
             backspace_sends: 0,
             delete_sends: 0,
             alt_modifier_sends: 0,

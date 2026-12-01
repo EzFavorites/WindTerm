@@ -49,6 +49,7 @@ mod tests {
             session: None,
             identity: 1,
             config: SessionConfig::new(Protocol::Shell),
+            term_type: term_core::term_type::TerminalType::Xterm256,
             snapshot,
             screen: None,
             view: ScreenImage::blank(80, 0, 0..24),

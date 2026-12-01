@@ -37,6 +37,9 @@ pub struct Tab {
     pub(in crate::ui) config: SessionConfig,
     /// 只读屏幕快照，由 [`Tab::poll`] 更新。
     pub snapshot: GridSnapshot,
+    /// 本 tab 的终端类型（`TERM` 值对应的能力集）。会话配置的 `term` 建标签时
+    /// 定格，之后不再变（`TerminalType` 决定这一端的按键预设与 DA 应答档位）。
+    pub(in crate::ui) term_type: term_core::term_type::TerminalType,
     /// 最近一次按范围请求的只读事实窗口（回看/选区/搜索共用通道）。
     /// 此后它是回看时的渲染来源。
     pub screen: Option<ScreenImage>,
