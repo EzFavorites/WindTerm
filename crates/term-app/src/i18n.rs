@@ -121,9 +121,10 @@ mod tests {
         "No vault yet — set a master password, or cancel to leave.",
         "Master password", "Wrong master password", "Unlock",
         "Create vault & unlock", "Cancel",
-        // ── 2026-12-01 OneKeys 新建方案 / 解锁模态框（`settings_live_onekeys_modal.rs`）──
-        // 解锁框标题与密码标签、新建框标题与 Name 标签、Create 按钮。
-        "Unlock to make changes.", "Master password:",
+        // ── 2026-12-01 OneKeys 新建方案模态框（`settings_live_onekeys_modal.rs`）。
+        // 解锁框已随「页脚铜锁不再弹主密码」删除；`Master password:` 仍被
+        // `vault.rs` 的 Authentication 页使用，保留。
+        "Master password:",
         "Enter a name for the new OneKey.", "Name:", "Create",
         // ── 2026-11-08 视觉基线：Log 子菜单 + Session Settings ▸ Logging ──
         // 菜单三项另由 visit() 自动扫；这里补的是配置页与左树里散落的文案。

@@ -40,26 +40,6 @@ pub(in crate::ui) fn apply(win: &mut TerminalWindow) {
         edit.new_scheme_buf = "onekey_1".to_string();
     }
 
-    // 页脚铜锁的解锁模态框：`unlock` = 空密码待输入，`unlock-error` = 输错后
-    // 错误行可见。两者都把保险库保持锁定，才能拍到页脚的锁态铜锁。
-    match std::env::var("WINDTERM_ONEKEYS_MODAL").as_deref() {
-        Ok("unlock") | Ok("unlock-error") => {
-            let edit = win.onekeys_edit.get_or_insert_with(Default::default);
-            edit.tab = Tab::Ssh;
-            edit.unlock_modal = true;
-            edit.unlock_buf = String::new();
-            win.vault = None;
-            win.vault_form.error = if std::env::var("WINDTERM_ONEKEYS_MODAL").as_deref()
-                == Ok("unlock-error")
-            {
-                Some("主密码不对，或保险库文件被改动过".to_string())
-            } else {
-                None
-            };
-        }
-        _ => {}
-    }
-
     // 选中 111 + 保险库解锁（参考图 onekeys-account-selected-111.png）。
     if std::env::var("WINDTERM_ONEKEYS_STATE").as_deref() == Ok("selected-111") {
         win.onekeys = vec![term_core::onekey::OneKey {
@@ -75,6 +55,7 @@ pub(in crate::ui) fn apply(win: &mut TerminalWindow) {
         // 不能在截图进程里 panic。
         if let Ok(vault) = term_vault::Vault::create("fixture-password-123") {
             win.vault = Some(vault);
+            edit.unlocked = true;
         }
     }
 }
