@@ -70,4 +70,5 @@ pub mod theme;
 mod theme_font;
 mod theme_json;
 pub mod vt;
+mod vt_reflow;
 pub mod width;

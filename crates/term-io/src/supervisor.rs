@@ -328,12 +328,21 @@ impl SupervisorHandle {
         self.mailbox.set_wakeup(f);
     }
 
-    /// 所有命令的统一出口。监管者线程死了之后发送失败被静默吞掉——
-    /// 与旧行为一致（`let _ = self.cmd.send(...)`），状态查询另有应答路径。
+    /// 所有命令的统一出口（不关心发送结果）。与旧行为一致：非尺寸类命令
+    /// 失败静默（命令本身是一次性的，丢了就丢了；查询有应答路径兜底）。
     fn send_cmd(&self, cmd: Command) {
-        if let Ok(g) = self.cmd.lock() {
-            let _ = g.send(cmd);
-        }
+        let _ = self.try_send_cmd(cmd);
+    }
+
+    /// 发送命令并返回是否成功。`false` = 监管线程已死或邮箱锁被毒化。
+    ///
+    /// 尺寸命令走这里：发送失败时**不更新** `last_size`，下一帧 UI 会再试
+    /// （见 [`SupervisedSession::resize`] 与 [`SupervisorHandle::resize`]）。
+    fn try_send_cmd(&self, cmd: Command) -> bool {
+        let Ok(g) = self.cmd.lock() else {
+            return false;
+        };
+        g.send(cmd).is_ok()
     }
 
     pub fn write(&self, bytes: &[u8]) {
@@ -353,18 +362,25 @@ impl SupervisorHandle {
         self.send_cmd(Command::RequestPreview(range));
     }
 
-    /// 去重后下发：UI 每帧都可以安全调用。
-    pub fn resize(&mut self, cols: usize, rows: usize) {
+    /// 去重后下发：UI 每帧都可以安全调用。返回 `true` = 已送或尺寸未变
+    /// （两者都不需要重试）；`false` = 发送失败，`last_size` **未更新**，
+    /// 下一帧会再试。
+    pub fn resize(&mut self, cols: usize, rows: usize) -> bool {
         if self.last_size != (cols, rows) {
+            if !self.send_resize(cols, rows) {
+                return false;
+            }
             self.last_size = (cols, rows);
-            self.send_resize(cols, rows);
         }
+        true
     }
 
     /// 不去重的直发（`Session::resize` 的 `&self` 路径用；去重由调用方做）。
-    pub fn send_resize(&self, cols: usize, rows: usize) {
-        self.send_cmd(Command::Resize(cols, rows));
+    /// 返回是否真正送进监管线程邮箱。
+    pub fn send_resize(&self, cols: usize, rows: usize) -> bool {
+        self.try_send_cmd(Command::Resize(cols, rows))
     }
+
 
     pub fn clear(&self) {
         self.send_cmd(Command::Clear);
@@ -1581,8 +1597,11 @@ impl Session for SupervisedSession {
     fn resize(&self, cols: usize, rows: usize) {
         let mut last = self.last_size.lock().expect("last_size 锁");
         if *last != (cols, rows) {
-            *last = (cols, rows);
-            self.handle.send_resize(cols, rows);
+            // 发送成功才记账：失败（监管线程已死）时 `last_size` 保持旧值，
+            // 下一帧 UI 会再试一次，而不是把尺寸永久错开。
+            if self.handle.send_resize(cols, rows) {
+                *last = (cols, rows);
+            }
         }
     }
 

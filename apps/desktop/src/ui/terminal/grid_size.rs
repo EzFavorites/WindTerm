@@ -19,8 +19,9 @@
 
 use term_core::config::{MAX_COLS, MAX_ROWS};
 
-/// 网格四周的留白（点）。正文与 margin 都从这里起算。
-pub(super) const GRID_PAD: f32 = 4.0;
+/// 网格四周的留白（点），与 `crate::ui::GRID_PAD` 同一份常量。
+use crate::ui::GRID_PAD;
+
 
 /// 尺寸计算的全部输入。全部是 `Copy`，所以调用点不必为它借用任何东西。
 #[derive(Clone, Copy, Debug)]
@@ -49,7 +50,6 @@ pub(super) struct GridSize {
     pub cols: usize,
     pub rows: usize,
 }
-
 impl GridSizeInput {
     /// 计算本帧的行列数。
     ///
@@ -62,6 +62,7 @@ impl GridSizeInput {
     /// 两套地板意味着 UI 算出 2 列、内核当成 8 列——「画的列宽」与「算给 PTY 的列宽」
     /// 从这里分家。
     pub(super) fn measure(self) -> GridSize {
+        let cell_w = self.cell_w.max(MIN_CELL_W);
         let cell_h = self.cell_h.max(MIN_CELL_H);
 
         // 上下留白先扣；覆盖层预留扣完，行数才等于屏幕上真能看见的行数。
@@ -76,6 +77,7 @@ impl GridSizeInput {
         }
     }
 
+
     /// 正文第一列的 x 起点（相对窗口）。与 `measure` 同源：调用点拿它摆 margin 与
     /// 正文，不再各自加一遍 `margin_w`。
     pub(super) fn body_x(self) -> f32 {
@@ -89,16 +91,36 @@ impl GridSizeInput {
     }
 }
 
+/// 只算行数（不依赖边栏宽）。`overlay_h` 是覆盖层预留高度。
+pub(super) fn rows_for(rect_h: f32, cell_h: f32, overlay_h: f32) -> usize {
+    let cell_h = cell_h.max(MIN_CELL_H);
+    let avail_h = (rect_h - GRID_PAD * 2.0 - overlay_h.max(0.0))
+        .max(cell_h * MIN_ROWS as f32);
+    ((avail_h / cell_h).floor() as usize).clamp(MIN_ROWS, MAX_ROWS)
+}
+
+/// 只算列数（依赖边栏宽与滚动条宽）。
+pub(super) fn cols_for(rect_w: f32, cell_w: f32, margin_w: f32, scrollbar_w: f32) -> usize {
+    let cell_w = cell_w.max(MIN_CELL_W);
+    let avail_w = (rect_w - GRID_PAD * 2.0 - margin_w.max(0.0) - scrollbar_w.max(0.0))
+        .max(cell_w * MIN_COLS as f32);
+    ((avail_w / cell_w).floor() as usize).clamp(MIN_COLS, MAX_COLS)
+}
+
 /// 单元格宽度的下限（点）。与旧 `cell_w.max(4.0)` 同一值。
-const MIN_CELL_W: f32 = 4.0;
+pub(super) const MIN_CELL_W: f32 = 4.0;
 /// 单元格高度的下限（点）。与旧 `cell_h.max(8.0)` 同一值。
-const MIN_CELL_H: f32 = 8.0;
+pub(super) const MIN_CELL_H: f32 = 8.0;
 /// 最少几列。过去 UI 侧夹到 `2`、内核夹到 `8`：两套地板，UI 算 2 列、内核变成 8 列，
 /// 「画的列宽」与「算给 PTY 的列宽」就从此分家。现在只有一个口径。
 pub(super) const MIN_COLS: usize = 8;
 /// 最少几行。同上：过去 UI 夹到 `2`、内核夹到 `2` 但 UI 又给了 `cell_h * 4` 的下限，
 /// 两处各写一遍。
 pub(super) const MIN_ROWS: usize = 2;
+/// 右侧滚动条轨道宽（点）。与 `pane_scrollbar::SB_W` 同一份常量：轨道从正文
+/// 列数里扣掉，**不盖住最后一列**。过去滚动条浮动叠加在正文之上，最右一列
+/// 被轨道盖住但仍算进 `cols` 上报给 PTY——那一列的内容用户永远看不见。
+pub(super) const SCROLLBAR_W: f32 = 15.0;
 
 #[cfg(test)]
 #[path = "grid_size_tests.rs"]

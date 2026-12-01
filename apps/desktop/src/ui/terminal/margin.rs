@@ -66,6 +66,7 @@ pub(super) fn fold_cmd_for_modifiers(
 }
 
 /// 一次算好、逐行复用：每帧只构造一次，行循环里不再做几何判断。
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::ui) struct MarginMetrics {
     /// 整个边栏占多宽（像素）。0 = 一列都没开，投影层连预留都不留。
     pub width: f32,
@@ -92,7 +93,7 @@ impl MarginMetrics {
     /// （行号列恒按 [`NUMBER_RESERVE`] 格预留，见 [`number_cols`]），跨 999
     /// 行时宽度不动，于是正文列数与正文起点都不动。参数留着是因为调用点
     /// （`pane.rs` 与本文件的测试）已经在传，函数体里没有任何分支读它。
-    pub(in crate::ui) fn new(m: &MarginState, cell_w: f32, last_line: i64) -> Self {
+    pub(in crate::ui) fn new(m: &MarginState, cell_w: f32, _last_line: i64) -> Self {
         if !m.any_column() {
             return Self {
                 width: 0.0,
@@ -565,6 +566,9 @@ mod tests {
                     wrap_cfg,
                 );
             });
+        })
+    }
+
     #[test]
     fn number_column_width_is_stable_across_row_count() {
         // 原版口径（owner 在两张不同宽度的原版截图上实测）：同一窗口宽度下，输出行数

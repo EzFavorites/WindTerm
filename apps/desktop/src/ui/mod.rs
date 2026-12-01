@@ -1027,6 +1027,12 @@ impl TerminalWindow {
         self.flush_pending_dock_cmds();
         self.finish_dock_drag(ctx, bounds);
 
+        // ：传输进度行。声明在 `CentralPanel` **之前**：它切走终端底部一行，
+        // 而不是覆盖——PTY 上报的 `rows` 与屏幕上真能看见的行数一致，终端
+        // 底部一行不再被进度条盖住。过去声明在之后，进度条压住终端末行而
+        // 该行仍算进 `rows`，程序输出最后一行永远看不见。
+        self.draw_xfer_status(ctx);
+
         egui::CentralPanel::default().show(ctx, |ui| {
             // R14-d：只有真的分了屏才进递归切分；单窗格保持原路径。
             if self.layout.is_single() {
@@ -1043,10 +1049,6 @@ impl TerminalWindow {
             self.draw_bottom_dock_overlay(ctx, bottom_overlay_rect);
         }
 
-        // ：传输进度行。与 `find_bar` 同一条位置逻辑——声明在
-        // `CentralPanel` **之后**，覆盖终端底部一行而非切走它。**没有句柄时
-        // 整段不执行**（连 panel 都不创建），空闲布局零变化。
-        self.draw_xfer_status(ctx);
 
         // P4：浮动面板画在中央区之后、对话框之前——它们盖在终端上，但不能
         // 盖住对话框（对话框是模态的，浮在它上面就没法操作了）。

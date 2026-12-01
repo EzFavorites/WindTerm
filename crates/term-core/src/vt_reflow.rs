@@ -54,43 +54,40 @@ impl RowMap {
                     rows[i].0 = n;
                     i += 1;
                 }
-                None => rows.swap_remove(i),
+                None => {
+                    rows.swap_remove(i);
+                }
             }
         }
     }
 
-    /// 就地重映射一张纯行号表。
-    pub fn apply_rows(&self, rows: &mut Vec<i64>) {
-        let mut i = 0usize;
-        while i < rows.len() {
-            match self.row(rows[i]) {
-                Some(n) => {
-                    rows[i] = n;
-                    i += 1;
-                }
-                None => rows.swap_remove(i),
-            }
-        }
-    }
 }
 
 /// 一条逻辑行的内容：字符（`wide` 折进 `width`）与逐字的样式。
 struct LogicalLine {
     glyphs: Vec<(char, usize)>,
     styles: Vec<CellStyle>,
-    /// 这条逻辑行的**首行**绝对行号（旧坐标）。
-    first_abs: i64,
     /// 该逻辑行在旧坐标下占了几条物理行（含首行）。
     old_rows: usize,
 }
 
 /// 装箱时要沿用的格子样式。重排产生的新行用同一条逻辑行里**同一个字符**原来的样式，
 /// 绝不重置成默认——变窄会把 `vim` 的彩色输出洗白。
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct CellStyle {
     fg: Colour,
     bg: Colour,
     attrs: Attrs,
+}
+
+impl Default for CellStyle {
+    fn default() -> Self {
+        Self {
+            fg: Colour::Default,
+            bg: Colour::Default,
+            attrs: Attrs::default(),
+        }
+    }
 }
 
 /// 把一行 `Cell` 还原成「字符 + 宽度 + 样式」。宽字符的延续格被跳过（它没有字形）。
@@ -194,12 +191,16 @@ pub struct Reflowed {
 /// 主入口：把 `rows_all`（历史 + 当前屏，按绝对行号升序、行号从 0 起）按
 /// `cols` × `rows` 重排。
 ///
-/// `old_abs[i]` 是第 `i` 条物理行的**旧绝对行号**（重排前的坐标系）。
 /// `continued` 为真表示第 `i` 条是上一条逻辑行的续行。
 /// `max_scrollback` 是历史容量；装不下时丢最旧的行并整体左移行号。
+///
+/// # 不变式
+///
+/// 主屏的组合缓冲里**物理下标 == 绝对行号**（scrollback 从 0 起、网格接在其后），
+/// 所以不需要单独一张「物理行 → 旧绝对行号」表；重排后的行号重映射直接以
+/// 物理下标为旧坐标。
 pub fn reflow(
     rows_all: &[Vec<Cell>],
-    old_abs: &[i64],
     continued: &[bool],
     cols: usize,
     rows: usize,
@@ -213,18 +214,29 @@ pub fn reflow(
     let mut logical: Vec<LogicalLine> = Vec::new();
     for i in 0..n {
         if i > 0 && continued.get(i).copied().unwrap_or(false) {
-            let lg = logical.last_mut().expect("续行之前必有逻辑行首");
             let (g, s) = take_row(&rows_all[i]);
-            lg.glyphs.extend(g);
-            lg.styles.extend(s);
-            lg.old_rows += 1;
+            match logical.last_mut() {
+                Some(lg) => {
+                    lg.glyphs.extend(g);
+                    lg.styles.extend(s);
+                    lg.old_rows += 1;
+                }
+                // 退化状态（续行表损坏 / 首条就是续行）：开一条新逻辑行，
+                // 绝不 panic——重排是 resize 路径，panic 会把整个终端带走。
+                None => {
+                    logical.push(LogicalLine {
+                        glyphs: g,
+                        styles: s,
+                        old_rows: 1,
+                    });
+                }
+            }
             continue;
         }
         let (g, s) = take_row(&rows_all[i]);
         logical.push(LogicalLine {
             glyphs: g,
             styles: s,
-            first_abs: old_abs.get(i).copied().unwrap_or(i as i64),
             old_rows: 1,
         });
     }
@@ -253,9 +265,8 @@ pub fn reflow(
     // ③ 历史容量：丢最旧的行，行号整体左移。
     let total = seq.len();
     let history = total.saturating_sub(rows);
-    let mut drop = 0usize;
     if history > max_scrollback {
-        drop = history - max_scrollback;
+        let drop = history - max_scrollback;
         if drop >= total {
             // 极端：全被历史挤掉。留一屏空白，别把网格清空成 0 行。
             let _ = seq.drain(..total);
@@ -281,7 +292,12 @@ pub fn reflow(
     // ④ 历史 / 屏 切分。
     let split = seq.len().saturating_sub(rows);
     let scrollback: VecDeque<Vec<Cell>> = seq.drain(..split).collect();
-    let screen = seq.drain(..).collect();
+    let mut screen = seq.drain(..).collect::<Vec<_>>();
+    // 内容不足一屏时补空白行：屏幕恒 `rows` 行，否则 `ensure_view` 拿到的
+    // 行数会少于本帧 `rows`，绘制 / 命中 / 边栏全错位。
+    while screen.len() < rows {
+        screen.push(vec![Cell::default(); cols]);
+    }
 
     // ⑤ 行号重映射：旧坐标下「第 i 条物理行」属于哪条逻辑行，指向它的 `first_new`。
     //    `first_new` 已是新坐标（含 drop 平移），可直接用。
@@ -302,29 +318,4 @@ pub fn reflow(
         wraps,
         map: RowMap::new(map),
     }
-}
-
-/// 不重排的尺寸变化：行数变了、列宽没变时用（备用屏、以及纯变高）。
-/// 左上锚定、多余行截掉、行数不够补空白行——即旧 `resize` 的本体。
-pub fn fit(rows_all: &[Vec<Cell>], cols: usize, rows: usize) -> (Vec<Vec<Cell>>, VecDeque<Vec<Cell>>) {
-    let cols = cols.max(1);
-    let rows = rows.max(1);
-    let total = rows_all.len();
-    let keep = total.min(rows);
-    let hist_start = total.saturating_sub(keep);
-    let mut screen = Vec::with_capacity(rows);
-    for r in rows_all.iter().skip(hist_start).take(rows) {
-        let mut row = r.clone();
-        row.resize(cols, Cell::default());
-        screen.push(row);
-    }
-    while screen.len() < rows {
-        screen.push(vec![Cell::default(); cols]);
-    }
-    let scrollback: VecDeque<Vec<Cell>> = rows_all[..hist_start].iter().map(|r| {
-        let mut row = r.clone();
-        row.resize(cols, Cell::default());
-        row
-    }).collect();
-    (screen, scrollback)
 }

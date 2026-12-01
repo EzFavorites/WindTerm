@@ -8,6 +8,7 @@ use crate::ui::*;
 use super::tab_slot::{line_cache, selection_text_mut, selection_text_ref, tab_of, TabSlot};
 use super::completion_popup;
 use super::{bin, ensure_view, margin, select};
+use super::grid_size;
 use super::pane_click_gate;
 // 正文二选一与正文之后的叠层各自成文件（单文件 500 行上限）。
 // 两个都是**自由函数**——`draw_tab` 手上握着借自 `self.tabs` 的 `&mut Tab`，
@@ -146,31 +147,38 @@ impl TerminalWindow {
         // owner 的绑定在 recompute 的 state.update 里做；切标签后的第一帧
         // 若只有方向键，旧 owner 会让 is_visible 为 false，不会误接受候选。
 
-        // Compute cols and rows based on available rect size and measured font metrics
-        let cell_w = self.fonts.cell_w.max(4.0);
-        let cell_h = self.fonts.cell_h.max(8.0);
-        let avail_h = (rect.height() - GRID_PAD * 2.0).max(cell_h * 4.0);
-        let rows = (avail_h / cell_h) as usize;
-        let rows = rows.clamp(2, term_core::config::MAX_ROWS);
-        // margin 先占位，再算列数。顺序反了就会出现「pty 以为最后 6 格能用、
-        // 其实被边栏压住」——那 6 列写进去的内容用户永远看不到。
+        // 网格尺寸只在这一处算：矩形 + 字体度量 + 边栏 + 滚动条 → `cols` / `rows`。
+        // 三样同源（见 `grid_size.rs` 不变式），过去这里与 `vt::resize` 各有一组
+        // clamp 地板（UI 2 列 / `cell_w*10` vs 内核 8 列），两套数分家的根就在那。
+        let cell_w = self.fonts.cell_w.max(grid_size::MIN_CELL_W);
+        let cell_h = self.fonts.cell_h.max(grid_size::MIN_CELL_H);
+
+        // 行数不依赖 margin：先算行数才能知道「最后一行」的绝对行号（边栏位数
+        // 已与行号解耦，见 `margin.rs` 的 `NUMBER_RESERVE`），再算边栏宽、再算列数。
+        let rows = grid_size::rows_for(rect.height(), cell_h, 0.0);
         let margin_state = self.view.margin;
         let last_line = tab.snapshot.history as i64 + rows as i64;
         let margin_met = margin::MarginMetrics::new(&margin_state, cell_w, last_line);
-        let avail_w = (rect.width() - GRID_PAD * 2.0 - margin_met.width).max(cell_w * 10.0);
-        let cols = (avail_w / cell_w) as usize;
-        let cols = cols.clamp(2, term_core::config::MAX_COLS);
-        // hex 的列数按窗宽夹一次，**只算这一次**：滚轮（字节视口）、复制、绘制
-        // 三处各算一次的话，边界上必然对不上（滚动按 16 列、绘制按 24 列，
-        // 于是滚一屏会跳几行）。`32 Columns` 配 `base 2` 一行近 2000px，
-        // 不夹就会画到右边的 Diff / Session 面板上。
-        //
-        // 参数取自**活动标签自己的** `hex`（`View ▸ Hex *` 只改它，不落盘）：
-        // 同一个窗口里两个标签可以各排各的。
+        let scrollbar_w = if bin { 0.0 } else { grid_size::SCROLLBAR_W };
+        let cols = grid_size::cols_for(rect.width(), cell_w, margin_met.width, scrollbar_w);
+        // 可用宽 / 高：供 hex 夹取与 bin 视口、复制共用。与 `cols` / `rows`
+        // 同一份扣减（滚动条从正文里扣），三处不再各写一遍。
+        let avail_w = (rect.width() - GRID_PAD * 2.0 - margin_met.width - scrollbar_w).max(0.0);
+        let avail_h = (rect.height() - GRID_PAD * 2.0).max(cell_h * 2.0);
         let hex = tab.hex.fitted(cell_w, avail_w);
 
         // 控制面内部按尺寸去重，每帧调用也安全。
-        tab.resize(cols, rows);
+        // M2：字体没量到（首帧，`fonts.measure_once` 之前 cell_w 还是占位 7.8×16）
+        // 就**不 resize PTY**——用占位值 resize 一次，程序输出会按错误的行列
+        // 排一版，实测少 3 行。推迟到量到的那一帧再 resize，首帧就按真实度量。
+        if self.fonts.measured() {
+            tab.resize(cols, rows);
+        }
+
+        let start_x = rect.min.x + GRID_PAD + margin_met.width;
+        let start_y = rect.min.y + GRID_PAD;
+        let cell = Vec2::new(cell_w, cell_h);
+        let geom = GridGeom { start: egui::pos2(start_x, start_y), cell, rows, cols };
 
         // Allocate interactive area for the terminal so it receives keyboard focus
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -374,12 +382,6 @@ impl TerminalWindow {
         }
         let image = &tab.view;
 
-        let start_x = rect.min.x + GRID_PAD + margin_met.width;
-        let start_y = rect.min.y + GRID_PAD;
-        let cell = Vec2::new(cell_w, cell_h);
-        // 本帧的窗格几何算一次、三处共用（手势 / 正文 / 叠层）。三份各写一遍
-        // 字面量时，改一处漏两处就是「标记与字形错开半格」那一类像素回归。
-        let geom = GridGeom { start: egui::pos2(start_x, start_y), cell, rows, cols };
 
         // 鼠标手势 → 选区。整套手势（按下 / 拖动 / 双击 / 三击 /
         // shift 扩选 / 拖出边缘自动滚动）只在 Text 下成立：hex 视图没有字符坐标，
