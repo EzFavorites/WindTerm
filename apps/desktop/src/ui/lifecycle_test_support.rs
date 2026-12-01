@@ -373,6 +373,7 @@ pub(in crate::ui) fn window_with(
         window_opacity: Default::default(),
         // 地址栏默认关闭；这些生命周期用例不碰它。
         address: Default::default(),
+        session_property: None,
         // 首次启动引导默认关着；生命周期用例不碰它（探测要读家目录，
         // 用例里也不该依赖那台机器上有没有 `~/.ssh/config`）。
         onboarding: term_app::onboarding::OnboardingState::new(),

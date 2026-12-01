@@ -247,18 +247,22 @@ fn the_connect_edge_is_reported_once_per_connection_and_consumed() {
 
     tab.poll(&[], &mut Vec::new(), false);
     assert!(tab.take_just_connected(), "首帧是「没连过 → 连着」，必须报边沿");
+    let connected = tab.connected_at.expect("连上边沿必须留下连接时刻");
+    assert_eq!(connected, super::session::now_secs(), "连接时刻与边沿同一口径");
 
     // 同一次连接里的后续帧不再报：自动日志因此只开一份。
     for _ in 0..3 {
         tab.poll(&[], &mut Vec::new(), false);
         assert!(!tab.take_just_connected(), "同一次连接只配一个边沿");
     }
+    assert_eq!(tab.connected_at, Some(connected), "取走边沿不许清掉连接时刻");
 
     // 断开那一帧不是「连上」边沿（那是 Disconnect 触发器的活）。
     pool.close(id);
     tab.poll(&[], &mut Vec::new(), false);
     assert!(!tab.is_live());
     assert!(!tab.take_just_connected(), "断开不该被认成连上");
+    assert_eq!(tab.connected_at, Some(connected), "断开也不清最后一次连接时刻");
 }
 
 /// 造一条带假 tap 的标签，方便把「本帧输出」直接塞进 `poll`。

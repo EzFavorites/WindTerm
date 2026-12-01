@@ -42,6 +42,7 @@ mod tab_strip;
 mod tool_bar;
 mod tool_bar_icons;
 mod tool_bar_tail;
+mod session_property_popover;
 
 // 过滤行沿用 Find 的标签横坐标、关闭叉列与错误红：这些几何/颜色只有一份定义，
 // 两处从这里取，杜绝第二套横坐标或第二个红；图标格宽按各自行高单独收口。
@@ -76,6 +77,11 @@ pub(in crate::ui) use popup_lists::{
     action_cyan, address_blue, draw_session_glyph, group_green, paint_right,
 };
 pub(in crate::ui) use quick_command_bar::draw_quick_command_bar;
+// ⓘ 会话属性浮层：生产（tool_bar）与组件夹具共用同一份绘制 / 投影入口。
+pub(in crate::ui) use session_property_popover::{
+    draw as draw_session_property, from_tab as session_property_from_tab,
+    Props as SessionPropertyProps, SessionPropertyState,
+};
 pub(in crate::ui) use tab_toolbar::{label_width, tab_toolbar_frame, EDGE_PAD, TAB_TOOLBAR_H};
 
 // 2026-11-25：点外收起那一击的判据不止快捷栏按钮要用——终端的折叠列点击与
