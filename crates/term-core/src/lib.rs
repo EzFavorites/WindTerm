@@ -52,6 +52,7 @@ pub mod coords;
 pub mod debug_log;
 pub mod find;
 pub mod input_line;
+pub mod keymap;
 pub mod keys;
 pub mod log_opts;
 pub mod mouse_report;
@@ -62,6 +63,7 @@ pub mod script_caps;
 pub mod send_escapes;
 pub mod session;
 pub mod session_runtime;
+pub mod term_type;
 pub mod surface;
 pub mod surface_error;
 pub mod telnet;
@@ -71,3 +73,11 @@ mod theme_font;
 mod theme_json;
 pub mod vt;
 pub mod width;
+
+#[cfg(test)]
+#[path = "keymap_tests.rs"]
+mod keymap_tests;
+
+#[cfg(test)]
+#[path = "term_type_tests.rs"]
+mod term_type_tests;

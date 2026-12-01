@@ -198,18 +198,25 @@ pub const DEFAULT_GROUP: &str = "Servers";
 pub const BAUD_RATES: [u32; 12] = [
     110, 300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 38400, 57600, 115200,
 ];
-/// SessionDialog::createTermCombo — the terminal types the
-/// dropdown offers, in the order a conventional terminal lists them.
-pub const TERM_TYPES: [&str; 12] = [
+/// SessionDialog::createTermCombo — the terminal types the dropdown offers,
+/// in the order the reference dropdown lists them (原版终端类型下拉的项集).
+///
+/// 这是原版终端类型下拉的**项集**：远端机器可能没有 `vt340` / `vt420` / `vt520`
+/// 的 terminfo 条目——用户选了就按该类型的按键预设发字节，远端没有条目是远端的事。
+pub const TERM_TYPES: [&str; 16] = [
     "xterm",
     "xterm-256color",
     "screen",
     "screen-256color",
     "linux",
+    "vt52",
     "vt100",
     "vt102",
     "vt220",
     "vt320",
+    "vt340",
+    "vt420",
+    "vt520",
     "ansi",
     "tty",
     "dumb",
