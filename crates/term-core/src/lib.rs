@@ -88,3 +88,7 @@ mod term_type_tests;
 #[cfg(test)]
 #[path = "vt_dec_nkm_tests.rs"]
 mod vt_dec_nkm_tests;
+
+#[cfg(test)]
+#[path = "vt_vt52_tests.rs"]
+mod vt_vt52_tests;

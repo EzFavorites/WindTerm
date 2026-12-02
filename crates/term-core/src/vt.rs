@@ -213,6 +213,13 @@ pub struct Terminal {
     pushed_rows: std::collections::HashSet<u64>,
     /// 解析器。`feed()` 把它暂借出去，避免在回调里二次借 `&mut self`。
     parser: Processor,
+    /// VT52 重写攒下的那个 `ESC`。
+    ///
+    /// VT52 的光标序列只有 `ESC` 加一个字符（`A`/`B`/`C`/`D`），而这个字符
+    /// 可能落在下一次 `process` 里（PTY 读到哪都是随机的）。前一段结尾落下的
+    /// `ESC` 先留在这里，下一段开头拼回去再交给 [`vt52_translate`]，否则两边
+    /// 都认不出这条序列。
+    vt52_esc: bool,
     /// 查询的应答字节（`CSI n` / `DECRQM` …），宿主用 `take_replies` 取走。
     replies: Vec<u8>,
     /// Total bytes received, for the status bar.
@@ -315,6 +322,7 @@ impl Terminal {
             charsets: CharsetPair::default(),
             tab_stops: TabStops::default_for(cols),
             parser: Processor::new(),
+            vt52_esc: false,
             replies: Vec::new(),
             received_bytes: 0,
             bell_seq: 0,
@@ -401,6 +409,9 @@ impl Terminal {
     /// 决定 DECCKM / DECNKM / 功能键 / DA 应答的档位。
     pub fn set_term_type(&mut self, t: TerminalType) {
         self.term_type = t;
+        // 类型换了，攒着的那个 `ESC` 就不再有意义：它是 VT52 改写留下的状态，
+        // 换到别的类型后拼回去只会凭空多出半个序列。
+        self.vt52_esc = false;
     }
 
     /// Feed shell output through the escape-sequence parser.
@@ -415,12 +426,25 @@ impl Terminal {
         // OSC 133 的标记要在「此刻光标在哪一行」被记下，所以整段不能一次喂完：
         // 按标记切开，喂一段、记一条，再喂下一段。`vte` 的状态跨段延续。
         let mut parser = std::mem::replace(&mut self.parser, Processor::new());
+        // VT52 的光标码在字节层改写（见 [`vt52_translate`]）：`vte` 不认
+        // `ESC A..D`。非 VT52 类型原样走，不分配。
+        let is_vt52 = self.term_type.is_vt52_family();
+        let mut esc = self.vt52_esc;
         for segment in segments(bytes) {
             match segment {
-                Segment::Bytes(chunk) => parser.advance(self, chunk),
+                Segment::Bytes(chunk) => {
+                    if is_vt52 {
+                        let (translated, carry) = vt52_translate(chunk, esc);
+                        esc = carry;
+                        parser.advance(self, &translated);
+                    } else {
+                        parser.advance(self, chunk);
+                    }
+                }
                 Segment::Mark { mark, .. } => self.record_mark(mark),
             }
         }
+        self.vt52_esc = esc;
         self.parser = parser;
     }
 
@@ -1818,6 +1842,20 @@ impl Terminal {
     /// 关掉 1003 会自动落回仍开着的 1002/1000；关掉 1006 会落回仍开着的
     /// 1015/1005，全关则回到默认 X10。全关由 `reset_state` 一次性清零。
     fn apply_mouse_decset(&mut self, raw: u16, on: bool) -> bool {
+        // 不支持鼠标报告的类型不接受这一整族模式：`dumb` / `ansi` 没有鼠标，
+        // VT100 / VT102 早于 DEC 鼠标扩展（1000 号模式是 xterm 1991 年加的）。
+        // 返回 `false` 表示「没消费」，`mouse_flags` 一位都不动，于是
+        // `mouse_reporting` 与 `mouse.mode` 恒为出厂的 false / Off——即使程序
+        // 在会话开头就发出 `?1000h`，这些终端也不会被开成会回鼠标字节。
+        if matches!(
+            self.term_type,
+            TerminalType::Dumb
+                | TerminalType::Ansi
+                | TerminalType::Vt100
+                | TerminalType::Vt102
+        ) {
+            return false;
+        }
         let handled = match raw {
             1000 => {
                 self.mouse_flags.clicks = on;
@@ -1851,6 +1889,68 @@ impl Terminal {
         }
         handled
     }
+}
+
+/// 把 VT52 的光标序列（`ESC A..D`）改写成 `vte` 认得的 CSI 形式。
+///
+/// VT52 的四个方向键是 `ESC A` / `ESC B` / `ESC C` / `ESC D`（上/下/右/左）。
+/// `vte` 只认 CSI 形式：它把 `ESC D` 当 VT100 的 IND（换行加滚动），`A` / `B` /
+/// `C` 直接丢掉；而 `vte` 的 `Handler` 回调里没有 `esc_dispatch` 钩子，
+/// [`Terminal`] 认不到这四个字符。于是这里在字节层改写，剩下的序列原样走
+/// `vte` 的既有语义（滚动区与钳制都复用，不在这里重抄一遍）。
+///
+/// `pending` 跨调用传：一个裸 `ESC` 可能落在这次的结尾、它的字符落到下一次
+/// （PTY 读到哪都是随机的），于是把它留在调用方，下一次开头拼回来。
+///
+/// 返回改写后的字节，以及末尾有没有一个尚未闭合的 `ESC`。
+fn vt52_translate(chunk: &[u8], pending: bool) -> (Vec<u8>, bool) {
+    let mut input = if pending {
+        vec![b'\x1b']
+    } else {
+        Vec::new()
+    };
+    input.extend_from_slice(chunk);
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    let mut carry = false;
+    while i < input.len() {
+        if input[i] != b'\x1b' {
+            out.push(input[i]);
+            i += 1;
+            continue;
+        }
+        let next = i + 1;
+        match input.get(next) {
+            // 别的 `ESC` 序列（`ESC =` / `ESC c` / `ESC ( B` …）原样放行，
+            // 由 `vte` 按既有语义处理。
+            Some(b'A') => {
+                out.extend_from_slice(b"\x1b[A");
+                i = next + 1;
+            }
+            Some(b'B') => {
+                out.extend_from_slice(b"\x1b[B");
+                i = next + 1;
+            }
+            Some(b'C') => {
+                out.extend_from_slice(b"\x1b[C");
+                i = next + 1;
+            }
+            Some(b'D') => {
+                out.extend_from_slice(b"\x1b[D");
+                i = next + 1;
+            }
+            Some(_) => {
+                out.push(b'\x1b');
+                i += 1;
+            }
+            // 序列被切开：`ESC` 攒着，下一次开头拼回来。
+            None => {
+                carry = true;
+                break;
+            }
+        }
+    }
+    (out, carry)
 }
 
 /// `vte` wraps modes it does not know; unwrap the ones we act on.
