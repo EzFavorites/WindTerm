@@ -195,6 +195,12 @@ pub struct SessionStatus {
     /// 退出原因的分类。`Event::Finished` 与句柄构造时各写一次；UI 用
     /// [`ExitKind::allows_reconnect`] 决定断线边沿要不要排下一次尝试。
     pub exit_kind: ExitKind,
+    /// 这条会话的键盘配置（`Terminal ▾ Keyboard` 的 Backspace / Delete 两项）。
+    ///
+    /// 放进**状态**而不是留在 `SessionConfig` 里，是因为脚本与桥接手里只有
+    /// `dyn Session`：它们要按配置编码按键，却拿不到配置本体（见
+    /// [`crate::keys::KeyPolicy`]）。出厂与越界值都是 0 档，行为与升级前一致。
+    pub key_policy: crate::keys::KeyPolicy,
 }
 
 /// 会话日志的阶段。
@@ -334,6 +340,8 @@ pub trait Session: Send {
             },
             // 默认实现没有协议上下文（`SupervisorHandle` 才有），不猜分类。
             exit_kind: ExitKind::Unknown,
+            // 假会话 / 无协议上下文的实现按出厂配置：退格 0x7f、删除 `ESC [ 3 ~`。
+            key_policy: crate::keys::KeyPolicy::default(),
         }
     }
 
