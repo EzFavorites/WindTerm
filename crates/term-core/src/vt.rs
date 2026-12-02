@@ -1658,7 +1658,32 @@ impl vte::ansi::Handler for Terminal {
         }
     }
 
-    fn identify_terminal(&mut self, _intermediate: Option<char>) {
+    fn identify_terminal(&mut self, intermediate: Option<char>) {
+        // `intermediate` 是 vte 0.15 传入的 CSI 中间字符：`CSI c` 传 `None`
+        // （主 DA / DA1），`CSI > c` 传 `Some('>')`（二级 DA / DA2）。
+        // 两档都按 [`TerminalType`] 分——同一台真终端在这两个查询上的答复
+        // 是独立的：DA1 报「能力集」，DA2 报「型号 + 固件版本」，程序据此
+        // 挑路径（vim 读 DA2 区分 xterm / VT 系列）。
+        if intermediate == Some('>') {
+            // DA2：VT100 系（VT52 / VT100 / VT102）没有这条查询——那时 DA2
+            // 还没引入，真终端对 `CSI > c` 沉默；我们也不回，让调用方能凭
+            // 沉默判「不支持」，而不是收到一串假版本号。
+            match self.term_type {
+                TerminalType::Vt52 | TerminalType::Vt100 | TerminalType::Vt102 => return,
+                // VT220 / VT320 / VT340 / VT420 / VT520：Pp = 0（VT220 系型号），
+                // Pv = 0（固件版本），Pc = 0（无 ROM 卡）。
+                TerminalType::Vt220
+                | TerminalType::Vt320
+                | TerminalType::Vt340
+                | TerminalType::Vt420
+                | TerminalType::Vt520 => self.reply("\x1b[>0;0;0c"),
+                // xterm 系 / screen / linux / ansi / tty / dumb：xterm 报
+                // `> 41; 337; 0 c`（41 = xterm class，337 = patch level）。
+                _ => self.reply("\x1b[>41;337;0c"),
+            }
+            return;
+        }
+        // DA1：`CSI c`，按 [`TerminalType`] 回能力集。
         let da = match self.term_type {
             // VT52 只答自己的 DA1（`ESC [ ? 1 c`）。
             TerminalType::Vt52 => "\x1b[?1c",

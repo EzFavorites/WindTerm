@@ -79,3 +79,33 @@ fn da_answer_follows_terminal_type_and_default_is_unchanged() {
     assert_eq!(da_for(TerminalType::Screen), "\x1b[?62;1;2;6;9;15;18;21;22c");
     assert_eq!(da_for(TerminalType::Screen256), "\x1b[?62;1;2;6;9;15;18;21;22c");
 }
+
+/// DA2（`CSI > c`）：按类型回「型号 + 固件版本」，VT100 系沉默。
+///
+/// DA1 报能力集（上面那个测试），DA2 报型号——两档都按 [`TerminalType`] 分。
+/// 这里逐类型钉住 DA2 的字节，含「VT100 系不回」这条沉默语义。
+#[test]
+fn da2_answer_follows_terminal_type_and_vt100_family_is_silent() {
+    // `_` 参数是 vte 0.15 传的 CSI 中间字符：`CSI > c` 传 `Some('>')`。
+    let da2_for = |term: TerminalType| {
+        let mut t = Terminal::new(80, 24, 100);
+        t.set_term_type(term);
+        t.process(b"\x1b[>0c");
+        String::from_utf8(t.take_replies()).unwrap()
+    };
+    // VT100 系没有 DA2：真终端对 `CSI > c` 沉默，我们也不回。
+    assert_eq!(da2_for(TerminalType::Vt52), "");
+    assert_eq!(da2_for(TerminalType::Vt100), "");
+    assert_eq!(da2_for(TerminalType::Vt102), "");
+    // VT220 系回型号 0（VT220 及其后代）。
+    assert_eq!(da2_for(TerminalType::Vt220), "\x1b[>0;0;0c");
+    assert_eq!(da2_for(TerminalType::Vt320), "\x1b[>0;0;0c");
+    assert_eq!(da2_for(TerminalType::Vt340), "\x1b[>0;0;0c");
+    assert_eq!(da2_for(TerminalType::Vt420), "\x1b[>0;0;0c");
+    assert_eq!(da2_for(TerminalType::Vt520), "\x1b[>0;0;0c");
+    // xterm 家族报 `> 41; 337; 0 c`（41 = xterm class，337 = patch level）。
+    assert_eq!(da2_for(TerminalType::Xterm), "\x1b[>41;337;0c");
+    assert_eq!(da2_for(TerminalType::Xterm256), "\x1b[>41;337;0c");
+    assert_eq!(da2_for(TerminalType::Ansi), "\x1b[>41;337;0c");
+    assert_eq!(da2_for(TerminalType::Dumb), "\x1b[>41;337;0c");
+}
