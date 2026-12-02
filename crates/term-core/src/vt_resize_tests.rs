@@ -109,3 +109,35 @@ fn row_tables_are_remapped_after_reflow() {
     }
     assert!(t.wrap_rows.windows(2).all(|w| w[0] < w[1]), "wrap_rows 必须升序");
 }
+
+/// 段 0（逻辑行开头）永远不是续行。
+///
+/// 回归测试：`pack()` 旧写法 `cont.push(out.len() - 1)` 在第一次溢出时 push 了
+/// 段 0，把逻辑行开头错标为续行。后果：`wraps` 包含 0 → margin 整列变 `-`/`~`
+/// → owner 截图的「全乱」。本测试钉住：超长逻辑行 reflow 后，`wraps` 必须从 1 起
+/// （段 0 不在表内），且内容不丢不重。
+#[test]
+fn soft_wrap_segment_zero_is_never_a_continuation() {
+    // 一条超长逻辑行：`echo ` + 5 组 `a*64 + echo`，总长 350 字符。
+    let mut input = String::from("echo ");
+    for _ in 0..5 {
+        input.push_str(&"a".repeat(64));
+        input.push_str("echo");
+    }
+    let expected_echo = input.matches("echo").count();
+    input.push('\r');
+
+    let mut t = Terminal::new(80, 10, 1000);
+    t.process(input.as_bytes());
+    // 软折后 wraps 必须不含 0（段 0 是逻辑行开头，不是续行）。
+    assert!(!t.wrap_rows.contains(&0), "段 0 被错标为续行，wraps={:?}", t.wrap_rows);
+
+    // 缩小 → 放大 → 内容守恒、wraps 仍不含 0。
+    t.resize(40, 10);
+    assert!(!t.wrap_rows.contains(&0), "缩小后段 0 被错标为续行");
+    t.resize(80, 10);
+    assert!(!t.wrap_rows.contains(&0), "放大后段 0 被错标为续行");
+
+    let got: String = t.grid.iter().map(|r| row_text(r)).collect::<Vec<_>>().join("");
+    assert_eq!(got.matches("echo").count(), expected_echo, "echo 丢失或重复");
+}

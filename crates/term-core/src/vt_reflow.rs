@@ -128,12 +128,15 @@ fn pack(gl: &[(char, usize)], cols: usize) -> (Vec<Vec<(char, usize)>>, Vec<usiz
             out.push(std::mem::take(&mut cur));
             cur.clear();
             x = 0;
-            cont.push(out.len() - 1);
+            // 记「下一段」是续行：段 0 是逻辑行开头，永远不是续行。旧写法
+            // `out.len() - 1` 在第一次溢出时 push 了 0，把逻辑行开头错标为
+            // 续行，margin 整列变成 `-`/`~`。
+            cont.push(out.len());
         }
         if x + w > cols {
             // 单个字符就比整行宽（`cols` 极小）：单独成行，宁可溢出也不能不前进。
             out.push(vec![(ch, w)]);
-            cont.push(out.len() - 1);
+            cont.push(out.len());
             continue;
         }
         cur.push((ch, w));
@@ -142,7 +145,6 @@ fn pack(gl: &[(char, usize)], cols: usize) -> (Vec<Vec<(char, usize)>>, Vec<usiz
     out.push(cur);
     (out, cont)
 }
-
 /// 装出来的字符行 → 真实 `Cell` 行（补空白格、写宽字符的延续格、沿用样式）。
 fn to_cells(seg: &[(char, usize)], styles: &[CellStyle], cols: usize) -> Vec<Cell> {
     let cols = cols.max(1);
