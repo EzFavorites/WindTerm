@@ -198,6 +198,9 @@ pub(super) fn paint_body(
             &pair_cells,
             &segments,
             &bracket_colors,
+            // 本帧正文列数：整行底色 / 选区宽度与鼠标命中同一把尺子（M1）。
+            geom.cols,
         );
+
     }
 }

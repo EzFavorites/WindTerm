@@ -36,13 +36,19 @@ const SYMBOL_GAP: f32 = 2.0;
 const SYMBOL_COLS: f32 = 1.0;
 /// 折叠标记列（`▸`）占一格。与符号列同宽，开一列就是多一格。
 const FOLD_COLS: f32 = 1.0;
-/// 行号列最窄 3 格：`9` 后面还要留出 `10`、`100` 的位置，否则每进一位整列都会跳。
-const MIN_NUMBER_COLS: usize = 3;
-/// 行号列最宽 6 格（99 万行以后就让它自己截断，不再把正文挤没）。
-const MAX_NUMBER_COLS: usize = 6;
+/// 行号列**恒**预留的格数：位数不再参与宽度。
+///
+/// 原版口径（owner 在两张不同宽度的原版截图上实测）：同一窗口宽度下，输出行数
+/// 从 99 跨到 1000，正文列数与正文起点**不许动**。过去这里按位数预留
+/// `clamp(3, 6)` 格，于是跨过 999 时边栏多要一格，`cols` 与正文起点一起跳
+/// 一格——同一行输出、同一个窗口，列数却变了。
+///
+/// 修法是把位数从宽度里**拿掉**：恒按 6 格预留，行号始终右对齐到同一格
+/// （[`MarginMetrics::num_right`]）。代价是边栏固定多占一格，换「行数跨过千位
+/// 不再整屏重排」。6 位覆盖 999 999 行以内，再长就让它自己截断，不再把正文挤没。
+const NUMBER_RESERVE: usize = 6;
 
 /// 折叠列鼠标修饰键 → 折叠命令（纯函数，可单测）。
-///
 /// - Ctrl/Cmd：全部块的开关（无折 → FoldAll，已有折 → UnfoldAll）。
 /// - Alt（递归）/ Shift（同类型）：本仓块平坦无嵌套、无类型概念，上游语义没有
 ///   对应物——不假装支持，退回单块 ToggleAt。
@@ -60,6 +66,7 @@ pub(super) fn fold_cmd_for_modifiers(
 }
 
 /// 一次算好、逐行复用：每帧只构造一次，行循环里不再做几何判断。
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::ui) struct MarginMetrics {
     /// 整个边栏占多宽（像素）。0 = 一列都没开，投影层连预留都不留。
     pub width: f32,
@@ -70,15 +77,23 @@ pub(in crate::ui) struct MarginMetrics {
     sym_center: f32,
 }
 
-fn number_cols(last_line: i64) -> usize {
-    let n = last_line.max(0) as u64 + 1;
-    let digits = n.to_string().len();
-    digits.clamp(MIN_NUMBER_COLS, MAX_NUMBER_COLS)
+/// 行号列恒按 [`NUMBER_RESERVE`] 格预留，**与输出行数无关**。
+///
+/// 原版口径（owner 在两张不同宽度的原版截图上实测）：同一窗口宽度下，输出行数
+/// 从 99 跨到 1000，正文起点**不许动**。这里曾返回 `digits.clamp(3, 6)`，于是跨过
+/// 99 / 999 时预留少一位，`cols` 与正文起点一起跳一格——同一行输出、同一个窗口，
+/// 列数却变了。行号始终右对齐到 [`MarginMetrics::num_right`]，像素只随
+/// 「哪些列开着」变，不随输出行数变。
+fn number_cols() -> usize {
+    NUMBER_RESERVE
 }
 
 impl MarginMetrics {
-    /// `last_line` 是窗口里最后一个**绝对行号**，用来定行号列宽度。
-    pub(in crate::ui) fn new(m: &MarginState, cell_w: f32, last_line: i64) -> Self {
+    /// 边栏几何。`last_line` 是窗口里最后一个**绝对行号**；它**不再参与宽度**
+    /// （行号列恒按 [`NUMBER_RESERVE`] 格预留，见 [`number_cols`]），跨 999
+    /// 行时宽度不动，于是正文列数与正文起点都不动。参数留着是因为调用点
+    /// （`pane.rs` 与本文件的测试）已经在传，函数体里没有任何分支读它。
+    pub(in crate::ui) fn new(m: &MarginState, cell_w: f32, _last_line: i64) -> Self {
         if !m.any_column() {
             return Self {
                 width: 0.0,
@@ -94,7 +109,7 @@ impl MarginMetrics {
         if m.timestamp {
             x += (STAMP_COLS + GAP) * cell_w;
         }
-        let digits = if m.number { number_cols(last_line) } else { 0 };
+        let digits = if m.number { number_cols() } else { 0 };
         let num_right = x + digits as f32 * cell_w;
         if m.number {
             x += digits as f32 * cell_w + SYMBOL_GAP * cell_w;
@@ -555,29 +570,34 @@ mod tests {
     }
 
     #[test]
-    fn number_column_grows_in_three_cell_steps() {
-        // 9 行也要 3 格：否则第 10 行一出现，整列会整体右跳一格。
-        assert_eq!(number_cols(8), 3);
-        assert_eq!(number_cols(99), 3);
-        assert_eq!(number_cols(100), 3);
-        // 行号 = 绝对行号 + 1，所以 998 是第 999 行，仍是一位数三格。
-        assert_eq!(number_cols(998), 3);
-        assert_eq!(number_cols(999), 4);
-        assert_eq!(number_cols(1_000), 4);
-        // 极端长跑仍要留出正文。
-        assert_eq!(number_cols(10_000_000), MAX_NUMBER_COLS);
+    fn number_column_width_is_stable_across_row_count() {
+        // 原版口径（owner 在两张不同宽度的原版截图上实测）：同一窗口宽度下，输出行数
+        // 从 99 跨到 1000、再到 999 999，边栏宽度与正文起点**不许动**。
+        // 这一条就是把「列数随输出行数跳一格」钉死的地方。
+        let cell = 10.0;
+        let m = MarginState::default();
+        let narrow = MarginMetrics::new(&m, cell, 8);
+        assert_eq!(
+            MarginMetrics::new(&m, cell, 99),
+            narrow,
+            "跨 99 行不得跳一格"
+        );
+        assert_eq!(MarginMetrics::new(&m, cell, 1_000), narrow, "跨 999 行不得跳一格");
+        assert_eq!(MarginMetrics::new(&m, cell, 999_999), narrow, "六位行号不得再跳");
+        // 行号右边界恒等于 6 格预留的末端：右对齐基准不随行数动。
+        assert_eq!(narrow.num_right, narrow.stamp_x + 11.0 * cell + 6.0 * cell);
     }
 
     #[test]
     fn width_follows_enabled_columns() {
         let cell = 10.0;
         let mut m = MarginState::default();
-        // 默认开时间戳：0.5 留白 + 10 时间戳 + 1 间隙 + 行号 3 + 符号前间隙 2
-        // + 符号 1 + 右边距 1 = 18.5 格。
-        assert_eq!(MarginMetrics::new(&m, cell, 20).width, 185.0);
-        // 关掉时间戳省下 11 格：0.5 + 3 + 2 + 1 + 1 = 7.5 格。
+        // 默认开时间戳：0.5 留白 + 10 时间戳 + 1 间隙 + 行号 6 + 符号前间隙 2
+        // + 符号 1 + 右边距 1 = 21.5 格。
+        assert_eq!(MarginMetrics::new(&m, cell, 20).width, 215.0);
+        // 关掉时间戳省下 11 格：0.5 + 6 + 2 + 1 + 1 = 10.5 格。
         m.timestamp = false;
-        assert_eq!(MarginMetrics::new(&m, cell, 20).width, 75.0);
+        assert_eq!(MarginMetrics::new(&m, cell, 20).width, 105.0);
         // 只留 Blank 时仍有 1.5 格贴边留白：这一列是可见效果，不是空转开关。
         m.number = false;
         m.symbol = false;

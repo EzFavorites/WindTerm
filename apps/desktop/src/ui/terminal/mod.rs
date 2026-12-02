@@ -55,6 +55,10 @@ mod hover_anchor;
 /// `apply_cmd_with_blocks`，把 `pane.rs` 顶到 527 代码行（单文件上限 500）。
 /// 搬走的这一块本来就是自由函数，行为一行未改。
 /// 悬停浮层的纯几何：文本偏移 → 屏幕 cell 列（宽字符前缀不能偏列）。
+/// 终端网格的**唯一**尺寸计算点（纯函数，零 egui）：矩形 + 字体度量 + 边栏宽 +
+/// 滚动条宽 + 覆盖层高 → 本帧的 `cols` / `rows`。从 `pane.rs::draw_tab` 抽出，
+/// 判据才能不拉起 egui 与 PTY 直接喂矩形。见文件头不变式。
+mod grid_size;
 mod hover_hit;
 mod ip_hover;
 mod margin;

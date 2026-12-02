@@ -74,6 +74,7 @@ mod theme_json;
 pub mod graphics;
 pub mod tabs;
 pub mod vt;
+mod vt_reflow;
 pub mod width;
 
 #[cfg(test)]

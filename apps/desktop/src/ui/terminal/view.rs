@@ -319,7 +319,12 @@ pub fn paint_rows(
     pair_cells: &[(i64, usize)],
     segments: &[term_app::wrap::VisualRow],
     bracket_colors: &[(i64, usize, term_core::grid::Colour)],
+    // 本帧正文列数（`geom.cols`，来自 `grid_size` 唯一计算点）。与 `image.cols`
+    // 在稳态相等；resize 中间态里快照晚一帧，这一帧按**本帧目标**画，不按
+    // 旧快照猜——否则整行底色 / 选区宽度与鼠标命中不是同一把尺子。
+    cols: usize,
 ) {
+
     let active = selections.active_index();
     for (i, seg) in segments.iter().enumerate() {
         // `seg.line` 是 `image.lines` 的下标。取不到就跳过：段表与图像本该是同
@@ -383,7 +388,7 @@ pub fn paint_rows(
         // 宽度仍是**整行**（`image.cols`）而不是本段宽度：隔行底色是「这一行内容」
         // 的属性，不是「这一段」的属性；窄于网格时右侧会缺一块。
         if alt_row_bg && shades_row(line.row) {
-            let w = (image.cols as f32) * cell.x;
+            let w = (cols as f32) * cell.x;
             painter.rect_filled(
                 Rect::from_min_size(pos2(origin.x, y), Vec2::new(w, cell.y)),
                 0.0,
@@ -422,7 +427,7 @@ pub fn paint_rows(
         // 逻辑行占多段，按段循环时这里判「本段所属逻辑行 == 光标行」，于是
         // 光标行的所有段都铺底色。关软折时每段==一行，与旧行为逐像素相同。
         if caret_row == Some(line.row) {
-            let w = (image.cols as f32) * cell.x;
+            let w = (cols as f32) * cell.x;
             painter.rect_filled(
                 Rect::from_min_size(pos2(origin.x, y), Vec2::new(w, cell.y)),
                 0.0,

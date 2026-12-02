@@ -533,14 +533,100 @@ impl Terminal {
 
     // -------------------------------------------------------------- geometry
 
-    /// Resize the grid, keeping what is on screen anchored top-left, which is
-    /// what `window.autoAdjustRowsAndColumns` does in a conventional terminal.
+    /// Resize the grid.
+    ///
+    /// # 口径（2026-12 reflow）
+    ///
+    /// 主屏（非备用屏）在**列数变化**时走 [`vt_reflow::reflow`]：把历史 + 当前屏
+    /// 按续行表拼回逻辑行，再按新列数重新装箱。变窄**不丢内容**——被截掉的
+    /// 右半进 scrollback，变宽不错位（owner 实测：同一输出、84 列 6 显示行、
+    /// 106 列 5 显示行，逐字符相同）。备用屏不重折（`fit`，左上锚定），因为
+    /// 全屏程序（vim / less）自己管理布局，重排会把它正在画的框撕掉。
+    ///
+    /// 过去这里是左上角锚定拷贝：变窄直接丢可视行右半、变宽只补空白，同一份
+    /// 输出在两种宽度下文本不一样。
     pub fn resize(&mut self, cols: usize, rows: usize) {
-        let cols = cols.clamp(8, crate::config::MAX_COLS);
-        let rows = rows.clamp(2, crate::config::MAX_ROWS);
+        // 内核不再自行夹取：UI 侧（`grid_size`）是唯一的地板，夹完才把
+        // `(cols, rows)` 交给这里。这里只兜底防 0 / 溢出（单测直接调内核时
+        // 没有 UI 侧兜着）。
+        let cols = cols.clamp(1, crate::config::MAX_COLS);
+        let rows = rows.clamp(1, crate::config::MAX_ROWS);
         if cols == self.cols && rows == self.rows {
             return;
         }
+        if self.alt_screen {
+            self.resize_alt(cols, rows);
+            return;
+        }
+        if cols != self.cols {
+            self.reflow_to(cols, rows);
+        } else {
+            self.fit_rows(rows);
+        }
+    }
+
+    /// 主屏列数变化：经 [`vt_reflow::reflow`] 重排。
+    fn reflow_to(&mut self, cols: usize, rows: usize) {
+        let total = self.scrollback.len() + self.grid.len();
+        let mut rows_all: Vec<Vec<Cell>> = Vec::with_capacity(total);
+        let mut continued: Vec<bool> = Vec::with_capacity(total);
+        for (i, row) in self.scrollback.iter().enumerate() {
+            rows_all.push(row.clone());
+            continued.push(crate::grid::is_continued(&self.wrap_rows, i as i64));
+        }
+        // 主屏底部的空白填充行不是内容：它们只是屏幕的空余区，重排后由
+        // `reflow` 在末尾补回。若不过滤，重排后的溢出会被这些空行顶进
+        // scrollback，导致可见内容少一行。只裁掉「末尾、全默认、非续行」的行。
+        let mut grid_end = self.grid.len();
+        while grid_end > 0 {
+            let j = grid_end - 1;
+            let abs = (self.scrollback.len() + j) as i64;
+            if crate::grid::is_continued(&self.wrap_rows, abs) {
+                break;
+            }
+            if !self.grid[j].iter().all(|c| *c == Cell::default()) {
+                break;
+            }
+            grid_end -= 1;
+        }
+        for (j, row) in self.grid.iter().take(grid_end).enumerate() {
+            rows_all.push(row.clone());
+            let abs = (self.scrollback.len() + j) as i64;
+            continued.push(crate::grid::is_continued(&self.wrap_rows, abs));
+        }
+        let max_scrollback = self.max_scrollback;
+        let out = crate::vt_reflow::reflow(&rows_all, &continued, cols, rows, max_scrollback);
+
+        self.grid = out.screen;
+        self.scrollback = out.scrollback;
+        self.wrap_rows = out.wraps;
+        self.cols = cols;
+        self.rows = rows;
+        // 行号重映射：三张绝对行号表跟重排后的首行走。
+        out.map.apply(&mut self.cmd_marks);
+        out.map.apply(&mut self.row_times);
+        self.post_resize(cols, rows);
+    }
+
+    /// 主屏纯变高（列数没变）：只切网格行数，历史与续行表都不动。
+    ///
+    /// 过去 `resize` 的本体（左上锚定拷贝），现在只服务「行数变了、列数没变」。
+    /// 不重折：列宽没变，每条逻辑行的物理位置与折点都不该动。
+    fn fit_rows(&mut self, rows: usize) {
+        let cols = self.cols;
+        let mut next = Self::blank_grid(cols, rows);
+        for (r, row) in self.grid.iter().enumerate().take(rows) {
+            let copy = cols.min(self.cols).min(row.len());
+            next[r][..copy].copy_from_slice(&row[..copy]);
+        }
+        self.grid = next;
+        self.rows = rows;
+        self.post_resize(cols, rows);
+    }
+
+
+    /// 备用屏：左上锚定，不重折（全屏程序自己管布局）。
+    fn resize_alt(&mut self, cols: usize, rows: usize) {
         let mut next = Self::blank_grid(cols, rows);
         for (r, row) in self.grid.iter().enumerate().take(rows) {
             let copy = cols.min(self.cols).min(row.len());
@@ -550,19 +636,25 @@ impl Terminal {
         self.cols = cols;
         self.rows = rows;
         // 制表位表跟着新列数走：变宽补默认 8 的周期，变窄截断，`ESC H` 设过的位保留。
-        // 这里**只**同步表长度，不动上面的拷贝 / 重排主体。
         self.tab_stops.resize(self.cols);
         // 身份号随那一行走：拷下来的行保留原号，多出来的新行领新号。
         self.sync_row_tokens(rows);
-        if self.alt_screen {
-            self.top_margin = 0;
-            self.bottom_margin = rows - 1;
-        } else {
-            self.top_margin = self.top_margin.min(rows - 1);
-            self.bottom_margin = self.bottom_margin.min(rows - 1);
-            if self.top_margin >= self.bottom_margin {
-                self.reset_region();
-            }
+        self.top_margin = 0;
+        self.bottom_margin = rows - 1;
+        self.cursor_row = self.cursor_row.min(rows - 1);
+        self.cursor_col = self.cursor_col.min(cols - 1);
+        if let Some((r, c, pen)) = self.saved.take() {
+            self.saved = Some((r.min(rows - 1), c.min(cols - 1), pen));
+        }
+        self.wrap_pending = false;
+    }
+
+    /// resize 后共同的口径：卷动区、光标、保存光标。
+    fn post_resize(&mut self, cols: usize, rows: usize) {
+        self.top_margin = self.top_margin.min(rows - 1);
+        self.bottom_margin = self.bottom_margin.min(rows - 1);
+        if self.top_margin >= self.bottom_margin {
+            self.reset_region();
         }
         self.cursor_row = self.cursor_row.min(rows - 1);
         self.cursor_col = self.cursor_col.min(cols - 1);
@@ -2684,3 +2776,7 @@ mod margin_data_tests {
         assert_eq!(far.cursor, None);
     }
 }
+
+#[cfg(test)]
+#[path = "vt_resize_tests.rs"]
+mod resize_tests;
