@@ -71,6 +71,8 @@ pub mod tunnel;
 pub mod theme;
 mod theme_font;
 mod theme_json;
+pub mod graphics;
+pub mod tabs;
 pub mod vt;
 pub mod width;
 
