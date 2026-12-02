@@ -67,6 +67,26 @@ impl TerminalType {
         }
     }
 
+    /// 最大颜色数（调色板项数；24 位真彩色按 `1 << 24` 计）。
+    ///
+    /// 用于 `COLORTERM` 门控：0 色（无颜色）、4 色（Sixel 调色板）、8 色
+    /// 都不设 `COLORTERM`；256 色及以上（含真彩色）设 `COLORTERM=truecolor`。
+    ///
+    /// 与 [`Self::colors`] 的分工：`colors` 是能力位（早期 VT 一律 8），
+    /// `max_colours` 按机型细化——VT52/220/320 单色、VT340/420/520 的 Sixel
+    /// 调色板只有 4 色、现代 xterm / screen / linux 支持真彩色。
+    pub fn max_colours(self) -> usize {
+        match self {
+            // 无颜色：最原始的机型与 `dumb`。
+            Self::Vt52 | Self::Vt220 | Self::Vt320 | Self::Dumb => 0,
+            // 早期 ANSI：8 色。
+            Self::Vt100 | Self::Vt102 | Self::Ansi | Self::Tty => 8,
+            // Sixel 机型：4 色调色板。
+            Self::Vt340 | Self::Vt420 | Self::Vt520 => 4,
+            // 现代终端：256 色 / 真彩色。
+            Self::Linux | Self::Screen | Self::Screen256 | Self::Xterm | Self::Xterm256 => 1 << 24,
+        }
+    }
     /// 是否支持 DEC 私有模式（`CSI ? Ps h/l`）。VT52 家族只认自己的语法，
     /// `dumb` / `tty` 什么都不认。
     pub fn has_dec_private_modes(self) -> bool {
