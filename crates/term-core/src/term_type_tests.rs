@@ -88,3 +88,30 @@ fn capability_bits_match_the_type_tables() {
     assert_eq!(TerminalType::Vt100.colors(), 8);
     assert_eq!(TerminalType::Dumb.colors(), 0);
 }
+
+#[test]
+fn max_colours_pins_every_type() {
+    // 无颜色：最原始机型与 dumb。
+    for t in [TerminalType::Vt52, TerminalType::Vt220, TerminalType::Vt320, TerminalType::Dumb] {
+        assert_eq!(t.max_colours(), 0, "{} 该无颜色", t.as_str());
+    }
+    // 早期 ANSI：8 色。
+    for t in [TerminalType::Vt100, TerminalType::Vt102, TerminalType::Ansi, TerminalType::Tty] {
+        assert_eq!(t.max_colours(), 8, "{} 该 8 色", t.as_str());
+    }
+    // Sixel 机型：4 色调色板。
+    for t in [TerminalType::Vt340, TerminalType::Vt420, TerminalType::Vt520] {
+        assert_eq!(t.max_colours(), 4, "{} 该 4 色", t.as_str());
+    }
+    // 现代终端：真彩色。
+    for t in [
+        TerminalType::Linux,
+        TerminalType::Screen,
+        TerminalType::Screen256,
+        TerminalType::Xterm,
+        TerminalType::Xterm256,
+    ] {
+        assert_eq!(t.max_colours(), 1 << 24, "{} 该真彩色", t.as_str());
+    }
+}
+
