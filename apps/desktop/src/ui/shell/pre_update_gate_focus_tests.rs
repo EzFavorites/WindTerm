@@ -34,7 +34,7 @@ impl ByteRec {
     }
 }
 
-impl term_runtime::channel::TermChannel for ByteRec {
+impl term_io::channel::TermChannel for ByteRec {
     fn drain(&mut self) -> Vec<u8> {
         Vec::new()
     }
@@ -81,7 +81,7 @@ fn key_event_mods(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
 /// 带字节记录通道的窗口：一帧真 `draw`（含前置门控），方向键字节可读。
 fn byte_window(ctx: &egui::Context, rec: &std::sync::Arc<ByteRec>) -> TerminalWindow {
     let pool = std::sync::Arc::new(term_session::SessionPool::new());
-    let ch = Box::new((**rec).clone()) as Box<dyn term_runtime::channel::TermChannel>;
+    let ch = Box::new((**rec).clone()) as Box<dyn term_io::channel::TermChannel>;
     let tab = crate::ui::terminal::make_tab_with_channel(
         &pool,
         term_core::session::SessionConfig::new(term_core::session::Protocol::Shell),
