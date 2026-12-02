@@ -35,6 +35,7 @@ use term_core::session_runtime::{
     WaitMatch, WaitRegistration,
 };
 use term_core::vt::Terminal;
+use term_core::keys::KeyPolicy;
 use term_core::session::{Protocol, SessionConfig};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -905,6 +906,9 @@ fn start(
     // charset 的唯一来源是这条会话的 `SessionConfig.charset`；解码器状态
     // （跨 chunk 的半个多字节）跟着监管线程走，不引入第二套配置。
     let decoder = CharsetDecoder::new(&config.charset);
+    // 键盘配置在**开起来时**定型：会话页改了配置要重开会话才生效，与初始 DEC 模式
+    // 同一条口径（不中途改编码）。`config` 会被下面的线程闭包拿走，所以先取出来。
+    let key_policy = KeyPolicy::new(config.backspace_sends, config.delete_sends);
 
     if let Err(e) = std::thread::Builder::new()
         .name(format!("zterm-supervisor-{id}"))
@@ -973,6 +977,7 @@ fn start(
             alive: true,
             exit_status: None,
             exit_kind: ExitKind::Unknown,
+            key_policy: key_policy,
         },
         log: LogStatus::default(),
         clipboard_requests: Vec::new(),
