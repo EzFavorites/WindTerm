@@ -59,6 +59,10 @@ mod hover_hit;
 mod ip_hover;
 mod margin;
 mod marks;
+/// 纵向六段布局的唯一权威（时间戳 / 行号 / 折叠 / 正文 / 软换行 / 滚动条）。
+/// 所有渲染器只读它，不再各自算宽度——那正是「滚动条不贴边 / 正文铺到滚动条 /
+/// 软折钩子被压」三类漂移的根源。
+mod terminal_layout;
 /// 上一条的**绘制**：`Mark` → `painter` 调用（空格点、Tab 箭头、参考线、`$`、折行勾）。
 mod marks_paint;
 /// 叠层标记的段内夹取（软折后按段而不按 `lines` 下标）。
