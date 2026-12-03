@@ -55,6 +55,10 @@ mod hover_anchor;
 /// `apply_cmd_with_blocks`，把 `pane.rs` 顶到 527 代码行（单文件上限 500）。
 /// 搬走的这一块本来就是自由函数，行为一行未改。
 /// 悬停浮层的纯几何：文本偏移 → 屏幕 cell 列（宽字符前缀不能偏列）。
+/// 终端网格的**唯一**尺寸计算点（纯函数，零 egui）：矩形 + 字体度量 + 边栏宽 +
+/// 滚动条宽 + 覆盖层高 → 本帧的 `cols` / `rows`。从 `pane.rs::draw_tab` 抽出，
+/// 判据才能不拉起 egui 与 PTY 直接喂矩形。见文件头不变式。
+mod grid_size;
 mod hover_hit;
 mod ip_hover;
 mod margin;
@@ -66,6 +70,12 @@ mod overlay_segments;
 /// 终端键盘落地：`pub(in crate::ui)` 让抢占回归测试复用生产同一条
 /// 「用户按键 → P0 抢占 → 写会话」漏斗，而不是另写一份假路径。
 pub(in crate::ui) mod pane;
+/// 终端键盘漏斗的纯键名映射与字节决策（`pane.rs` 用它转 `egui::Key`）。
+/// 拆出是因为 `pane.rs` 已 469 代码行、贴着上限；这里零 `egui` 状态，可单测。
+mod pane_keys;
+#[cfg(test)]
+#[path = "pane_keys_tests.rs"]
+mod pane_keys_tests;
 /// 正文**二选一**：字符网格（`view::paint_rows`）还是 hex 转储（`bin::paint`），
 /// 含 `Text ▸ Highlight Caret Line` 那个视口行号的算法。
 ///

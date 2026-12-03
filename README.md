@@ -8,7 +8,7 @@ WindTerm 是一个桌面终端工作台：左边是会话树和文件面板，�
 
 支持本地 Shell、SSH、Telnet、TCP、串口和独立 SFTP 会话。SSH 会话上可以直接开
 文件面板传文件，不必再连一次；SSH / Telnet / TCP 可以走 HTTP 或 SOCKS5 代理，
-也可以配跳板链和三类端口转发。当前版本 **v0.0.1-beta5b**。
+也可以配跳板链和三类端口转发。当前版本 **v0.0.1-beta5c**。
 
 > 本文只写已经实现的行为。命令面规模请用 `term-desk capability` 现算
 > （写作时实测 262 条命令 / 258 已接线 / 4 置灰）；测试数量以 `cargo test`
@@ -44,12 +44,12 @@ WindTerm 是一个桌面终端工作台：左边是会话树和文件面板，�
 | Windows（x86_64） | `WindTerm-<ver>-windows-x86_64.msi` | 安装器（开始菜单快捷方式） |
 | Windows（x86_64） | `WindTerm-<ver>-windows-x86_64.zip` | 便携包：`WindTerm.exe` + 说明书 |
 
-`<ver>` 取自 `apps/desktop/Cargo.toml`，按当前版本为 `0.0.1-beta5b`。
+`<ver>` 取自 `apps/desktop/Cargo.toml`，按当前版本为 `0.0.1-beta5c`。
 每个文件都附带同名 `.sha256`，例如：
 
 ```sh
-shasum -a 256 -c WindTerm-0.0.1-beta5b-macos-aarch64.dmg.sha256
-# Linux：sha256sum -c WindTerm-0.0.1-beta5b-linux-x86_64.deb.sha256
+shasum -a 256 -c WindTerm-0.0.1-beta5c-macos-aarch64.dmg.sha256
+# Linux：sha256sum -c WindTerm-0.0.1-beta5c-linux-x86_64.deb.sha256
 ```
 
 macOS 构建是 ad-hoc 签名，没有公证，首次启动会被 Gatekeeper 拦下：
@@ -231,6 +231,14 @@ macOS 上是 Command，Windows / Linux 上归一为 Ctrl；设置里可以改绑
   大多数页改的是**新会话默认值**，不追溯已打开的标签。
 - 偏好、会话库、布局、保险库、日志、脚本都放在同一个 profile 目录里，便于整体
   备份或搬走：
+
+- **终端类型真的改变按键字节**：新建 / 编辑会话的 `Terminal ▸ Mode ▸ Terminal type`
+  下拉（`xterm-256color` / `vt52` / `vt100` / `vt220` / `vt420` 等 16 项）决定这一端
+  发出的功能键、方向键与小键盘字节——选了 `vt52` 方向键是 `ESC A`、选了 `vt420`
+  F5 是 `ESC [ 17 ~`，不再一律发 xterm 的 `ESC O A` / `ESC [ 15 ~`。`DECCKM`
+  （方向键 Normal / Application）与 `DECNKM`（小键盘 Normal / Application）都真正
+  接线：`ESC =` / `ESC >` 与 `CSI ? 1 h/l` 一样由内核维护，`Terminal ▸ Mode ▸
+  Numeric keypad mode` 不再是装饰品。
 
   | 平台 | 目录 |
   | --- | --- |

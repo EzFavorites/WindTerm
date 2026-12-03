@@ -89,7 +89,7 @@ pub(super) fn pointer_selection(
     // 不再选词 / 选对，单击与拖动照旧。
     double_click_enabled: bool,
 ) {
-    let image_cols = image.cols.max(1);
+    let image_cols = geom.cols.max(1);
     // 鼠标命中用的段表，与正文 / margin 同一口径：软折开时屏幕行 ≠ 逻辑行，
     // 屏幕第 n 行要经段表反查内容 (行, 列)。关软折时段表恒等，与旧行为逐像素相同。
     let segments = term_app::wrap::segments_for_wrap(image, wrap_cfg);

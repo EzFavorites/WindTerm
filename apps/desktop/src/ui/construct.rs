@@ -222,6 +222,7 @@ impl TerminalWindow {
                 dns_over_proxy: true,
                 initial_auto_wrap: true,
                 initial_cursor_keys_application: false,
+                initial_application_keypad: false,
                 backspace_sends: 0,
                 delete_sends: 0,
                 alt_modifier_sends: 0,
@@ -358,6 +359,7 @@ impl TerminalWindow {
             drag_released_this_frame: false,
             restore_focus: false,
             restore_focus_shell: false,
+            pane_focus_id: None,
             pending_select: None,
             find_input: String::new(),
             palette_input: String::new(),
@@ -503,6 +505,7 @@ impl TerminalWindow {
             // 地址栏浮层出厂关闭（没有任何锚点、没有待显示的报错）。
             // `recent` 也留空——它每次打开时从 `prefs.json` 读一次。
             address: crate::ui::address::AddressBar::new(),
+            session_property: None, // ⓘ 属性浮层出厂关着
             // D6：引导状态机出厂「关着、停在 Welcome、零探测结果」。
             // 探测要读文件（IO），所以不在这里做——由 `init ` 的
             // `open_onboarding ` 一次性完成，且只在真的要显示时才做。

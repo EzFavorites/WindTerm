@@ -285,34 +285,13 @@ fn a_local_shell_tab_shows_its_command_instead_of_an_empty_host() {
 // 地址栏是唯一一个把 `TextEdit` 抢焦点 + `Frame` + `Area` + 菜单按钮叠在一起
 // 的浮层，纯逻辑测试一条都覆盖不到它——而它一旦在运行期炸，症状是整窗崩掉。
 
-/// 跑 `frames` 帧 `draw_address_bar`，返回最后一帧的形状数。
-///
-/// 第一帧是 `Area` 的 sizing pass（形状全被换成 `Noop`），所以至少要跑两帧
-/// 才量得到真内容（与 `harness.rs` 模块文档第 1 条同一个坑）。
-fn frames_of_address_bar(win: &mut crate::ui::TerminalWindow, frames: usize) -> usize {
-    let ctx = win.ctx.clone();
-    let mut shapes = 0;
-    for _ in 0..frames {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1280.0, 800.0),
-            )),
-            ..Default::default()
-        };
-        let out = ctx.run(input, |ctx| win.draw_address_bar(ctx));
-        shapes = out.shapes.len();
-    }
-    shapes
-}
-
 #[test]
 fn a_closed_address_bar_paints_nothing() {
     // 默认关闭时**一个形状都不许画**：五张整窗视觉基线靠这条保持不动。
     let ctx = egui::Context::default();
     let pool = std::sync::Arc::new(term_session::SessionPool::new());
     let mut win = crate::ui::lifecycle_test_support::window_with(pool, &ctx, Vec::new());
-    assert_eq!(frames_of_address_bar(&mut win, 2), 0);
+    assert_eq!(super::focus_gate_tests::frames_of_address_bar(&mut win, 2), 0);
 }
 
 #[test]
@@ -332,7 +311,7 @@ fn an_open_address_bar_paints_input_and_rows() {
     win.address.recent = vec!["ssh://1.2.3.4:22".to_string()];
     win.address.candidates_open = true;
     assert!(
-        frames_of_address_bar(&mut win, 2) > 0,
+        super::focus_gate_tests::frames_of_address_bar(&mut win, 2) > 0,
         "候选展开后两帧一个形状都没画——候选行没出来"
     );
 
@@ -341,6 +320,9 @@ fn an_open_address_bar_paints_input_and_rows() {
     win.address.state.input = prefilled.to_string();
     win.address.candidates_open = false;
     warm_tool_row(&ctx, &mut win);
+    // owner 实拍回归：蓝框方角、从面板左缘起、包含 ⓘ（判据在 focus_gate_tests）。
+    let shapes = frame_of_tool_row(&ctx, &mut win, Vec::new());
+    super::focus_gate_tests::assert_active_frame_covers_info(&shapes);
     let input_id = egui::Id::new(super::ADDRESS_INPUT_ID);
     let full_selection = |ctx: &egui::Context| -> bool {
         let len = prefilled.chars().count();
@@ -362,7 +344,7 @@ fn an_open_address_bar_paints_input_and_rows() {
 
     // 工具栏右端 `▾`：候选列表的**唯一**开关。
     warm_tool_row(&ctx, &mut win);
-    let shapes_closed = frames_of_address_bar(&mut win, 2);
+    let shapes_closed = super::focus_gate_tests::frames_of_address_bar(&mut win, 2);
     let mut clicked_candidates = false;
     // 只扫 ▾ 那一颗（panel.right()-11）：从 1180 起会先点到 `>` 并把地址栏收起。
     'candidates: for xi in 0..10 {
@@ -375,7 +357,7 @@ fn an_open_address_bar_paints_input_and_rows() {
     }
     assert!(clicked_candidates, "工具栏右端 ▾ 没有展开候选列表");
     assert!(
-        frames_of_address_bar(&mut win, 2) > shapes_closed,
+        super::focus_gate_tests::frames_of_address_bar(&mut win, 2) > shapes_closed,
         "展开后没有画出候选行（彩色图标 / switch to tab / connect 都没出现）"
     );
     let rows_src = include_str!("rows.rs");
@@ -395,7 +377,7 @@ fn an_open_address_bar_paints_input_and_rows() {
         egui::pos2(20.0, 120.0),
         egui::vec2(520.0, 26.0),
     ));
-    frames_of_address_bar(&mut win, 2);
+    super::focus_gate_tests::frames_of_address_bar(&mut win, 2);
     warm_tool_row(&ctx, &mut win);
     let tabs_before = win.tabs.len();
     let mut clicked_go = false;
@@ -426,7 +408,7 @@ fn frame_of_tool_row(
     ctx: &egui::Context,
     win: &mut crate::ui::TerminalWindow,
     events: Vec<egui::Event>,
-) {
+) -> Vec<egui::epaint::Shape> {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -435,13 +417,16 @@ fn frame_of_tool_row(
         events,
         ..Default::default()
     };
-    // `FullOutput` 是 `#[must_use]`，这里只关心它引起的副作用（窗口字段被改）。
     // 用真实的 `TopBottomPanel`（而不是整屏 `CentralPanel`）跑工具行：否则
     // `ui.max_rect()` 会高 784 点，面包屑右端那两颗方形按钮落到屏幕中部，
     // 测试点到的就只是面板热区，永远点不到按钮。
-    let _ = ctx.run(input, |ctx| {
+    ctx.run(input, |ctx| {
         egui::TopBottomPanel::top("test_tool_row").show(ctx, |ui| win.draw_pane_tools(ui));
-    });
+    })
+    .shapes
+    .into_iter()
+    .map(|clipped| clipped.shape)
+    .collect()
 }
 
 /// 在地址栏浮层上按一下再松开（两帧）。
@@ -498,7 +483,7 @@ fn pointer(pos: egui::Pos2, pressed: Option<bool>) -> egui::Event {
 /// 面板段里一个「既不在抓手/左端四控件、也不在右端三颗、还避开了输入框」
 /// 的点：地址行整块都是 TextEdit，点文字区会抢走拖动。
 fn panel_point() -> egui::Pos2 {
-    egui::pos2(132.0, 13.0)
+    egui::pos2(200.0, 13.0)
 }
 
 #[test]

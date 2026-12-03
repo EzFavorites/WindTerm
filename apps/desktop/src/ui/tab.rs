@@ -37,6 +37,9 @@ pub struct Tab {
     pub(in crate::ui) config: SessionConfig,
     /// 只读屏幕快照，由 [`Tab::poll`] 更新。
     pub snapshot: GridSnapshot,
+    /// 本 tab 的终端类型（`TERM` 值对应的能力集）。会话配置的 `term` 建标签时
+    /// 定格，之后不再变（`TerminalType` 决定这一端的按键预设与 DA 应答档位）。
+    pub(in crate::ui) term_type: term_core::term_type::TerminalType,
     /// 最近一次按范围请求的只读事实窗口（回看/选区/搜索共用通道）。
     /// 此后它是回看时的渲染来源。
     pub screen: Option<ScreenImage>,
@@ -255,6 +258,12 @@ pub struct Tab {
     pub(in crate::ui) pending_intents: Vec<crate::ui::terminal::trigger_dispatch::FrameIntent>,
     /// 上次收到输出的时间戳（Unix 秒），供 `Signal::Idle` 计算安静时长。
     pub(in crate::ui) last_output_secs: Option<u64>,
+    /// 最近一次**连上**的时刻（Unix 秒，与 `last_output_secs` 同口径）。
+    ///
+    /// 与 `just_connected` 分工：后者是一次性边沿，会被
+    /// `take_just_connected()` 取走清掉；这里必须**持续保留**到 ⓘ 属性浮层
+    /// 打开（浮层还要算 Elapsed Time）。断开时不清——原版保留最后一次连接时间。
+    pub(in crate::ui) connected_at: Option<u64>,
     /// 上一帧会话是否存活。仅用于在 `poll` 里检测 Connect / Disconnect 跳变——
     /// 跳变时 reset 求值器，保证「重连后 Connect 再次触发、断开后 Disconnect 再次触发」。
     pub(in crate::ui) was_live: bool,

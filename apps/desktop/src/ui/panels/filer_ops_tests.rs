@@ -202,6 +202,19 @@ fn filer_footer_hover_never_advertises_unbound_function_keys() {
     let (_, over, _) = filer_footer_layout(FOOT_MIN_W - 40.0, text_w);
     assert!(over, "比最小宽度还窄时也要折叠，不能硬挤");
 
+    // 悬停灰底：宽 16、高底栏减 2pt、与图标同心，颜色/圆角按原版钉死。
+    let foot = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(260.0, 20.0));
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(foot.right() - 27.0, foot.center().y),
+        egui::Vec2::splat(FOOT_BTN_W),
+    );
+    let bg = footer_hover_rect(icon.center(), foot.height());
+    assert_eq!(bg.width(), FOOT_BTN_W);
+    assert_eq!(bg.height(), foot.height() - 2.0);
+    assert_eq!(bg.center(), icon.center());
+    assert_eq!(FOOT_HOVER_BG, egui::Color32::from_rgb(0x44, 0x44, 0x44));
+    assert_eq!(FOOT_HOVER_ROUNDING, 4.0);
+
     // 同一条底栏的三颗图标已迁到注册中心：每颗都有生成折线，paint 不会拿到空集合。
     let boxed = egui::Rect::from_center_size(
         egui::Pos2::ZERO,

@@ -3,11 +3,40 @@
 //! 从 `ui/mod.rs` 拆出（2026-11-05）；又把「构造 tab / 算事实窗口」
 //! 搬到 `ui/terminal_setup.rs`（单文件 ≤ 450 行）。**只搬代码，不改行为**——
 //! 五张视觉基线逐字节一致是这次拆分唯一的判据。
+//!
+//! # 终端里方向键该干什么（焦点归属口径）
+//!
+//! 终端**持有焦点**且没有浮层 / 没有补全候选弹层可见时，↑↓←→ 一律送 PTY
+//! （编码按当前 DECCKM 档位，归 `term_core::keys`）。egui 0.29 默认把方向键当
+//! 「焦点跳转」用，而终端 pane 没有 `EventFilter` 时，按 ↑ 的那一帧帧末
+//! `Focus::end_pass` 会把焦点换到锥内最近的 focusable 控件（标签条 / 工具行 /
+//! 快捷栏 / 状态栏 / 地址栏 / tmux 面板按钮）；下一帧起 `resp.has_focus()` 为假，
+//! 整块键盘被跳过——连字母也不再进 PTY。所以这里给 pane 设
+//! [`egui::EventFilter`]，把方向键 / Tab / Esc 锁在终端里：
+//!
+//! - 补全候选**真的可见**时：↑↓ = 选候选、Tab = 接受、Esc = 关闭；
+//!   关闭后同一帧起 ↑↓ 回到 PTY（见 `completion_popup`）。
+//! - Shift+方向键 = 外壳选择手势，不送 PTY（`select::key_to_op`，保留）。
+//! - Alt+↑/↓ = 切 tmux pane（出厂两段键，`shortcut_map.rs`，保留）。
+//! - 有浮层（palette / goto / center / shortcuts / tmux / lock / 模态对话框）时
+//!   方向键归浮层，不送 PTY（保留）。
+//!
+//! `tab: true`：终端里 Tab 是发 `\t` 的手段，也应是唯一的手动焦点通道之外的
+//! 行为——egui 的焦点导航只剩鼠标可用，终端因此完整拥有自己的键盘。
+//! `escape: true`：终端里的 Esc 是字节 `\x1b`；egui 默认把 Esc 当「放弃焦点」，
+//! 锁上它后 Esc 归终端，不再同时清掉焦点（与其它 shell 语义一致）。
+//! `vertical_arrows` / `horizontal_arrows`：方向键必须锁——这是本修复的主体。
+//!
+//! egui 的 `set_focus_lock_filter` 只在**上一帧也持有焦点**时生效
+//! （`memory/mod.rs` 的 `had_focus_last_frame` 门），所以必须每帧在
+//! `has_focus()` 时补设：点击那一帧设的过滤下一帧才被 `begin_pass` 读到，
+//! 不每帧补设，按住方向键到第三帧仍会被跳走。
 
 use crate::ui::*;
 use super::tab_slot::{line_cache, selection_text_mut, selection_text_ref, tab_of, TabSlot};
 use super::completion_popup;
 use super::{bin, ensure_view, margin, select};
+use super::grid_size;
 use super::pane_click_gate;
 // 正文二选一与正文之后的叠层各自成文件（单文件 500 行上限）。
 // 两个都是**自由函数**——`draw_tab` 手上握着借自 `self.tabs` 的 `&mut Tab`，
@@ -58,6 +87,32 @@ pub(in crate::ui) fn send_user_key_bytes(tab: &Tab, key_bytes: &[u8]) {
     // 规则 / API 写许可作废并被计数留痕，键盘字节随后落地。
     crate::ui::trigger_intents::user_key_preempt(tab);
     tab.write(key_bytes);
+}
+
+/// 给终端 pane 锁 egui 焦点：方向键 / Tab / Esc 不再被 egui 拿去当焦点跳转。
+///
+/// 终端有三个 surface 都画同一种 focusable 区域（主 pane、分屏叶子、Shell 面板），
+/// 但它们**都走 [`TerminalWindow::draw_tab`] 的同一条 [`egui::Response`]**——所以
+/// 设过滤收在这一个函数里，三个 surface 自动都覆盖，不散落。
+///
+/// egui 0.29 的 `Memory::set_focus_lock_filter` 要求目标 `id` 在**上一帧**也持有
+/// 焦点才把过滤写进 `focused_widget`（否则 `had_focus_last_frame` 为假，直接忽略）。
+/// 因此必须每帧在 `has_focus()` 时调用：点击帧设的过滤下一帧的 `begin_pass` 才
+/// 能读到。这正是「按住方向键连续移动」能维持的原因——每一帧都补一次。
+pub(in crate::ui) fn lock_terminal_focus(ui: &egui::Ui, resp: &egui::Response) {
+    if !resp.has_focus() {
+        return;
+    }
+    let filter = egui::EventFilter {
+        vertical_arrows: true,
+        horizontal_arrows: true,
+        // Tab 在终端里发 `\t`；egui 里 Tab 是唯一的手动焦点跳转键，锁上后
+        // 焦点导航只剩鼠标（终端拥有自己的整块键盘）。
+        tab: true,
+        // Esc 在终端里是 `\x1b`；egui 默认把 Esc 当「放弃焦点」通道，锁上。
+        escape: true,
+    };
+    ui.ctx().memory_mut(|m| m.set_focus_lock_filter(resp.id, filter));
 }
 
 impl TerminalWindow {
@@ -149,34 +204,48 @@ impl TerminalWindow {
         // owner 的绑定在 recompute 的 state.update 里做；切标签后的第一帧
         // 若只有方向键，旧 owner 会让 is_visible 为 false，不会误接受候选。
 
-        // Compute cols and rows based on available rect size and measured font metrics
-        let cell_w = self.fonts.cell_w.max(4.0);
-        let cell_h = self.fonts.cell_h.max(8.0);
-        let avail_h = (rect.height() - GRID_PAD * 2.0).max(cell_h * 4.0);
-        let rows = (avail_h / cell_h) as usize;
-        let rows = rows.clamp(2, term_core::config::MAX_ROWS);
-        // margin 先占位，再算列数。顺序反了就会出现「pty 以为最后 6 格能用、
-        // 其实被边栏压住」——那 6 列写进去的内容用户永远看不到。
+        // 网格尺寸只在这一处算：矩形 + 字体度量 + 边栏 + 滚动条 → `cols` / `rows`。
+        // 三样同源（见 `grid_size.rs` 不变式），过去这里与 `vt::resize` 各有一组
+        // clamp 地板（UI 2 列 / `cell_w*10` vs 内核 8 列），两套数分家的根就在那。
+        let cell_w = self.fonts.cell_w.max(grid_size::MIN_CELL_W);
+        let cell_h = self.fonts.cell_h.max(grid_size::MIN_CELL_H);
+
+        // 行数不依赖 margin：先算行数才能知道「最后一行」的绝对行号（边栏位数
+        // 已与行号解耦，见 `margin.rs` 的 `NUMBER_RESERVE`），再算边栏宽、再算列数。
+        let rows = grid_size::rows_for(rect.height(), cell_h, 0.0);
         let margin_state = self.view.margin;
         let last_line = tab.snapshot.history as i64 + rows as i64;
         let margin_met = margin::MarginMetrics::new(&margin_state, cell_w, last_line);
-        let avail_w = (rect.width() - GRID_PAD * 2.0 - margin_met.width).max(cell_w * 10.0);
-        let cols = (avail_w / cell_w) as usize;
-        let cols = cols.clamp(2, term_core::config::MAX_COLS);
-        // hex 的列数按窗宽夹一次，**只算这一次**：滚轮（字节视口）、复制、绘制
-        // 三处各算一次的话，边界上必然对不上（滚动按 16 列、绘制按 24 列，
-        // 于是滚一屏会跳几行）。`32 Columns` 配 `base 2` 一行近 2000px，
-        // 不夹就会画到右边的 Diff / Session 面板上。
-        //
-        // 参数取自**活动标签自己的** `hex`（`View ▸ Hex *` 只改它，不落盘）：
-        // 同一个窗口里两个标签可以各排各的。
+        let scrollbar_w = if bin { 0.0 } else { grid_size::SCROLLBAR_W };
+        let cols = grid_size::cols_for(rect.width(), cell_w, margin_met.width, scrollbar_w);
+        // 可用宽 / 高：供 hex 夹取与 bin 视口、复制共用。与 `cols` / `rows`
+        // 同一份扣减（滚动条从正文里扣），三处不再各写一遍。
+        let soft_wrap_w = if scrollbar_w > 0.0 { cell_w } else { 0.0 };
+        let avail_w = (rect.width() - GRID_PAD * 2.0 - margin_met.width - scrollbar_w - soft_wrap_w).max(0.0);
+        let avail_h = (rect.height() - GRID_PAD * 2.0).max(cell_h * 2.0);
         let hex = tab.hex.fitted(cell_w, avail_w);
 
         // 控制面内部按尺寸去重，每帧调用也安全。
-        tab.resize(cols, rows);
+        // M2：字体没量到（首帧，`fonts.measure_once` 之前 cell_w 还是占位 7.8×16）
+        // 就**不 resize PTY**——用占位值 resize 一次，程序输出会按错误的行列
+        // 排一版，实测少 3 行。推迟到量到的那一帧再 resize，首帧就按真实度量。
+        if self.fonts.measured() {
+            tab.resize(cols, rows);
+        }
+
+        let start_x = rect.min.x + GRID_PAD + margin_met.width;
+        let start_y = rect.min.y + GRID_PAD;
+        let cell = Vec2::new(cell_w, cell_h);
+        let geom = GridGeom { start: egui::pos2(start_x, start_y), cell, rows, cols };
 
         // Allocate interactive area for the terminal so it receives keyboard focus
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        // 记下本帧画出的终端 surface id：帧首的 `handle_global_shortcuts` 靠它
+        // 判断「终端有焦点」——`Text.LineUp`/`Text.LineDown` 与 egui 焦点跳转
+        // 不许在终端有焦点时抢走 ↑/↓。分屏 / Shell 面板最后画的那个 surface
+        // 覆盖前一个，但只有真正 `has_focus` 的才算（见 `dispatchable` 判据），
+        // 所以这里总是记，判断方再对照 `ctx.memory.focused()`。
+        self.pane_focus_id = Some(resp.id);
         if resp.clicked() || resp.gained_focus() {
             resp.request_focus();
             // 分屏时点哪个窗格，哪个就是活动标签（键盘随之过去）。
@@ -202,6 +271,14 @@ impl TerminalWindow {
         if focus_back {
             resp.request_focus();
         }
+
+        // 锁 egui 焦点：方向键 / Tab / Esc 归终端，不再被 egui 拿去跳焦点。
+        // 必须在 `request_focus()` 之后调——`set_focus_lock_filter` 只认「上一帧
+        // 已持有焦点」的 id，本帧刚拿到的会被忽略（下一帧 `has_focus()` 补上）。
+        // 每帧补设是为了「按住方向键连续移动」：过滤只存进当前帧的
+        // `focused_widget`，不补就丢。这一行同时覆盖主 pane、分屏叶子与
+        // Shell 面板——它们都走同一条 `draw_tab` 的同一个 `resp`。
+        lock_terminal_focus(ui, &resp);
 
         // 视觉基线夹具：行列已知后才能构造画面，所以在这里一次性结算。
         // 只结算在活动窗格上，分屏时不重复注入。2026-11-15：也只给
@@ -377,12 +454,6 @@ impl TerminalWindow {
         }
         let image = &tab.view;
 
-        let start_x = rect.min.x + GRID_PAD + margin_met.width;
-        let start_y = rect.min.y + GRID_PAD;
-        let cell = Vec2::new(cell_w, cell_h);
-        // 本帧的窗格几何算一次、三处共用（手势 / 正文 / 叠层）。三份各写一遍
-        // 字面量时，改一处漏两处就是「标记与字形错开半格」那一类像素回归。
-        let geom = GridGeom { start: egui::pos2(start_x, start_y), cell, rows, cols };
 
         // 鼠标手势 → 选区。整套手势（按下 / 拖动 / 双击 / 三击 /
         // shift 扩选 / 拖出边缘自动滚动）只在 Text 下成立：hex 视图没有字符坐标，
@@ -516,6 +587,11 @@ impl TerminalWindow {
 
         // Handle keyboard input when focused.
         // 浮层打开时它们自己解释 ↑↓/Enter/Esc，同一批键不许再发给 PTY。
+        // 补全候选「真的可见」的判据在这里一次性结算（键盘块与绘制块同源）：
+        // `is_visible` 只判候选非空，而绘制在键盘块之后；把两处合成同一行，
+        // 「候选为空但仍 consume ↑」就不可能发生——弹层没画，↑ 归 PTY。
+        let popup_visible =
+            completion_on && self.completion_state.is_visible(completion_owner);
         if resp.has_focus()
             && !self.view.command_palette.visible
             && !self.view.goto.visible
@@ -552,7 +628,7 @@ impl TerminalWindow {
                         egui::Event::Key { key, pressed: true, modifiers, .. } => {
                             if let Some((action, blocked, consume)) = completion_popup::action_for_key(
                                 key,
-                                self.completion_state.is_visible(completion_owner),
+                                popup_visible,
                                 completion_on,
                             ) {
                                 completion_action = Some(action);
@@ -563,20 +639,16 @@ impl TerminalWindow {
                                 want_select = Some(op);
                                 continue;
                             }
-                            let bytes = match key {
-                                egui::Key::Enter => b"\r"[..].into(),
-                                egui::Key::Backspace => keys::backspace_bytes(tab.config.backspace_sends).as_bytes(),
-                                egui::Key::Delete => keys::delete_bytes(tab.config.delete_sends).as_bytes(),
-                                egui::Key::Tab => b"\t"[..].into(),
-                                egui::Key::Escape => b"\x1b"[..].into(),
-                                egui::Key::ArrowUp => arrow_bytes_for(Arrow::Up, tab.snapshot.application_cursor_keys).as_bytes(),
-                                egui::Key::ArrowDown => arrow_bytes_for(Arrow::Down, tab.snapshot.application_cursor_keys).as_bytes(),
-                                egui::Key::ArrowRight => arrow_bytes_for(Arrow::Right, tab.snapshot.application_cursor_keys).as_bytes(),
-                                egui::Key::ArrowLeft => arrow_bytes_for(Arrow::Left, tab.snapshot.application_cursor_keys).as_bytes(),
-                                _ => &[],
-                            };
-                            if !bytes.is_empty() {
-                                key_bytes.extend_from_slice(bytes);
+                            let bytes = super::pane_keys::key_bytes(
+                                *key,
+                                tab.term_type,
+                                tab.snapshot.application_cursor_keys,
+                                tab.snapshot.application_keypad_keys,
+                                tab.config.backspace_sends,
+                                tab.config.delete_sends,
+                            );
+                            if let Some(b) = bytes {
+                                key_bytes.extend_from_slice(b.as_bytes());
                             }
                         }
                         _ => {}
@@ -774,7 +846,11 @@ impl TerminalWindow {
 
         // 候选弹层画在最后一层，压在正文与光标之上。状态记录 owner，
         // 切到别的标签后这里直接是 false，不会把上一行的建议画到新会话里。
-        completion_popup::paint_if_visible(ui, rect, &self.completion_state, completion_on, completion_owner, self.completion.list_height);
+        // 绘制与键盘归属用同一份 `popup_visible`（上面键盘块之前结算）：
+        // 弹层画没画，键归谁的判据就是同一个值，不会「没画却吞 ↑」。
+        if popup_visible {
+            completion_popup::paint(ui, rect, &self.completion_state, self.completion.list_height);
+        }
     }
 }
 

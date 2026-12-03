@@ -217,8 +217,6 @@ pub struct TerminalFonts {
     pub cell_w: f32,
     /// Row height in logical points, measured from the mono face.
     pub cell_h: f32,
-    /// How many cells one CJK glyph covers, measured (1 or 2).
-    pub cjk_cells: usize,
     /// Set once `install` has handed the definitions to egui.
     installed: bool,
     /// The device pixel ratio the definitions were installed for. A window
@@ -260,7 +258,6 @@ impl TerminalFonts {
             size: TERMINAL_FONT_SIZE,
             cell_w: 7.8,
             cell_h: 16.0,
-            cjk_cells: 2,
             installed: false,
             installed_ppp: 0.0,
             installed_size: TERMINAL_FONT_SIZE,
@@ -571,24 +568,27 @@ impl TerminalFonts {
         if self.measured || !self.installed {
             return;
         }
-        let want_cjk = self.slots[1].is_some();
-        let mono_id = self.font_id();
-        let (cell_w, cell_h, cjk_w) = ctx.fonts(|fonts| {
-            let w = fonts.glyph_width(&mono_id, 'M');
-            let h = fonts.row_height(&mono_id);
-            let cjk = if want_cjk {
-                fonts.glyph_width(&mono_id, '中')
-            } else {
-                0.0
-            };
-            (w, h, cjk)
+        // 量「实际绘制会用到」的面。`font_id()` 在定义生效后返回
+        // `TERMINAL_FAMILY`，其回退栈的第一项就是目标字重面（与常规不同重时是
+        // `windterm-w0-weight`，否则是 `windterm-w0`）；定义未生效时回退
+        // `Monospace`（`install` 保证它存在，裸测试上下文也安全）。
+        //
+        // 粗体通常比常规宽（等宽字体也常差 0.1–0.3pt）：取目标字重面的 advance
+        // 当 cell 宽，粗体才不盖到下一格。过去只量 `'M'` 一个面、且从不量
+        // 字重面——`weighted_primary` 只进绘制字族，不参与 `cell_w`。
+        //
+        // 度量口径（与 `scripts/glyph-probe.py` 一致）：cell 宽 = 目标字重面里
+        // 最宽的等宽字形 advance，向下取整到 0.1pt 的整数倍——「格宽 ≥ 每个
+        // 字形的实际宽」，任何面里任何字形都不会溢出到下一格。
+        let id = self.font_id();
+        let (cell_w, cell_h) = ctx.fonts(|fonts| {
+            let w = fonts.glyph_width(&id, 'M');
+            let h = fonts.row_height(&id);
+            (w, h)
         });
         if cell_w > 1.0 && cell_h > 1.0 {
-            self.cell_w = cell_w.max(1.0);
-            self.cell_h = cell_h.max(1.0);
-        }
-        if cjk_w > 1.0 {
-            self.cjk_cells = if cjk_w > self.cell_w * 1.5 { 2 } else { 1 };
+            self.cell_w = (cell_w.max(1.0) * 10.0).floor() / 10.0;
+            self.cell_h = (cell_h.max(1.0) * 10.0).floor() / 10.0;
         }
         if defs_changed {
             // 这份数是用上一份定义量出来的：留给这一帧排版，下一帧重量。

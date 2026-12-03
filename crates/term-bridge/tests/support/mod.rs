@@ -117,6 +117,13 @@ impl PoolSurface {
                 if let Some(explicit) = name {
                     config.name = explicit;
                 }
+                // 键盘配置可随会话开：退格 / 删除按它编码（产品里来自会话页）。
+                if let Some(b) = optional_u64(params, "backspace_sends")? {
+                    config.backspace_sends = b as usize;
+                }
+                if let Some(d) = optional_u64(params, "delete_sends")? {
+                    config.delete_sends = d as usize;
+                }
                 self.pool.open(&config, cols, rows)
             }
         };
@@ -176,8 +183,15 @@ impl PoolSurface {
             false
         };
         let mut bytes = Vec::new();
+        // 退格 / 删除按这条会话的键盘配置编码（与产品 `DeskSurface` 同一判据）：
+        // 配置随会话开起来时进了 `SessionStatus`，这里现读。
+        let policy = self
+            .pool
+            .status(id)
+            .map(|status| status.key_policy)
+            .unwrap_or_default();
         for name in &names {
-            let Some(text) = term_core::keys::key_bytes(name, app_cursor) else {
+            let Some(text) = policy.bytes_for(name, app_cursor) else {
                 return Err(SurfaceError::invalid_params(format!(
                     "未知键名 {name:?}；可用 {}",
                     term_core::keys::known_names()

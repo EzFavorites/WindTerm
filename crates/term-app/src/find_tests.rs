@@ -29,6 +29,7 @@ fn make_snap(text: &str) -> GridSnapshot {
         version: 1,
         bytes_received: 0,
         application_cursor_keys: false,
+        application_keypad_keys: false,
         bracketed_paste: false,
         mouse_reporting: false,
         mouse_mode: term_core::mouse_report::MouseMode::Off,

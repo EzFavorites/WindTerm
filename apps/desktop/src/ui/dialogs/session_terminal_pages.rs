@@ -339,14 +339,18 @@ fn mode_page(win: &mut TerminalWindow, ui: &mut egui::Ui) {
         cursor_keys = i;
         win.new_session.initial_cursor_keys_application = cursor_keys == 1;
     }
-    radio_choices(
+    let mut keypad = usize::from(win.new_session.initial_application_keypad);
+    if let Some(i) = radio_choices(
         ui,
         "Numeric keypad mode (DECNKM):",
         &["Normal", "Application"],
-        0,
-        false,
+        keypad,
+        true,
         110.0,
-    );
+    ) {
+        keypad = i;
+        win.new_session.initial_application_keypad = keypad == 1;
+    }
 }
 
 /// 19 `Terminal ▾ Security`：视觉基线 `common/07-security.png`。

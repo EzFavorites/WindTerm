@@ -168,6 +168,11 @@ const TRAFFIC_GRAY: u32 = 0x5E5F61;
 const TEXT: u32 = 0xBBBBBB;
 const WARN_YELLOW: u32 = 0xFBE03E;
 const CHECK_BORDER: u32 = 0xCFCFCF;
+/// 复选框方框边长 / 方框中心与文字左沿的 x（视觉基线绝对坐标，逻辑点）。
+/// 绘制与透明命中区共用这几个数：文字从未参与命中，才需要把偏移写在一处。
+const CHECK_BOX_SIDE: f32 = 15.0;
+const CHECK_BOX_CX: f32 = 99.5;
+const CHECK_LABEL_X: f32 = 114.0;
 
 /// 十六进制 → 颜色，与 `harness::canvas_bg` 同一条换算路径。
 use crate::ui::kit::spec::col;
@@ -181,6 +186,21 @@ fn win_rect(kind: ConfirmClose) -> egui::Rect {
         egui::pos2((1280.0 - WIN_W) / 2.0, (760.0 - h) / 2.0),
         egui::vec2(WIN_W, h),
     )
+}
+
+/// 复选框整行的透明命中区：方框 + 右侧文字取并集，点哪一处都落在同一个
+/// `Rect` 上。`label_w`/`label_h` 由绘制侧按当前文字实测传入；文字左沿与
+/// 方框中心都取视觉基线的 x，竖直与方框同中心。抽成纯函数是为了让既有
+/// 单测能直接钉住坐标——漏算文字宽度、文字偏移写错都会显形。
+fn check_hit_rect(box_rect: egui::Rect, label_w: f32, label_h: f32) -> egui::Rect {
+    let label_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            box_rect.center().x + CHECK_LABEL_X - CHECK_BOX_CX,
+            box_rect.center().y - label_h / 2.0,
+        ),
+        egui::vec2(label_w, label_h),
+    );
+    box_rect.union(label_rect)
 }
 
 impl TerminalWindow {
@@ -367,10 +387,26 @@ impl TerminalWindow {
                 // 复选框（视觉基线里默认勾上的是用户的选择；交互初值不勾）。
                 let check_cy = if line2.is_some() { 90.0 } else { 77.0 };
                 let box_rect = egui::Rect::from_center_size(
-                    o + egui::vec2(99.5, check_cy),
-                    egui::vec2(15.0, 15.0),
+                    o + egui::vec2(CHECK_BOX_CX, check_cy),
+                    egui::vec2(CHECK_BOX_SIDE, CHECK_BOX_SIDE),
                 );
-                let check_resp = ui.allocate_rect(box_rect, egui::Sense::click());
+                // 文字宽高走与 quick_layout::text_width 同一条度量路径（同一
+                // font）；只用于算透明命中区，下面的 p.text 绘制与像素不变。
+                let label_size = p
+                    .layout_no_wrap(
+                        check_label.to_string(),
+                        crate::ui::type_scale::font(TEXT_SIZE),
+                        egui::Color32::WHITE,
+                    )
+                    .size();
+                // 方框与整段文字只分配**一次**命中区：点文字也翻同一个勾选态，
+                // 不会出现两套响应导致的双次翻转。手型光标覆盖整行。
+                let check_resp = ui
+                    .allocate_rect(
+                        check_hit_rect(box_rect, label_size.x, label_size.y),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 // 视觉基线：深底、白框、白勾（不是白底深勾）。
                 p.rect_stroke(
                     box_rect,

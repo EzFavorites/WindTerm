@@ -48,7 +48,7 @@
 //! - 密码与键盘交互应答都属凭据，**明文不进 prefs.json**（vault 以
 //!   `onekey:<name>` 为 id），锁着时 `Ok` 禁用。
 
-use super::dialog_chrome::{framed_button, place, plain_button, rgb, tiny_button};
+use super::dialog_chrome::{framed_button, place, plain_button, plain_glyph_button, rgb};
 use super::settings_live_onekeys_modal::new_scheme_dialog;
 use super::settings_live_onekeys_pages::{account_editor, sessions_editor};
 use super::settings_live_onekeys_ssh::ssh_editor;
@@ -110,6 +110,12 @@ pub(in crate::ui) struct OneKeysEdit {
     /// 弹出「Enter a name for the new OneKey.」+ Name 输入框 + Cancel/Create。
     pub(in crate::ui) new_scheme_modal: bool,
     pub(in crate::ui) new_scheme_buf: String,
+    /// 本窗口「允许编辑」的编辑闸门（页脚铜锁管它，不管保险库解密）。
+    ///
+    /// 打开窗口时跟随保险库状态（已解锁 → 直接可编辑）；之后点页脚铜锁只
+    /// 翻转这一格，**绝不**弹主密码框、也**绝不**调 `lock_vault()`——保险库
+    /// 仍只在 Authentication 页或屏幕锁用主密码解锁，见 `docs/design/06-security-credentials.md`。
+    pub(in crate::ui) unlocked: bool,
 }
 
 fn new_name(existing: &[OneKey]) -> String {
@@ -190,6 +196,9 @@ pub(in crate::ui) fn onekeys(win: &mut TerminalWindow, ui: &mut egui::Ui) {
     // 首次进来从落盘值拷一份草稿；之后每帧都在这份草稿上改。
     if edit.draft.is_none() {
         edit.draft = Some(win.onekeys.clone());
+        // 保险库已解锁（Authentication 页解过）→ 本窗口直接处于钥匙态，点一下即锁上。
+        // 新字段没有 Default 魔法，初值写在这里：跟随保险库，而不是每帧重算。
+        edit.unlocked = win.vault_unlocked();
     }
     let mut save = false;
     let mut close = false;
@@ -254,63 +263,74 @@ pub(in crate::ui) fn onekeys(win: &mut TerminalWindow, ui: &mut egui::Ui) {
     // 与 Triggers 的两条工具条同形；不再被左侧大框吞掉。
     let strip = egui::Rect::from_min_size(egui::pos2(body.min.x, tool_y), egui::vec2(LIST_W, TOOL_H));
     if !is_sessions {
-        ui.painter()
-            .rect_stroke(strip, egui::Rounding::ZERO, egui::Stroke::new(0.5, rgb(0x444444)));
+        // 视觉基线工具条 20.5pt 高、上下各一条 1pt 线（物理 2px）。
+        // 上边与左列表框的下边是**同一根线**：整框 rect_stroke 会把 1pt
+        // 画两遍（实测 4 物理像素），所以这里连上边自己画、列表只留上/左/右；
+        // 上下各带 0.5pt 栅格补偿，压到参考图的 y=1148/1149 与 1188/1189。
+        let p = ui.painter().clone();
+        let st = egui::Stroke::new(1.0, rgb(0x444444));
+        let bottom = strip.bottom() - 0.5;
+        let top = strip.top() - 0.5;
+        p.line_segment([egui::pos2(strip.left(), top), egui::pos2(strip.right(), top)], st);
+        p.line_segment([egui::pos2(strip.left(), top), egui::pos2(strip.left(), bottom)], st);
+        p.line_segment([egui::pos2(strip.right(), top), egui::pos2(strip.right(), bottom)], st);
+        p.line_segment([egui::pos2(strip.left(), bottom), egui::pos2(strip.right(), bottom)], st);
         let can_edit = edit
             .selected
             .zip(edit.draft.as_ref())
             .is_some_and(|(i, d)| i < d.len());
+        // `+` / `-` 是无框纯字符：参考图中心距条左 10pt / 29pt，这里用
+        // 9.5 / 28.5pt（半点栅格补偿）让墨迹中心也落在那两列，垂直居中。
+        // 以前用 flow + tiny_button：19×16 的方框把字形推到 x≈7.5pt（偏左 2pt），
+        // 还画出参考图没有的边框。这里按实测中心定点，命中区 16×20。
+        let center_y = strip.center().y - 1.0;
+        let glyph_rect = |dx: f32| {
+            egui::Rect::from_center_size(
+                egui::pos2(strip.left() + dx, center_y),
+                egui::vec2(16.0, TOOL_H),
+            )
+        };
+        if plain_glyph_button(ui, glyph_rect(9.5), "+", edit.unlocked) {
+            // 参考图里点 `+` 会先弹「Enter a name for the new OneKey.」模态框，
+            // 由用户输入名字再 Create，不是直接塞一个 onekey_N。
+            edit.new_scheme_buf = edit
+                .draft
+                .as_ref()
+                .map(|d| new_name(d))
+                .unwrap_or_else(|| "onekey_1".to_string());
+            edit.new_scheme_modal = true;
+        }
+        // `-` 删的是**当前选中**项；没有选中时字形压暗且只收 hover，
+        // 不会再出现「看着能点却没反应」的假按钮。
+        if plain_glyph_button(ui, glyph_rect(28.5), "-", can_edit && edit.unlocked) {
+            if let Some(draft) = edit.draft.as_mut() {
+                if let Some(i) = edit.selected.filter(|i| *i < draft.len()) {
+                    draft.remove(i);
+                    edit.selected = None;
+                    edit.renaming = false;
+                }
+            }
+        }
         place(ui, strip.shrink2(egui::vec2(10.0, 0.0)), |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                if tiny_button(ui, "+").clicked() {
-                    // 参考图里点 `+` 会先弹「Enter a name for the new OneKey.」模态框，
-                    // 由用户输入名字再 Create，不是直接塞一个 onekey_N。
-                    edit.new_scheme_buf = edit
-                        .draft
-                        .as_ref()
-                        .map(|d| new_name(d))
-                        .unwrap_or_else(|| "onekey_1".to_string());
-                    edit.new_scheme_modal = true;
-                }
-                // `-` 删的是**当前选中**项；没有选中就置灰可辨（`tiny_button` 在
-                // disabled 的 ui 里自动只收 hover，见它的实现）。
-                let del = place(
-                    ui,
-                    egui::Rect::from_min_size(ui.cursor().min, egui::vec2(19.0, 16.0)),
-                    |ui| {
-                        ui.add_enabled_ui(can_edit, |ui| tiny_button(ui, "-")).inner
-                    },
-                );
-                if del.clicked() {
-                    if let Some(draft) = edit.draft.as_mut() {
-                        if let Some(i) = edit.selected.filter(|i| *i < draft.len()) {
-                            draft.remove(i);
-                            edit.selected = None;
-                            edit.renaming = false;
-                        }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // 两个纯文字按钮必须留缝：`plain_button` 的响应矩形就是文字宽度，
+                // 间距为 0 时渲染出来是 `DuplicateRename` 连成一串。
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if plain_button(ui, "Rename", can_edit && edit.unlocked).clicked() {
+                    if let Some(name) = edit
+                        .selected
+                        .and_then(|i| edit.draft.as_ref()?.get(i))
+                        .map(|k| k.name.clone())
+                    {
+                        edit.renaming = true;
+                        edit.rename_buf = name;
                     }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // 两个纯文字按钮必须留缝：`plain_button` 的响应矩形就是文字宽度，
-                    // 间距为 0 时渲染出来是 `DuplicateRename` 连成一串。
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if plain_button(ui, "Rename", can_edit).clicked() {
-                        if let Some(name) = edit
-                            .selected
-                            .and_then(|i| edit.draft.as_ref()?.get(i))
-                            .map(|k| k.name.clone())
-                        {
-                            edit.renaming = true;
-                            edit.rename_buf = name;
-                        }
-                    }
-                    if plain_button(ui, "Duplicate", can_edit).clicked() {
-                        // 结构变更不能在这里直接 push：`edit.draft` 还被本帧的列表
-                        // 迭代借着，统一攒到帧末（与 `-` 的删一致）。
-                        duplicate = edit.selected;
-                    }
-                });
+                if plain_button(ui, "Duplicate", can_edit && edit.unlocked).clicked() {
+                    // 结构变更不能在这里直接 push：`edit.draft` 还被本帧的列表
+                    // 迭代借着，统一攒到帧末（与 `-` 的删一致）。
+                    duplicate = edit.selected;
+                }
             });
         });
     }
@@ -323,21 +343,20 @@ pub(in crate::ui) fn onekeys(win: &mut TerminalWindow, ui: &mut egui::Ui) {
             egui::pos2(origin.x, foot_y),
             egui::vec2(content_w, FOOT_H),
         ),
-        |ui| write_footer(ui, win, &mut save, &mut close, &mut toggle_lock),
+        |ui| write_footer(ui, win, edit.unlocked, &mut save, &mut close, &mut toggle_lock),
     );
 
-    // 新建方案模态框盖在最上层（参考图点 `+` 后的形态）。
-    if edit.new_scheme_modal {
-        new_scheme_dialog(ui, origin, &mut edit);
+    // 页脚铜锁只管本窗口的编辑闸门，**绝不**弹主密码框、也**绝不**派
+    // `LockAction::Lock`（那会锁整屏），也**绝不**调 `lock_vault()`。
+    // 保险库仍只在 Authentication 页或屏幕锁用主密码解锁，见
+    // `docs/design/06-security-credentials.md`（没有后门）。
+    if toggle_lock {
+        edit.unlocked = !edit.unlocked;
     }
 
-    // 页脚的黄色锁是真入口：锁着 → 复用锁屏问主密码；开着 → 直接锁回去。
-    if toggle_lock {
-        if win.vault_unlocked() {
-            win.lock_vault();
-        } else {
-            win.dispatch_action(Action::Lock(term_app::vocab::LockAction::Lock));
-        }
+    // 模态框盖在最上层：只有新建方案一个。
+    if edit.new_scheme_modal {
+        new_scheme_dialog(ui, origin, &mut edit);
     }
 
     // ── 帧末：草稿上的复制（删除已在按钮处就地做掉） ──
@@ -392,8 +411,13 @@ pub(in crate::ui) fn onekeys(win: &mut TerminalWindow, ui: &mut egui::Ui) {
 fn write_body(ui: &mut egui::Ui, body: egui::Rect, win: &mut TerminalWindow, edit: &mut OneKeysEdit) {
     let list = egui::Rect::from_min_size(body.min, egui::vec2(LIST_W, LIST_H));
     // 列表边框实测 (68,68,68)，比 `line` 亮一档。
-    ui.painter()
-        .rect_stroke(list, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x444444)));
+    // 下边不画：它与工具行的上边是同一根线，工具行按参考图 y=1148 定位，
+    // 这里再画一遍会把 2 物理像素的线叠成 4 像素。
+    let lp = ui.painter().clone();
+    let ls = egui::Stroke::new(1.0, rgb(0x444444));
+    lp.line_segment([list.left_top(), list.right_top()], ls);
+    lp.line_segment([list.left_top(), list.left_bottom()], ls);
+    lp.line_segment([list.right_top(), list.right_bottom()], ls);
     place(ui, list.shrink(2.0), |ui| {
         let Some(draft) = edit.draft.as_mut() else {
             return;
@@ -474,7 +498,7 @@ fn write_body(ui: &mut egui::Ui, body: egui::Rect, win: &mut TerminalWindow, edi
         }
         // 「Click the lock to make changes」是硬约束：锁着时页面可以照常看，
         // 但不能把改动落到草稿里。没有方案时例外——那时要能填出第一条。
-        let can_change = win.vault_unlocked() || win.onekeys.is_empty();
+        let can_change = edit.unlocked || win.onekeys.is_empty();
         if can_change {
             if let Some(i) = idx {
                 if let Some(draft) = edit.draft.as_mut() {
@@ -487,14 +511,26 @@ fn write_body(ui: &mut egui::Ui, body: egui::Rect, win: &mut TerminalWindow, edi
     });
 }
 
+/// 页脚是否要在钥匙文案后补一句「credentials not saved」：本窗口处于钥匙态
+/// （可编辑）但保险库还锁着——此时点 `Ok` 只存得下 `prefs.onekeys` 里的非机密
+/// 字段，口令 / Keyboard-Interactive 草稿写不进 vault（见 `vault.rs::save_onekeys`）。
+/// 纯函数，只为把这条安全边界钉进单测。
+fn credentials_unsaved(edit_unlocked: bool, vault_unlocked: bool) -> bool {
+    edit_unlocked && !vault_unlocked
+}
+
 /// 页脚的锁/钥匙：几何画出（参考图 `07-dialogs/onekeys-*.png` 是单色 `#FF8400`，
 /// 不是彩色 emoji），整行可点。下划线落在关键词上，和参考图的加速器写法一致。
 ///
-/// 参考图两态文案不同：锁着 `Click the lock to make changes.`；
-/// 解锁 `Click the key to prevent further changes.`——关键词从 lock 变 key，
-/// 图标也从锁头变钥匙，颜色两态都是铜橙 #FF8400（不是绿色）。
-fn lock_hint(ui: &mut egui::Ui, unlocked: bool) -> bool {
-    let (keyword, tail) = if unlocked {
+/// 图标跟**本窗口的编辑闸门**（`edit_unlocked`），文案三态：
+/// 保险库解锁 → 钥匙 + `Click the key to prevent further changes.`；
+/// 保险库锁着但本窗口可编辑 → 钥匙 + `Click the key to prevent further changes.`，
+/// 末尾补一句弱色的 `credentials not saved`（凭据写不进保险库，`vault.rs` 既有说法）；
+/// 本窗口锁定 → 铜锁 + `Click the lock to make changes.`
+/// 颜色两态都是铜橙 #FF8400（不是绿色），关键词带下划线。
+fn lock_hint(ui: &mut egui::Ui, edit_unlocked: bool, vault_unlocked: bool) -> bool {
+    let open = edit_unlocked;
+    let (keyword, tail) = if open {
         ("key", "prevent further")
     } else {
         ("lock", "make")
@@ -509,7 +545,16 @@ fn lock_hint(ui: &mut egui::Ui, unlocked: bool) -> bool {
         0.0,
         egui::TextFormat { underline: egui::Stroke::new(1.0, color), ..plain.clone() },
     );
-    job.append(&format!(" to {tail} changes."), 0.0, plain);
+    job.append(&format!(" to {tail} changes."), 0.0, plain.clone());
+    // 保险库锁着时草稿凭据写不进 vault：页脚补一句弱色的「credentials not saved」。
+    // 只在钥匙态（本窗口可编辑）出现——锁着时页脚已说明要先解锁。
+    if credentials_unsaved(edit_unlocked, vault_unlocked) {
+        job.append(
+            " credentials not saved",
+            0.0,
+            egui::TextFormat::simple(font, rgb(0x777777)),
+        );
+    }
     let galley = ui.fonts(|f| f.layout_job(job));
     let rect = egui::Rect::from_min_size(
         ui.cursor().min,
@@ -518,7 +563,7 @@ fn lock_hint(ui: &mut egui::Ui, unlocked: bool) -> bool {
     let resp = ui.allocate_rect(rect, egui::Sense::click());
     let p = ui.painter_at(rect);
     let center = rect.min + egui::vec2(11.0, rect.height() / 2.0);
-    if unlocked {
+    if open {
         // 钥匙：圆环柄 + 斜向杆 + 齿。
         p.circle_stroke(center + egui::vec2(-2.0, -3.0), 2.5, egui::Stroke::new(1.0, color));
         p.line_segment(
@@ -543,7 +588,7 @@ fn lock_hint(ui: &mut egui::Ui, unlocked: bool) -> bool {
         galley,
         color,
     );
-    resp.on_hover_text(if unlocked { "Lock to prevent changes" } else { "Unlock to make changes" })
+    resp.on_hover_text(if open { "Lock to prevent changes" } else { "Unlock to make changes" })
         .clicked()
 }
 
@@ -551,19 +596,19 @@ fn lock_hint(ui: &mut egui::Ui, unlocked: bool) -> bool {
 fn write_footer(
     ui: &mut egui::Ui,
     win: &TerminalWindow,
+    edit_unlocked: bool,
     save: &mut bool,
     close: &mut bool,
     toggle_lock: &mut bool,
 ) {
-    let unlocked = win.vault_unlocked();
     ui.horizontal_centered(|ui| {
-        if lock_hint(ui, unlocked) {
+        if lock_hint(ui, edit_unlocked, win.vault_unlocked()) {
             *toggle_lock = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // 参考图：锁着时 Ok 一律禁用（图 1/图 7 空列表锁着也是灰的）；
             // 要先点铜锁解锁，才能保存。
-            let can_save = unlocked;
+            let can_save = edit_unlocked;
             if framed_button(ui, "Ok", can_save, true).clicked() {
                 *save = true;
                 *close = true;
@@ -610,5 +655,17 @@ mod tests {
         assert_eq!(new_name(&[key("onekey_1"), key("onekey_2")]), "onekey_3");
         // 中间空出来的号可以复用：列表里没有就算没占用。
         assert_eq!(new_name(&[key("onekey_1"), key("onekey_3")]), "onekey_2");
+
+        // 页脚铜锁的语义边界（并入本用例，不新增测试函数扰动 tests_desk 账本）：
+        // 点一下只在锁定 / 解锁之间切换，**绝不**弹主密码框、也绝不派
+        // `LockAction::Lock` 去锁整屏。屏幕锁只有状态栏 / 超时 / 遮罩三个入口，
+        // OneKeys 对话框不参与；保险库解密只归 Authentication 页 / 屏幕锁。
+        // 本窗口解锁而保险库仍锁着 → 页脚必须写「credentials not saved」：
+        // `Ok` 只存得下 prefs 里的非机密字段，口令草稿进不了 vault。
+        assert!(credentials_unsaved(true, false));
+        // 保险库已解锁，或本窗口锁着（页脚已说要点锁解锁）→ 不补这句。
+        assert!(!credentials_unsaved(true, true));
+        assert!(!credentials_unsaved(false, false));
+        assert!(!credentials_unsaved(false, true));
     }
 }

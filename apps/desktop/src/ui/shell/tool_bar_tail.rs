@@ -160,3 +160,47 @@ fn paint_kebab(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
         p.circle_filled(egui::pos2(r.center().x, r.center().y + dy), 1.1, c);
     }
 }
+
+// ── ⋮ 菜单的落地数据（从 tool_bar.rs 搬来，给那处腾代码行预算）──────────
+
+/// 按菜单树的 label 找命令 ID（和右键菜单的 `menu_id` 同一口径，不写死 ID）。
+///
+/// 用的是「Close View」那条：`parse` → `ShellAction::CloseActiveView` →
+/// `Effect::CloseActiveTab` → `close_active_view()` → `close_tab()`，
+/// 标签真的消失，与 tooltip 的「Close View Meta+Shift+W」和快捷键三者一致。
+pub(super) fn close_view_command() -> Option<&'static str> {
+    fn find(items: &[term_app::menu::Item]) -> Option<&'static str> {
+        items.iter().find_map(|item| match item {
+            term_app::menu::Item::Action { label, id }
+            | term_app::menu::Item::Check { label, id, .. } if *label == "Close View" => Some(*id),
+            term_app::menu::Item::Submenu { items, .. } => find(items),
+            _ => None,
+        })
+    }
+    term_app::menu::menus().iter().find_map(|m| find(&m.items))
+}
+
+/// 下拉菜单的条目：`tools` 里**已接线**且未被隐藏的那些。
+/// 写死一张表就等于让「工具栏定制」的 `hidden_tools` 开关对着空气生效。
+pub(super) fn menu_entries(win: &TerminalWindow) -> Vec<(ToolAction, &'static str)> {
+    win.tools
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| {
+            !win.view.center.hidden_tools.get(*i).copied().unwrap_or(false) && wired(t.action)
+        })
+        .map(|(_, t)| (t.action, t.tooltip))
+        .collect()
+}
+
+/// `handle_tool_action` 里真的有分支的动作。
+fn wired(action: ToolAction) -> bool {
+    matches!(
+        action,
+        ToolAction::NewSession
+            | ToolAction::Connect
+            | ToolAction::Disconnect
+            | ToolAction::Settings
+            | ToolAction::Terminal
+    )
+}

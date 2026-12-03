@@ -637,6 +637,13 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "Unlock" => "解锁",
         "Create vault & unlock" => "创建保险库并解锁",
         "Cancel" => "取消",
+        // ── 2026-12-01 OneKeys 新建方案模态框（`settings_live_onekeys_modal.rs`）。
+        // 解锁框已随「页脚铜锁不再弹主密码」删除；`Master password:` 仍被
+        // `vault.rs` 的 Authentication 页使用，保留。
+        "Master password:" => "主密码：",
+        "Enter a name for the new OneKey." => "为新 OneKey 输入名称。",
+        "Name:" => "名称：",
+        "Create" => "创建",
         // ── 会话树右键「Logon Script…」：菜单 / 对话框 / 提示 ──
         "Logon Script…" => "登录脚本…",
         "Logon script:" => "登录脚本：",
@@ -761,6 +768,13 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "Copy Command" => "复制命令",
         "Clear Scrollback" => "清除回滚缓冲",
         "Clear All" => "全部清除",
+        "Show current session property" => "显示当前会话属性",
+        "Url" => "地址",
+        "Connect Time" => "连接时间",
+        "Elapsed Time" => "已运行时间",
+        "Buffer Lines" => "缓冲区行数",
+        "Buffer Characters" => "缓冲区字符数",
+        "Bytes" => "字节",
         "Session Triggers" => "会话触发器",
         "More" => "更多",
         // ：未挂接弹层（Outline ⋮ 菜单 + 地址栏下拉）的 chrome 文案。

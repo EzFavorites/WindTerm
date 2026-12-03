@@ -25,6 +25,7 @@ impl CompId {
         CompId::ShellListPopup,
         CompId::OutlineMoreMenu,
         CompId::AddressBarDropdown,
+        CompId::SessionPropertyPopover,
         CompId::SessionLog,
         CompId::SshConnecting,
         CompId::SshPassword,
@@ -158,6 +159,7 @@ impl CompId {
                 | Self::ShellListPopup
                 | Self::OutlineMoreMenu
                 | Self::AddressBarDropdown
+                | Self::SessionPropertyPopover
         )
     }
 
@@ -174,6 +176,7 @@ impl CompId {
             CompId::ShellListPopup => "menu_shell_list",
             CompId::OutlineMoreMenu => "menu_outline_more",
             CompId::AddressBarDropdown => "menu_address_bar",
+            CompId::SessionPropertyPopover => "popup_session_property",
             CompId::SessionLog => "dialog_session_logging",
             CompId::SshConnecting => "dialog_ssh_connecting",
             CompId::SshPassword => "dialog_ssh_password",
@@ -285,6 +288,7 @@ impl CompId {
             CompId::ShellListPopup => true,
             CompId::OutlineMoreMenu => true,
             CompId::AddressBarDropdown => true,
+            CompId::SessionPropertyPopover => false,
         }
     }
 

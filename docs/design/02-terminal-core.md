@@ -114,6 +114,31 @@ pub struct ScreenImage { cols, version, range, lines, cursor, history }
 - **值传递有成本上限**：多一份事实窗口（悬停预览）就是多传一份 `ScreenImage`，成本与窗口大小成正比（24×80 量级为几十微秒），因此不引入共享镜像或锁。
 - **计数不进状态**：查找的匹配集合是「查询 + 窗口」的纯函数值，每帧算一次（见《选区、查找与回滚》）。用一屏扫描换「不存在过期计数」。
 
+## 9.5 终端类型与按键预设
+
+会话配置里的 `term`（`xterm-256color` 之类）过去只用于向远端申报身份
+（PTY 的 `TERM=`、SSH 的 `env` 请求）。本片起它同时决定**本地这一端发什么字节**：
+
+- `term_type::TerminalType`（16 个变体，与 `config::TERM_TYPES` 一一对应）把字符串
+  定格成能力集——颜色深度、是否认识 DECCKM / DECNKM / DEC 私有模式、是否 VT52 语法
+  家族、是否有功能键与小键盘预设。认不出的串回落默认（`Xterm256`）。
+- `keymap::key_bytes_for` 是**唯一**的按键字节来源：终端类型决定「这一枚键是哪一串」，
+  `DECCKM`（`application_cursor_keys`）只管方向键，`DECNKM`（`application_keypad_keys`）
+  只管小键盘，两者互不影响。vt52 自成家族（方向键恒 `ESC A..D`）；表里没有的键返回
+  `None`，**不**退回 xterm 档位（退回正是被修掉的 bug：选了 vt100 按 F5 发 `CSI 15~`，
+  VT100 的 terminfo 里没有它，远端收一个不认识的序列，按键「没反应」且无报错）。
+- `vt::Terminal` 持有 `term_type` 与 `application_keypad_keys`（`ESC =` / `ESC >`，
+  DECKPAM / DECKPNM；`ESC c` 复位），`identify_terminal` 按类型回答 DA（vt52 →
+  `?1c`、vt100/102 → `?6c`、vt220/320 → `?62;1c`、vt340/420/520 → `?62;1;4c`、
+  xterm 家族保持今天这串）。
+- `apps/desktop` 的键盘漏斗经 `ui/terminal/pane_keys.rs` 把 `egui::Key` 翻译成
+  `keymap` 键名：F1–F12 / Home / End / PgUp / PgDn / Insert 现在真的能发出去。
+  Backspace / Delete 仍走会话配置覆盖（`backspace_sends` / `delete_sends`）。
+
+键表来源是公开 terminfo（本机 `infocmp -1` 实测）与 DEC / xterm 公开控制序列参考，
+逐格钉在 `keymap_tests.rs`。远端机器可能没有 `vt340` / `vt420` / `vt520` 的 terminfo
+条目——用户选了类型，我们按该类型的按键预设发字节，远端没有条目是远端的事。
+
 ## 9. 设计约束
 
 - 语义层不新增任何对 UI / IO / OS 的依赖；新能力若必须碰外设，入口放在 runtime 或 import 一侧。

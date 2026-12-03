@@ -133,12 +133,16 @@ pub(in crate::ui) fn tab_from(
     let prefs = term_runtime::prefs::load().unwrap_or_default();
     let hex = hex_defaults(&prefs);
     let marks = marks_defaults(&prefs);
+    // 会话配置的 `TERM` 值建标签时定格成类型：`TerminalType` 决定这一端的
+    // 按键预设与 DA 应答档位，之后不随会话改变。
+    let term_type = term_core::term_type::from_term(&config.term);
     let tab = {
         let mut tab = Tab {
             pool: pool.clone(),
             session,
             identity,
             config,
+            term_type,
             view: snapshot.to_screen_image(),
             snapshot,
             screen: None,
@@ -176,6 +180,7 @@ pub(in crate::ui) fn tab_from(
             triggers: term_core::automation::Evaluator::new(),
             pending_intents: Vec::new(),
             last_output_secs: None,
+            connected_at: None,
             was_live: false,
             just_connected: false,
             auto_reconnect_at: None,
@@ -692,7 +697,7 @@ mod tests {
         let factory = marks_defaults(&term_runtime::prefs::Prefs::default());
         assert!(factory.caret_line && factory.caret_word);
         assert!(factory.current_fold && factory.current_pair);
-        assert!(!factory.line_endings && !factory.indent_guides && !factory.wrap_symbols);
+        assert!(!factory.line_endings && !factory.indent_guides && factory.wrap_symbols);
     }
 
     /// 菜单那六个落地点只改**活动标签**，且都是「再点一次回到原样」。
@@ -732,7 +737,7 @@ mod tests {
         window.set_whitespace_mode(WhitespaceMode::InSelection);
 
         let marks = window.active_marks();
-        assert!(marks.line_endings && marks.indent_guides && marks.wrap_symbols);
+        assert!(marks.line_endings && marks.indent_guides && !marks.wrap_symbols, "wrap_symbols 出厂即开，toggle 后关");
         assert_eq!(marks.caret_line, !initial.caret_line, "切换应翻转勾选态");
         assert_eq!(
             marks.column_marker,

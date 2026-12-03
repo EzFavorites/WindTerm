@@ -16,7 +16,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use term_core::session::{Protocol, SessionConfig, SpawnPlan};
-
+use term_core::term_type::from_term;
 /// Bytes to pull out of the channel per frame, so a `find /` cannot stall paint.
 const FRAME_BUDGET: usize = 256 * 1024;
 
@@ -108,7 +108,13 @@ impl PtySession {
             }
         };
         cmd.env("TERM", config.term.as_str());
-        cmd.env("COLORTERM", "truecolor");
+        // COLORTERM 按会话终端类型的色深门控：0 / 4 / 8 色不设（父进程若设了
+        // 要显式摘掉，否则会漏给子进程），256 色及以上设 truecolor。
+        if from_term(&config.term).max_colours() >= 256 {
+            cmd.env("COLORTERM", "truecolor");
+        } else {
+            cmd.env_remove("COLORTERM");
+        }
         if let Ok(lang) = std::env::var("LANG") {
             cmd.env("LANG", lang);
         } else {

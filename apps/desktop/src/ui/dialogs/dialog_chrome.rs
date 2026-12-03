@@ -74,6 +74,35 @@ pub(in crate::ui) fn tiny_button(ui: &mut egui::Ui, label: &str) -> egui::Respon
     resp
 }
 
+/// 无框纯字符按钮（`+` / `-`）：视觉基线里它们只有 12pt 字形，没有底色、
+/// 没有描边，也不带方按钮的 hover 反馈。
+///
+/// `rect` 由调用方按实测中心点算好（通常 16×20，`center == 条/脚行的中心`），
+/// 这样「+ 距左 10pt、- 距左 29pt」不会因为字体度量漂移。禁用时不是缩小命中区，
+/// 而是把字形压暗到 `#535353`——看起来就该知道点不动。
+pub(in crate::ui) fn plain_glyph_button(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    label: &str,
+    enabled: bool,
+) -> bool {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let resp = ui.allocate_rect(rect, sense);
+    let c = rgb(if enabled { 0x989898 } else { 0x535353 });
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::TextStyle::Button.resolve(ui.style()),
+        c,
+    );
+    resp.clicked()
+}
+
 /// 纯文字按钮（`Duplicate` / `Rename`）：视觉基线无边框。
 pub(in crate::ui) fn plain_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
     ui.add_enabled(
@@ -110,15 +139,24 @@ pub(in crate::ui) const THEAD_H: f32 = 18.0;
 /// 表格数据行高：物理行距 39.5 → 19.5 逻辑点。
 pub(in crate::ui) const TROW_H: f32 = 19.5;
 
+/// 表格脚行高：视觉基线物理 684..725 / 1148..1188 → 20 逻辑点。
+pub(in crate::ui) const TABLE_FOOT_H: f32 = 20.0;
+
 /// 一张两列表格：表头 + 若干行，行内容由 `row` 画（行号从 0 起）。
+///
+/// `foot_h > 0` 时在表内底部留一条脚行：从 `rect.bottom()-foot_h` 起画一条
+/// 1pt 分隔线，数据行只铺到线以上，返回值是脚行矩形供调用方摆 `+ -` /
+/// `Modify`。脚行属于表格**内部**，绝不画到表格下方——原实现把 Modify 放在
+/// 表下 `+3pt`，实测它整行掉到表外。
 pub(in crate::ui) fn table_frame(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     rows: usize,
     head_l: &str,
     head_r: &str,
+    foot_h: f32,
     mut row: impl FnMut(&mut egui::Ui, egui::Rect, usize),
-) {
+) -> Option<egui::Rect> {
     let p = ui.painter().clone();
     p.rect_stroke(rect, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x444444)));
     let head = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), THEAD_H));
@@ -134,6 +172,22 @@ pub(in crate::ui) fn table_frame(
         ],
         egui::Stroke::new(1.0, rgb(0x3A3A3A)),
     );
+    // 脚行：分隔线用表格外框同色（视觉基线采样 #444444，2 物理像素 = 1pt）。
+    // 它必须在数据行之前画：行底如果贴着线，后画的行底色会盖掉半根线。
+    // -0.5pt：表格描边占 1pt，分隔线的物理像素要压在参考图的 y=684/1148，
+    // 而不是随描边一起往下漂一像素。
+    let foot = (foot_h > 0.0).then(|| {
+        egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.bottom() - foot_h - 0.5),
+            rect.max,
+        )
+    });
+    if let Some(f) = foot {
+        p.line_segment(
+            [egui::pos2(f.left(), f.top()), egui::pos2(f.right(), f.top())],
+            egui::Stroke::new(1.0, rgb(0x444444)),
+        );
+    }
     let font = egui::TextStyle::Button.resolve(ui.style());
     p.text(
         head.min + egui::vec2(4.0, 3.0),
@@ -149,9 +203,10 @@ pub(in crate::ui) fn table_frame(
         font,
         rgb(0xC8C8C8),
     );
+    let rows_bottom = foot.map_or(rect.bottom(), |f| f.top());
     for r in 0..rows {
         let top = head.bottom() + r as f32 * TROW_H;
-        if top + TROW_H > rect.bottom() {
+        if top + TROW_H > rows_bottom {
             break;
         }
         let rr = egui::Rect::from_min_size(
@@ -166,6 +221,7 @@ pub(in crate::ui) fn table_frame(
         }
         row(ui, rr, r);
     }
+    foot
 }
 
 /// 输入框高：视觉基线物理 110..158 → 24 逻辑点。

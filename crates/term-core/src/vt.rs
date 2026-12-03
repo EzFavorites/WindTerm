@@ -18,6 +18,9 @@ use crate::coords::ViewRange;
 use crate::grid::{Attrs, Cell, Colour, CursorShape, GridSnapshot, LineSlice, Rgb, ScreenImage};
 use crate::mouse_report::{MouseConfig, MouseEncoding, MouseMode};
 use crate::osc133::{blocks_at, segments, CommandBlock, Mark, Segment};
+use crate::term_type::TerminalType;
+use crate::graphics::CharsetPair;
+use crate::tabs::TabStops;
 use crate::theme::Palette;
 use std::collections::VecDeque;
 use vte::ansi::{Handler, Processor};
@@ -143,6 +146,8 @@ pub struct Terminal {
     saved: Option<(usize, usize, Pen)>,
     /// Screen kept while an alternate-screen program runs (`ESC [ ?1049 h`).
     main_grid: Option<Vec<Vec<Cell>>>,
+    /// 主屏的身份号表，与 `main_grid` 同行换手（见 `row_tokens`）。
+    main_row_tokens: Option<Vec<u64>>,
     main_scrollback: Option<VecDeque<Vec<Cell>>>,
     main_margins: Option<(usize, usize)>,
     /// 主屏的时间戳表在切备用屏时暂存，回主屏再原样装回。
@@ -163,6 +168,16 @@ pub struct Terminal {
     pub autowrap: bool,
     /// `DECSET 1`: arrow keys send `ESC O A` instead of `ESC [ A`.
     pub application_cursor_keys: bool,
+    /// `ESC =` / `ESC >`（DECKPAM / DECKPNM）：数字小键盘走转义序列还是字面字符。
+    ///
+    /// 与 `application_cursor_keys` 互不影响：DECCKM 只管方向键，DECNKM 只管
+    /// 小键盘（见 `keymap` 的模块文档）。`ESC =` 置位、`ESC >` 复位，
+    /// `ESC c` 复位。
+    pub application_keypad_keys: bool,
+    /// 本终端的类型（`TERM` 值对应的能力集）。出厂 [`TerminalType::Xterm256`]，
+    /// 与 `Terminal::new` 的既有行为一致；由宿主在构造后按会话配置设置。
+    term_type: TerminalType,
+
     /// `DECSET 6`: cursor addressing counts from the region's top line.
     pub origin_mode: bool,
     /// `DECSET 2004`: paste arrives wrapped in `ESC [ 200~ … ESC [ 201~`.
@@ -177,9 +192,35 @@ pub struct Terminal {
     mouse_flags: MouseFlags,
     /// `IRM` (`ESC [ 4 h`): printing inserts blank cells instead of overwriting.
     pub insert_mode: bool,
-
+    /// `G0` / `G1` 两个图形字符集与当前活动档（`ESC ( X` / `ESC ) X` / `SI` / `SO`）。
+    /// 终端状态而非屏状态：`resize` 与切备用屏都不动它，`ESC c` 复位成 ASCII。
+    charsets: CharsetPair,
+    /// 制表位表（长度恒等于 `cols`），默认每 8 列一个。
+    /// `ESC H` 设、`CSI g` 清、`HT` / `CSI I` / `CSI Z` 按它走。
+    tab_stops: TabStops,
+    /// 屏上每一行自己的**身份**（单调序号），与 `grid` 逐行对齐。
+    ///
+    /// `scroll_region_up` 与「`CSI J` 擦除的内容进 scrollback」都要判「这一行进
+    /// 过历史没有」。内容不能当身份（两行可能同内容），屏内行号也不行（`DL` /
+    /// `IL` / 滚动会搬行），绝对行号也不行（历史被裁剪时行号整体左移，同号会在
+    /// 不同行上重现）。所以每一行出生时领一个只增不回收的号，随这一行一起被搬、
+    /// 被删、被裁；下面每处改动 `grid` 的地方都同步这张表。
+    row_tokens: Vec<u64>,
+    /// 下一个身份号。
+    next_row_token: u64,
+    /// 已经进过 `scrollback` 的身份。[`Terminal::drop_history`] 清空：历史没了，
+    /// 「这一行进过没有」这个问题也要重来。
+    pushed_rows: std::collections::HashSet<u64>,
+    /// 解析器。`feed()` 把它暂借出去，避免在回调里二次借 `&mut self`。
     parser: Processor,
-    /// Bytes the emulator owes the shell (device attributes, cursor position).
+    /// VT52 重写攒下的那个 `ESC`。
+    ///
+    /// VT52 的光标序列只有 `ESC` 加一个字符（`A`/`B`/`C`/`D`），而这个字符
+    /// 可能落在下一次 `process` 里（PTY 读到哪都是随机的）。前一段结尾落下的
+    /// `ESC` 先留在这里，下一段开头拼回去再交给 [`vt52_translate`]，否则两边
+    /// 都认不出这条序列。
+    vt52_esc: bool,
+    /// 查询的应答字节（`CSI n` / `DECRQM` …），宿主用 `take_replies` 取走。
     replies: Vec<u8>,
     /// Total bytes received, for the status bar.
     pub received_bytes: u64,
@@ -210,6 +251,7 @@ impl Terminal {
         self.cmd_marks.clear();
         self.row_times.clear();
         self.wrap_rows.clear();
+        self.pushed_rows.clear();
     }
 
     /// `Terminal.ClearScrollback` — drop every line above the current screen.
@@ -239,6 +281,10 @@ impl Terminal {
             rows,
             grid: Self::blank_grid(cols, rows),
             scrollback: VecDeque::new(),
+            // 每一行出生时领一个身份号；`grid` 有几行就发几个。
+            row_tokens: (0..rows.max(1) as u64).collect(),
+            next_row_token: rows.max(1) as u64,
+            pushed_rows: std::collections::HashSet::new(),
             max_scrollback: max_scrollback.clamp(0, crate::config::MAX_SCROLLBACK),
             cursor_row: 0,
             cursor_col: 0,
@@ -256,6 +302,7 @@ impl Terminal {
             bottom_margin: rows - 1,
             saved: None,
             main_grid: None,
+            main_row_tokens: None,
             main_scrollback: None,
             main_margins: None,
             main_row_times: None,
@@ -264,13 +311,18 @@ impl Terminal {
             wrap_pending: false,
             autowrap: true,
             application_cursor_keys: false,
+            application_keypad_keys: false,
+            term_type: TerminalType::Xterm256,
             origin_mode: false,
             bracketed_paste: false,
             mouse_reporting: false,
             mouse: MouseConfig::default(),
             mouse_flags: MouseFlags::default(),
             insert_mode: false,
+            charsets: CharsetPair::default(),
+            tab_stops: TabStops::default_for(cols),
             parser: Processor::new(),
+            vt52_esc: false,
             replies: Vec::new(),
             received_bytes: 0,
             bell_seq: 0,
@@ -281,8 +333,85 @@ impl Terminal {
         vec![vec![Cell::default(); cols.max(1)]; rows.max(1)]
     }
 
+    /// 给一行领一个**新的身份号**。
+    ///
+    /// 号只增不回收，所以两个不同的行永远拿不到同一个号。号是行身份的**唯一**
+    /// 依据：内容会撞（两行可能同内容）、屏内行号会撞（`DL` / `IL` / 滚动会搬行）、
+    /// 绝对行号也会撞（历史被裁剪时行号整体左移，同号在不同行上重现）。
+    fn mint_row_token(&mut self) -> u64 {
+        let token = self.next_row_token;
+        self.next_row_token += 1;
+        token
+    }
+
+    /// 删掉屏内第 `row` 行时同步丢掉它的身份号（`grid` 与 `row_tokens` 对齐）。
+    fn drop_row_token(&mut self, row: usize) {
+        self.row_tokens.remove(row.min(self.row_tokens.len().saturating_sub(1)));
+    }
+
+    /// 在屏内第 `row` 行**之前**插入一行：既有身份 `Some(t)` 或新生 `None`。
+    fn insert_row_token(&mut self, row: usize, token: Option<u64>) {
+        let at = row.min(self.row_tokens.len());
+        let token = match token {
+            Some(t) => t,
+            None => self.mint_row_token(),
+        };
+        self.row_tokens.insert(at, token);
+    }
+
+    /// 身份号表对齐到 `rows` 行：已有的保留，缺的补新号，多的截掉。
+    fn sync_row_tokens(&mut self, rows: usize) {
+        let old = std::mem::take(&mut self.row_tokens);
+        let keep = old.len().min(rows);
+        let mut tokens = old.into_iter().take(keep).collect::<Vec<_>>();
+        for _ in keep..rows {
+            tokens.push(self.mint_row_token());
+        }
+        self.row_tokens = tokens;
+    }
+
+    /// 这一行的**内容**被改写过（写字、`ICH` / `DCH`、`ED` 擦成空白、`DECAWN`）：
+    /// 如果它已经进过历史，就换掉它的身份号。
+    ///
+    /// 不换号的后果是「同一行只推一次」被推得太死：屏上的内容已经变了（`ED 2`
+    /// 清屏之后 shell 重新画一遍是很常见的），而老号还留在 `pushed_rows` 里，
+    /// 这一行就永远进不了历史。反过来说，没进过历史的行**不能**换号——那会让
+    /// 「清屏 → 画一遍 → 再清屏」每次都往历史里塞一屏，判据就变成了依赖内容
+    /// 而不是依赖行。
+    fn invalidate_row(&mut self, row: usize) {
+        // 借用的行号先取出来再发新号：`mint_row_token` 也要借 `&mut self`，
+        // 同一个借用期内不能同时持着 `row_tokens` 的可变引用。
+        let old = {
+            let Some(slot) = self.row_tokens.get(row) else {
+                return;
+            };
+            *slot
+        };
+        if !self.pushed_rows.contains(&old) {
+            return;
+        }
+        let fresh = self.mint_row_token();
+        if let Some(slot) = self.row_tokens.get_mut(row) {
+            *slot = fresh;
+        }
+    }
+
     pub fn in_alt_screen(&self) -> bool {
         self.alt_screen
+    }
+
+    /// 本终端的类型。出厂 [`TerminalType::Xterm256`]；宿主在构造后按会话配置设置。
+    pub fn term_type(&self) -> TerminalType {
+        self.term_type
+    }
+
+    /// 设置本终端的类型（`TERM` 值对应的能力集）。宿主在构造后调用，
+    /// 决定 DECCKM / DECNKM / 功能键 / DA 应答的档位。
+    pub fn set_term_type(&mut self, t: TerminalType) {
+        self.term_type = t;
+        // 类型换了，攒着的那个 `ESC` 就不再有意义：它是 VT52 改写留下的状态，
+        // 换到别的类型后拼回去只会凭空多出半个序列。
+        self.vt52_esc = false;
     }
 
     /// Feed shell output through the escape-sequence parser.
@@ -297,12 +426,25 @@ impl Terminal {
         // OSC 133 的标记要在「此刻光标在哪一行」被记下，所以整段不能一次喂完：
         // 按标记切开，喂一段、记一条，再喂下一段。`vte` 的状态跨段延续。
         let mut parser = std::mem::replace(&mut self.parser, Processor::new());
+        // VT52 的光标码在字节层改写（见 [`vt52_translate`]）：`vte` 不认
+        // `ESC A..D`。非 VT52 类型原样走，不分配。
+        let is_vt52 = self.term_type.is_vt52_family();
+        let mut esc = self.vt52_esc;
         for segment in segments(bytes) {
             match segment {
-                Segment::Bytes(chunk) => parser.advance(self, chunk),
+                Segment::Bytes(chunk) => {
+                    if is_vt52 {
+                        let (translated, carry) = vt52_translate(chunk, esc);
+                        esc = carry;
+                        parser.advance(self, &translated);
+                    } else {
+                        parser.advance(self, chunk);
+                    }
+                }
                 Segment::Mark { mark, .. } => self.record_mark(mark),
             }
         }
+        self.vt52_esc = esc;
         self.parser = parser;
     }
 
@@ -415,14 +557,100 @@ impl Terminal {
 
     // -------------------------------------------------------------- geometry
 
-    /// Resize the grid, keeping what is on screen anchored top-left, which is
-    /// what `window.autoAdjustRowsAndColumns` does in a conventional terminal.
+    /// Resize the grid.
+    ///
+    /// # 口径（2026-12 reflow）
+    ///
+    /// 主屏（非备用屏）在**列数变化**时走 [`vt_reflow::reflow`]：把历史 + 当前屏
+    /// 按续行表拼回逻辑行，再按新列数重新装箱。变窄**不丢内容**——被截掉的
+    /// 右半进 scrollback，变宽不错位（owner 实测：同一输出、84 列 6 显示行、
+    /// 106 列 5 显示行，逐字符相同）。备用屏不重折（`fit`，左上锚定），因为
+    /// 全屏程序（vim / less）自己管理布局，重排会把它正在画的框撕掉。
+    ///
+    /// 过去这里是左上角锚定拷贝：变窄直接丢可视行右半、变宽只补空白，同一份
+    /// 输出在两种宽度下文本不一样。
     pub fn resize(&mut self, cols: usize, rows: usize) {
-        let cols = cols.clamp(8, crate::config::MAX_COLS);
-        let rows = rows.clamp(2, crate::config::MAX_ROWS);
+        // 内核不再自行夹取：UI 侧（`grid_size`）是唯一的地板，夹完才把
+        // `(cols, rows)` 交给这里。这里只兜底防 0 / 溢出（单测直接调内核时
+        // 没有 UI 侧兜着）。
+        let cols = cols.clamp(1, crate::config::MAX_COLS);
+        let rows = rows.clamp(1, crate::config::MAX_ROWS);
         if cols == self.cols && rows == self.rows {
             return;
         }
+        if self.alt_screen {
+            self.resize_alt(cols, rows);
+            return;
+        }
+        if cols != self.cols {
+            self.reflow_to(cols, rows);
+        } else {
+            self.fit_rows(rows);
+        }
+    }
+
+    /// 主屏列数变化：经 [`vt_reflow::reflow`] 重排。
+    fn reflow_to(&mut self, cols: usize, rows: usize) {
+        let total = self.scrollback.len() + self.grid.len();
+        let mut rows_all: Vec<Vec<Cell>> = Vec::with_capacity(total);
+        let mut continued: Vec<bool> = Vec::with_capacity(total);
+        for (i, row) in self.scrollback.iter().enumerate() {
+            rows_all.push(row.clone());
+            continued.push(crate::grid::is_continued(&self.wrap_rows, i as i64));
+        }
+        // 主屏底部的空白填充行不是内容：它们只是屏幕的空余区，重排后由
+        // `reflow` 在末尾补回。若不过滤，重排后的溢出会被这些空行顶进
+        // scrollback，导致可见内容少一行。只裁掉「末尾、全默认、非续行」的行。
+        let mut grid_end = self.grid.len();
+        while grid_end > 0 {
+            let j = grid_end - 1;
+            let abs = (self.scrollback.len() + j) as i64;
+            if crate::grid::is_continued(&self.wrap_rows, abs) {
+                break;
+            }
+            if !self.grid[j].iter().all(|c| *c == Cell::default()) {
+                break;
+            }
+            grid_end -= 1;
+        }
+        for (j, row) in self.grid.iter().take(grid_end).enumerate() {
+            rows_all.push(row.clone());
+            let abs = (self.scrollback.len() + j) as i64;
+            continued.push(crate::grid::is_continued(&self.wrap_rows, abs));
+        }
+        let max_scrollback = self.max_scrollback;
+        let out = crate::vt_reflow::reflow(&rows_all, &continued, cols, rows, max_scrollback);
+
+        self.grid = out.screen;
+        self.scrollback = out.scrollback;
+        self.wrap_rows = out.wraps;
+        self.cols = cols;
+        self.rows = rows;
+        // 行号重映射：三张绝对行号表跟重排后的首行走。
+        out.map.apply(&mut self.cmd_marks);
+        out.map.apply(&mut self.row_times);
+        self.post_resize(cols, rows);
+    }
+
+    /// 主屏纯变高（列数没变）：只切网格行数，历史与续行表都不动。
+    ///
+    /// 过去 `resize` 的本体（左上锚定拷贝），现在只服务「行数变了、列数没变」。
+    /// 不重折：列宽没变，每条逻辑行的物理位置与折点都不该动。
+    fn fit_rows(&mut self, rows: usize) {
+        let cols = self.cols;
+        let mut next = Self::blank_grid(cols, rows);
+        for (r, row) in self.grid.iter().enumerate().take(rows) {
+            let copy = cols.min(self.cols).min(row.len());
+            next[r][..copy].copy_from_slice(&row[..copy]);
+        }
+        self.grid = next;
+        self.rows = rows;
+        self.post_resize(cols, rows);
+    }
+
+
+    /// 备用屏：左上锚定，不重折（全屏程序自己管布局）。
+    fn resize_alt(&mut self, cols: usize, rows: usize) {
         let mut next = Self::blank_grid(cols, rows);
         for (r, row) in self.grid.iter().enumerate().take(rows) {
             let copy = cols.min(self.cols).min(row.len());
@@ -431,15 +659,26 @@ impl Terminal {
         self.grid = next;
         self.cols = cols;
         self.rows = rows;
-        if self.alt_screen {
-            self.top_margin = 0;
-            self.bottom_margin = rows - 1;
-        } else {
-            self.top_margin = self.top_margin.min(rows - 1);
-            self.bottom_margin = self.bottom_margin.min(rows - 1);
-            if self.top_margin >= self.bottom_margin {
-                self.reset_region();
-            }
+        // 制表位表跟着新列数走：变宽补默认 8 的周期，变窄截断，`ESC H` 设过的位保留。
+        self.tab_stops.resize(self.cols);
+        // 身份号随那一行走：拷下来的行保留原号，多出来的新行领新号。
+        self.sync_row_tokens(rows);
+        self.top_margin = 0;
+        self.bottom_margin = rows - 1;
+        self.cursor_row = self.cursor_row.min(rows - 1);
+        self.cursor_col = self.cursor_col.min(cols - 1);
+        if let Some((r, c, pen)) = self.saved.take() {
+            self.saved = Some((r.min(rows - 1), c.min(cols - 1), pen));
+        }
+        self.wrap_pending = false;
+    }
+
+    /// resize 后共同的口径：卷动区、光标、保存光标。
+    fn post_resize(&mut self, cols: usize, rows: usize) {
+        self.top_margin = self.top_margin.min(rows - 1);
+        self.bottom_margin = self.bottom_margin.min(rows - 1);
+        if self.top_margin >= self.bottom_margin {
+            self.reset_region();
         }
         self.cursor_row = self.cursor_row.min(rows - 1);
         self.cursor_col = self.cursor_col.min(cols - 1);
@@ -476,6 +715,7 @@ impl Terminal {
             version,
             bytes_received: self.received_bytes,
             application_cursor_keys: self.application_cursor_keys,
+            application_keypad_keys: self.application_keypad_keys,
             bracketed_paste: self.bracketed_paste,
             mouse_reporting: self.mouse_reporting,
             mouse_mode: self.mouse.mode,
@@ -568,6 +808,16 @@ impl Terminal {
 
     // -------------------------------------------------------------- printing
 
+    /// `LF` 的语义层主体：到底线就滚区，否则下移一行。`Handler::linefeed`
+    /// 调用它并顺带清掉末列欠着的换行。
+    fn linefeed(&mut self) {
+        if self.cursor_row == self.bottom_margin {
+            self.scroll_region_up(1);
+        } else if self.cursor_row < self.rows - 1 {
+            self.cursor_row += 1;
+        }
+    }
+
     fn put(&mut self, ch: char) {
         if self.wrap_pending && self.autowrap {
             self.cursor_col = 0;
@@ -576,6 +826,10 @@ impl Terminal {
             // 这是「上一行写满了」造成的换行：新行是续行，margin 要画 `~`。
             self.mark_wrap();
         }
+        // 先按**当前活动字符集**映射一次，再算宽度：`ESC ( 0` 把 `q` 变成 `─`，
+        // 宽字符判定必须用映射之后的那个字符（线画字符集里没有宽字符，但
+        // 映射前后进来的字符不一定都是 ASCII）。
+        let ch = self.charsets.map(ch);
         let width = if crate::width::is_wide(ch) { 2 } else { 1 };
         // A double-width glyph cannot start in the last column: break first.
         if width == 2 && self.cursor_col + 1 >= self.cols && self.autowrap {
@@ -646,15 +900,96 @@ impl Terminal {
                     }
                 }
             }
+            // 擦除改写了内容：换掉这一行的身份号（见 `invalidate_row`）。
+            self.invalidate_row(r);
         }
     }
 
-    fn linefeed(&mut self) {
-        if self.cursor_row == self.bottom_margin {
-            self.scroll_region_up(1);
-        } else if self.cursor_row < self.rows - 1 {
-            self.cursor_row += 1;
+    /// 一行进 scrollback，并记下它的**行身份**：同一行只进一次。
+    ///
+    /// `scroll_region_up` 与「`CSI J` 擦除的内容进历史」共用这一处，两条路径的
+    /// 记账（历史裁剪时 `cmd_marks` / `row_times` / `wrap_rows` 整体左移）因此
+    /// 只有一份实现。
+    ///
+    /// 身份是这一行的**身份号**（[`Terminal::row_tokens`]），不是内容、屏内行号
+    /// 或绝对行号：内容会撞（两行可能同内容），屏内行号会被 `DL` / `IL` 搬来
+    /// 搬去，绝对行号在历史被裁剪时整体左移。[`Terminal::drop_history`] 把身份表
+    /// 清零——历史没了，「这一行进过没有」这个问题也要重来。
+    ///
+    /// `max_scrollback == 0`（历史被关闭）时不推进去，但身份照记：同一批输出里被
+    /// 清掉的内容不会被反复「补」回去——补了也立刻被丢掉。
+    fn push_history_row(&mut self, row: Vec<Cell>, token: u64) {
+        if !self.pushed_rows.insert(token) {
+            return;
         }
+        if self.max_scrollback == 0 {
+            return;
+        }
+        self.scrollback.push_back(row);
+        // 历史长度超过上限就裁掉最老几行，并同步三张按绝对行号建的侧表。
+        self.trim_history(self.scrollback.len().saturating_sub(self.max_scrollback));
+    }
+
+    /// 「`CSI J` 擦掉的内容进历史」：把 `[from, to]` 里**每一整行**都在
+    /// 被擦掉的行（整行非空白）按自上而下的顺序推进 scrollback，与
+    /// `scroll_region_up` 用同一队列、同一套记账。
+    ///
+    /// 逐行判定而不是只看光标行：`CSI 2 J` 一次会擦掉整屏，被擦的行都在
+    /// 光标之上。空白行不推进去——擦掉空气不该在历史里留下一堆空行，而
+    /// 「空屏上再 `CSI 2 J`」也因此一次都不增加历史（判据之一）。
+    ///
+    /// 已在 `scrollback` 里的行不会重复推（[`Terminal::push_history_row`] 靠
+    /// 身份号判重）：`scroll_region_up` 推过的行其号已进 `pushed_rows`。
+    /// `CSI K`（[`Terminal::clear_line`）]、`CSI Ps X`（`erase_chars`）与其他
+    /// `erase_area` 调用者**不**走这里：应用重画自己的画面时不该把历史灌满。
+    fn push_cleared_rows(&mut self, from_row: usize, to_row: usize) {
+        let last = self.rows.saturating_sub(1);
+        let to = to_row.min(last);
+        let mut r = from_row.min(to);
+        loop {
+            let cells: Vec<Cell> = self.grid.get(r).cloned().unwrap_or_default();
+            if cells.iter().any(|c| c.ch != ' ') {
+                // 身份号表缺这一行时补一个新号，避免多个缺号行共用哨兵值 0 而
+                // 被误判成「同一行已经进过历史」。
+                let token = match self.row_tokens.get_mut(r) {
+                    Some(slot) => *slot,
+                    None => {
+                        let fresh = self.mint_row_token();
+                        self.row_tokens.insert(r.min(self.row_tokens.len()), fresh);
+                        fresh
+                    }
+                };
+                self.push_history_row(cells, token);
+            }
+            if r >= to {
+                break;
+            }
+            r += 1;
+        }
+    }
+    /// 从历史头部丢掉 `drop` 行，并把按**绝对行号**建的三张侧表整体左移。
+    ///
+    /// 三张表都在这里改：`cmd_marks` 丢掉已不存在行对应的标记（免得
+    /// `Select Command` 选到一条内容已不在缓冲里的命令），`row_times` 与
+    /// `wrap_rows` 用同一套行号，规则必须一致——差一行 margin 就会把 A 行的
+    /// 时间贴到 B 行上。
+    fn trim_history(&mut self, drop: usize) {
+        for _ in 0..drop {
+            self.scrollback.pop_front();
+        }
+        let by = drop as i64;
+        for m in self.cmd_marks.iter_mut() {
+            m.0 -= by;
+        }
+        self.cmd_marks.retain(|m| m.0 >= 0);
+        for t in self.row_times.iter_mut() {
+            t.0 -= by;
+        }
+        self.row_times.retain(|t| t.0 >= 0);
+        for w in self.wrap_rows.iter_mut() {
+            *w -= by;
+        }
+        self.wrap_rows.retain(|w| *w >= 0);
     }
 
     fn scroll_region_up(&mut self, count: usize) {
@@ -666,40 +1001,23 @@ impl Terminal {
         // Only a full-screen scroll hands lines to the scrollback reader.
         let keep = top == 0 && !self.alt_screen;
         for _ in 0..count {
-            if keep {
-                if let Some(row) = self.grid.first() {
-                    let row = row.clone();
-                    self.scrollback.push_back(row);
-                    while self.scrollback.len() > self.max_scrollback {
-                        self.scrollback.pop_front();
-                        // 历史少了一行，所有绝对行号整体左移；已经掉出去的行
-                        // 对应的标记也一并丢弃，免得 `Select Command` 选到
-                        // 一条内容已经不在缓冲里的命令。
-                        for m in self.cmd_marks.iter_mut() {
-                            m.0 -= 1;
-                        }
-                        self.cmd_marks.retain(|m| m.0 >= 0);
-                        // 时间戳与续行标记用的是同一套绝对行号，规则必须一致，
-                        // 否则 margin 会把 A 行的时间贴到 B 行上（差一行就全错）。
-                        for t in self.row_times.iter_mut() {
-                            t.0 -= 1;
-                        }
-                        self.row_times.retain(|t| t.0 >= 0);
-                        for w in self.wrap_rows.iter_mut() {
-                            *w -= 1;
-                        }
-                        self.wrap_rows.retain(|w| *w >= 0);
-                    }
-                }
+            if keep && top < self.grid.len() {
+                let row = self.grid[top].clone();
+                // 身份号随这一行走：先记下它，推进历史，再把它从屏上删掉。
+                let token = self.row_tokens[top];
+                self.push_history_row(row, token);
             }
             if top < self.grid.len() {
                 self.grid.remove(top);
+                self.drop_row_token(top);
             }
             let at = bottom.min(self.grid.len());
             self.grid.insert(at, vec![Cell::default(); self.cols]);
+            self.insert_row_token(at, None);
         }
         while self.grid.len() < self.rows {
             self.grid.push(vec![Cell::default(); self.cols]);
+            self.insert_row_token(self.row_tokens.len(), None);
         }
     }
 
@@ -712,12 +1030,15 @@ impl Terminal {
         for _ in 0..count {
             if bottom < self.grid.len() {
                 self.grid.remove(bottom);
+                self.drop_row_token(bottom);
             }
             self.grid
                 .insert(top.min(self.grid.len()), vec![Cell::default(); self.cols]);
+            self.insert_row_token(top.min(self.row_tokens.len()), None);
         }
         while self.grid.len() > self.rows {
             self.grid.pop();
+            self.drop_row_token(self.row_tokens.len().saturating_sub(1));
         }
     }
 
@@ -729,6 +1050,13 @@ impl Terminal {
             &mut self.grid,
             Self::blank_grid(self.cols, self.rows),
         ));
+        // 身份号表与网格一起换手：备用屏是另一套行，号得跟着换。新号从
+        // `next_row_token` 继续发，不重领主屏用过的号，两套屏的身份永不互串。
+        let mut fresh = Vec::with_capacity(self.rows.max(1));
+        for _ in 0..self.rows.max(1) {
+            fresh.push(self.mint_row_token());
+        }
+        self.main_row_tokens = Some(std::mem::replace(&mut self.row_tokens, fresh));
         self.main_scrollback = Some(std::mem::take(&mut self.scrollback));
         self.main_margins = Some((self.top_margin, self.bottom_margin));
         // 时间戳表与网格 / 回滚一起换手：备用屏从空表开始按自己的行号打点，
@@ -752,6 +1080,10 @@ impl Terminal {
         if let Some(grid) = self.main_grid.take() {
             self.grid = grid;
         }
+        // 身份号表原样装回：主屏那几行的号还在 `pushed_rows` 里，换了新号会让
+        // 它们被当成「没进过历史」再推一次（历史里凭空多出重复的一屏）。缺的补。
+        self.row_tokens = std::mem::take(&mut self.main_row_tokens).unwrap_or_default();
+        self.sync_row_tokens(self.rows);
         if let Some(sb) = self.main_scrollback.take() {
             self.scrollback = sb;
         }
@@ -943,15 +1275,37 @@ impl vte::ansi::Handler for Terminal {
         self.cursor_col = 0;
     }
 
-    fn put_tab(&mut self, mut count: u16) {
-        // Tabs every 8 columns, the only interval exposed.
-        while count > 0 && self.cursor_col + 1 < self.cols {
-            self.cursor_col += 1;
-            if self.cursor_col.is_multiple_of(8) {
-                count -= 1;
-            }
-        }
+    fn put_tab(&mut self, count: u16) {
+        // `HT` / `CSI Ps I`：按**制表位表**走，不再写死每 8 列。
+        self.cursor_col = self.tab_stops.next(self.cursor_col, count);
         self.wrap_pending = false;
+    }
+
+    /// `HTS`（`ESC H`）：把光标所在的列设成制表位。
+    fn set_horizontal_tabstop(&mut self) {
+        self.tab_stops.set(self.cursor_col);
+    }
+
+    /// `CSI Ps I`：向右跳到下一个制表位。
+    fn move_forward_tabs(&mut self, count: u16) {
+        self.cursor_col = self.tab_stops.next(self.cursor_col, count);
+        self.wrap_pending = false;
+    }
+
+    /// `CSI Ps Z`：向左跳到上一个制表位。
+    fn move_backward_tabs(&mut self, count: u16) {
+        self.cursor_col = self.tab_stops.prev(self.cursor_col, count);
+        self.wrap_pending = false;
+    }
+
+    /// `CSI Ps g`：0 = 清当前列的位，3 = 全清。
+    fn clear_tabs(&mut self, mode: vte::ansi::TabulationClearMode) {
+        self.tab_stops.clear(mode, self.cursor_col);
+    }
+
+    /// `CSI ? 5 W`（`HTS`）：恢复每 `interval` 列一个制表位。
+    fn set_tabs(&mut self, interval: u16) {
+        self.tab_stops.reset_interval(interval);
     }
 
     fn backspace(&mut self) {
@@ -1060,18 +1414,26 @@ impl vte::ansi::Handler for Terminal {
         // 擦除/清历史都重设了光标语境，末列的欠换行不再成立。
         self.wrap_pending = false;
         match mode {
+            // `CSI J` / `CSI 1 J` / `CSI 2 J` 把**将被擦掉的整行**先推进 scrollback
+            // （与 `scroll_region_up` 同一队列、同一套记账）。空白行不推进去。
+            // 已经推过的行不会重复（[`Terminal::push_history_row`] 靠身份号判重）。
             vte::ansi::ClearMode::Below => {
-                self.erase_area(self.cursor_row, self.cursor_col, last_row, last_col)
+                self.push_cleared_rows(self.cursor_row, last_row);
+                self.erase_area(self.cursor_row, self.cursor_col, last_row, last_col);
             }
             vte::ansi::ClearMode::Above => {
-                self.erase_area(0, 0, self.cursor_row, self.cursor_col);
+                // 光标在首行时上方什么都没有，旧行为是直接丢历史。
                 if self.cursor_row == 0 {
                     self.drop_history();
+                    self.erase_area(0, 0, 0, self.cursor_col);
+                } else {
+                    self.push_cleared_rows(0, self.cursor_row);
+                    self.erase_area(0, 0, self.cursor_row, self.cursor_col);
                 }
             }
             vte::ansi::ClearMode::All => {
+                self.push_cleared_rows(0, last_row);
                 self.erase_area(0, 0, last_row, last_col);
-                self.drop_history();
             }
             vte::ansi::ClearMode::Saved => self.drop_history(),
         }
@@ -1194,6 +1556,66 @@ impl vte::ansi::Handler for Terminal {
         }
     }
 
+    /// `DECRQM`（`CSI Ps $ p`）：按真实状态回 `CSI Ps ; Ps $ y`，第二段
+    /// 1 = set、2 = reset、0 = not recognized。
+    fn report_mode(&mut self, mode: vte::ansi::Mode) {
+        let raw = mode.raw();
+        let status = match mode {
+            vte::ansi::Mode::Named(vte::ansi::NamedMode::Insert) => self.insert_mode,
+            // 其它 ANSI 模式本终端不认识，一律 0。
+            _ => false,
+        };
+        self.reply(&format!("\x1b[{};{}$y", raw, if status { 1 } else { 2 }));
+    }
+
+    /// `DECRQM` 的私有档（`CSI ? Ps $ p`）：按真实状态回答，未知的一律 0。
+    fn report_private_mode(&mut self, mode: vte::ansi::PrivateMode) {
+        use vte::ansi::NamedPrivateMode as P;
+        let raw = mode.raw();
+        let known = matches!(private_mode_name(mode), Ok(_));
+        let status = match private_mode_name(mode) {
+            Ok(named) => match named {
+                P::CursorKeys => self.application_cursor_keys,
+                P::LineWrap => self.autowrap,
+                P::ShowCursor => self.cursor_visible,
+                P::Origin => self.origin_mode,
+                P::BracketedPaste => self.bracketed_paste,
+                P::BlinkingCursor => self.cursor_blink,
+                P::SwapScreenAndSetRestoreCursor => self.alt_screen,
+                P::ColumnMode => false,
+                P::ReportMouseClicks => self.mouse_flags.clicks,
+                P::ReportCellMouseMotion => self.mouse_flags.cell_motion,
+                P::ReportAllMouseMotion => self.mouse_flags.all_motion,
+                P::Utf8Mouse => self.mouse_flags.utf8,
+                P::SgrMouse => self.mouse_flags.sgr,
+                P::AlternateScroll => false,
+                P::ReportFocusInOut => false,
+                P::UrgencyHints => false,
+                P::SyncUpdate => false,
+            },
+            Err(_) => false,
+        };
+        // 未知模式（`Err`）回 0 = not recognized；已知但 reset 的回 2。
+        let code = if status {
+            1
+        } else if !known {
+            0
+        } else {
+            2
+        };
+        self.reply(&format!("\x1b[?{};{}$y", raw, code));
+    }
+
+    /// `ESC ( X` / `ESC ) X`：把图形字符集指给 G0 / G1。
+    fn configure_charset(&mut self, index: vte::ansi::CharsetIndex, charset: vte::ansi::StandardCharset) {
+        self.charsets.set(index, charset);
+    }
+
+    /// `SI`（0x0F）选 G0、`SO`（0x0E）选 G1。
+    fn set_active_charset(&mut self, index: vte::ansi::CharsetIndex) {
+        self.charsets.select(index);
+    }
+
     fn set_scrolling_region(&mut self, top: usize, bottom: Option<usize>) {
         // `vte` hands these over 1-based, straight from the sequence.
         let t = top.saturating_sub(1);
@@ -1260,10 +1682,45 @@ impl vte::ansi::Handler for Terminal {
         }
     }
 
-    fn identify_terminal(&mut self, _intermediate: Option<char>) {
-        // Answer as a VT220 with VT320-level features: what a program running
-        // under `TERM=xterm-256color` expects to hear.
-        self.reply("\x1b[?62;1;2;6;9;15;18;21;22c");
+    fn identify_terminal(&mut self, intermediate: Option<char>) {
+        // `intermediate` 是 vte 0.15 传入的 CSI 中间字符：`CSI c` 传 `None`
+        // （主 DA / DA1），`CSI > c` 传 `Some('>')`（二级 DA / DA2）。
+        // 两档都按 [`TerminalType`] 分——同一台真终端在这两个查询上的答复
+        // 是独立的：DA1 报「能力集」，DA2 报「型号 + 固件版本」，程序据此
+        // 挑路径（vim 读 DA2 区分 xterm / VT 系列）。
+        if intermediate == Some('>') {
+            // DA2：VT100 系（VT52 / VT100 / VT102）没有这条查询——那时 DA2
+            // 还没引入，真终端对 `CSI > c` 沉默；我们也不回，让调用方能凭
+            // 沉默判「不支持」，而不是收到一串假版本号。
+            match self.term_type {
+                TerminalType::Vt52 | TerminalType::Vt100 | TerminalType::Vt102 => return,
+                // VT220 / VT320 / VT340 / VT420 / VT520：Pp = 0（VT220 系型号），
+                // Pv = 0（固件版本），Pc = 0（无 ROM 卡）。
+                TerminalType::Vt220
+                | TerminalType::Vt320
+                | TerminalType::Vt340
+                | TerminalType::Vt420
+                | TerminalType::Vt520 => self.reply("\x1b[>0;0;0c"),
+                // xterm 系 / screen / linux / ansi / tty / dumb：xterm 报
+                // `> 41; 337; 0 c`（41 = xterm class，337 = patch level）。
+                _ => self.reply("\x1b[>41;337;0c"),
+            }
+            return;
+        }
+        // DA1：`CSI c`，按 [`TerminalType`] 回能力集。
+        let da = match self.term_type {
+            // VT52 只答自己的 DA1（`ESC [ ? 1 c`）。
+            TerminalType::Vt52 => "\x1b[?1c",
+            // VT100 / VT102 答 VT100 档。
+            TerminalType::Vt100 | TerminalType::Vt102 => "\x1b[?6c",
+            // VT220 / VT320 答 VT220 档（VT320 无 Sixel）。
+            TerminalType::Vt220 | TerminalType::Vt320 => "\x1b[?62;1c",
+            // VT340 / VT420 / VT520 带 Sixel（4 号能力）。
+            TerminalType::Vt340 | TerminalType::Vt420 | TerminalType::Vt520 => "\x1b[?62;1;4c",
+            // xterm / xterm-256color / screen / linux：保持今天的档位。
+            _ => "\x1b[?62;1;2;6;9;15;18;21;22c",
+        };
+        self.reply(da);
     }
 
     fn text_area_size_chars(&mut self) {
@@ -1276,6 +1733,7 @@ impl vte::ansi::Handler for Terminal {
         self.reset_region();
         self.autowrap = true;
         self.application_cursor_keys = false;
+        self.application_keypad_keys = false;
         self.origin_mode = false;
         self.bracketed_paste = false;
         self.mouse_flags = MouseFlags::default();
@@ -1285,7 +1743,10 @@ impl vte::ansi::Handler for Terminal {
         self.cursor_visible = true;
         self.cursor_shape = CursorShape::Block;
         self.saved = None;
-        // ESC c 是全量复位：末列欠着的换行也一并作废。
+        // `ESC c` 是全量复位：字符集回到 ASCII、制表位回到默认每 8 列。
+        self.charsets = CharsetPair::default();
+        self.tab_stops = TabStops::default_for(self.cols);
+        // 末列欠着的换行也一并作废。
         self.wrap_pending = false;
     }
 
@@ -1311,6 +1772,17 @@ impl vte::ansi::Handler for Terminal {
         // OSC 52 "query": the clipboard lives with the UI layer, so park the request
         // and let the frame handler answer it (see `answer_clipboard`).
         self.clipboard_query = Some(clipboard);
+    }
+
+    fn set_keypad_application_mode(&mut self) {
+        // `ESC =`（DECKPAM）：数字小键盘走转义序列。这是 ESC 序列不是 CSI，
+        // 所以不走 `set_private_mode`——vte 0.15 把它送到这条 Handler 回调。
+        self.application_keypad_keys = true;
+    }
+
+    fn unset_keypad_application_mode(&mut self) {
+        // `ESC >`（DECKPNM）：数字小键盘回字面字符。
+        self.application_keypad_keys = false;
     }
 }
 
@@ -1370,6 +1842,20 @@ impl Terminal {
     /// 关掉 1003 会自动落回仍开着的 1002/1000；关掉 1006 会落回仍开着的
     /// 1015/1005，全关则回到默认 X10。全关由 `reset_state` 一次性清零。
     fn apply_mouse_decset(&mut self, raw: u16, on: bool) -> bool {
+        // 不支持鼠标报告的类型不接受这一整族模式：`dumb` / `ansi` 没有鼠标，
+        // VT100 / VT102 早于 DEC 鼠标扩展（1000 号模式是 xterm 1991 年加的）。
+        // 返回 `false` 表示「没消费」，`mouse_flags` 一位都不动，于是
+        // `mouse_reporting` 与 `mouse.mode` 恒为出厂的 false / Off——即使程序
+        // 在会话开头就发出 `?1000h`，这些终端也不会被开成会回鼠标字节。
+        if matches!(
+            self.term_type,
+            TerminalType::Dumb
+                | TerminalType::Ansi
+                | TerminalType::Vt100
+                | TerminalType::Vt102
+        ) {
+            return false;
+        }
         let handled = match raw {
             1000 => {
                 self.mouse_flags.clicks = on;
@@ -1403,6 +1889,68 @@ impl Terminal {
         }
         handled
     }
+}
+
+/// 把 VT52 的光标序列（`ESC A..D`）改写成 `vte` 认得的 CSI 形式。
+///
+/// VT52 的四个方向键是 `ESC A` / `ESC B` / `ESC C` / `ESC D`（上/下/右/左）。
+/// `vte` 只认 CSI 形式：它把 `ESC D` 当 VT100 的 IND（换行加滚动），`A` / `B` /
+/// `C` 直接丢掉；而 `vte` 的 `Handler` 回调里没有 `esc_dispatch` 钩子，
+/// [`Terminal`] 认不到这四个字符。于是这里在字节层改写，剩下的序列原样走
+/// `vte` 的既有语义（滚动区与钳制都复用，不在这里重抄一遍）。
+///
+/// `pending` 跨调用传：一个裸 `ESC` 可能落在这次的结尾、它的字符落到下一次
+/// （PTY 读到哪都是随机的），于是把它留在调用方，下一次开头拼回来。
+///
+/// 返回改写后的字节，以及末尾有没有一个尚未闭合的 `ESC`。
+fn vt52_translate(chunk: &[u8], pending: bool) -> (Vec<u8>, bool) {
+    let mut input = if pending {
+        vec![b'\x1b']
+    } else {
+        Vec::new()
+    };
+    input.extend_from_slice(chunk);
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    let mut carry = false;
+    while i < input.len() {
+        if input[i] != b'\x1b' {
+            out.push(input[i]);
+            i += 1;
+            continue;
+        }
+        let next = i + 1;
+        match input.get(next) {
+            // 别的 `ESC` 序列（`ESC =` / `ESC c` / `ESC ( B` …）原样放行，
+            // 由 `vte` 按既有语义处理。
+            Some(b'A') => {
+                out.extend_from_slice(b"\x1b[A");
+                i = next + 1;
+            }
+            Some(b'B') => {
+                out.extend_from_slice(b"\x1b[B");
+                i = next + 1;
+            }
+            Some(b'C') => {
+                out.extend_from_slice(b"\x1b[C");
+                i = next + 1;
+            }
+            Some(b'D') => {
+                out.extend_from_slice(b"\x1b[D");
+                i = next + 1;
+            }
+            Some(_) => {
+                out.push(b'\x1b');
+                i += 1;
+            }
+            // 序列被切开：`ESC` 攒着，下一次开头拼回来。
+            None => {
+                carry = true;
+                break;
+            }
+        }
+    }
+    (out, carry)
 }
 
 /// `vte` wraps modes it does not know; unwrap the ones we act on.
@@ -2004,9 +2552,13 @@ mod tests {
         let mut b = seeded();
         b.clear_screen_and_scrollback();
         assert_clean(&b);
+        // `ED 2`（All）现在把被擦的行**推进** scrollback（见
+        // `clear_screen` / `push_cleared_rows`），不再是清历史入口；这里只验证
+        // 仍是清历史入口的 `ED 3`（Saved）与「光标在第 0 行的 `ED 1`」。
         let mut c = seeded();
-        c.process(b"\x1b[2J"); // ED 2: All
-        assert_clean(&c);
+        c.process(b"\x1b[2J"); // ED 2: All — 不再清历史
+        assert!(!c.scrollback.is_empty(), "ED 2 把被擦的行推进历史，不再清空");
+
         let mut d = seeded();
         d.process(b"\x1b[3J"); // ED 3: Saved
         assert_clean(&d);
@@ -2073,6 +2625,96 @@ mod tests {
         t.cursor_row = 5;
         t.process(b"\x1b[6n");
         assert_eq!(String::from_utf8(t.take_replies()).unwrap(), "\x1b[3;1R");
+    }
+
+    // ── 切片 T4 判据：线画字符集 / 制表位 / CSI J 进 scrollback / DECRQM ──
+
+    /// `ESC ( 0` 之后 `q` 映射成 `─`；`ESC ( B` 回到 ASCII 后同一字符原样。
+    #[test]
+    fn dec_special_graphics_maps_via_active_charset() {
+        let mut t = Terminal::new(10, 3, 10);
+        t.process(b"\x1b(0q");
+        assert_eq!(Terminal::row_text(&t.grid[0]), "─");
+        assert_eq!(t.cell(0, 0).unwrap().ch, '─');
+
+        let mut t = Terminal::new(10, 3, 10);
+        t.process(b"\x1b(0\x1b(Bq");
+        assert_eq!(Terminal::row_text(&t.grid[0]), "q");
+    }
+
+    /// `ESC ( B` 复位回 ASCII 之后 `q` 不再是线画字符。
+    #[test]
+    fn dec_special_graphics_back_to_ascii() {
+        let mut t = Terminal::new(10, 3, 10);
+        t.process(b"\x1b(0q");
+        t.process(b"\x1b(Bq");
+        assert_eq!(Terminal::row_text(&t.grid[0]), "─q");
+    }
+
+    /// 默认制表位每 8 列；`CSI 3 g` 全清后 HT 停在最后一列；
+    /// `ESC H` 在 col 3 打点后 HT 停在 3。
+    #[test]
+    fn tab_stops_are_configurable_and_respect_clear() {
+        // 默认：col 0 出发 HT 到 8。
+        let mut t = Terminal::new(20, 3, 10);
+        t.process(b"\t");
+        assert_eq!(t.cursor_col, 8, "默认第 8 列是制表位");
+
+        // `CSI 3 g` 全清后 HT 走到最后一列（20 列 → 末列 19）。
+        let mut t = Terminal::new(20, 3, 10);
+        t.process(b"\x1b[3g\t");
+        assert_eq!(t.cursor_col, 19, "全清后 HT 停在最后一列");
+
+        // `ESC H` 在 col 3 打点，HT 停在 3。
+        let mut t = Terminal::new(20, 3, 10);
+        t.process(b"\x1b[3g"); // 全清默认位
+        t.process(b"\x1b[4G"); // col 3（0 起）
+        t.process(b"\x1bH"); // 设位
+        t.process(b"\x1b[1G"); // 回到 col 0
+        t.process(b"\t"); // HT
+        assert_eq!(t.cursor_col, 3, "ESC H 设的位在 col 3");
+    }
+
+    /// `CSI 2 J` 把非空白行按自上而下推进 scrollback，且不重复推。
+    #[test]
+    fn clear_screen_pushes_nonblank_rows_into_history() {
+        let mut t = Terminal::new(20, 5, 100);
+        t.process(b"a\r\nb\r\nc");
+        t.process(b"\x1b[2J");
+        // 三行 a/b/c 都进历史，且 grid 全空。
+        assert_eq!(t.scrollback.len(), 3, "三行都应进历史");
+        let texts: Vec<String> = t
+            .scrollback
+            .iter()
+            .map(|r| Terminal::row_text(r))
+            .collect();
+        assert_eq!(
+            texts,
+            vec![String::from("a"), String::from("b"), String::from("c")]
+        );
+        assert!(t.grid.iter().all(|r| Terminal::row_text(r) == ""));
+
+        // 空屏上再 `CSI 2 J` 不增加任何东西。
+        t.process(b"\x1b[2J");
+        assert_eq!(t.scrollback.len(), 3, "空屏再清不增加");
+    }
+
+    /// `CSI ? 1 $ p`：CursorKeys 开 → 1，关 → 2；`CSI ? 9999 $ p` → 0。
+    #[test]
+    fn decrqm_reports_private_mode_state() {
+        let mut t = Terminal::new(10, 3, 10);
+        t.process(b"\x1b[?1h"); // DECCKM set
+        t.process(b"\x1b[?1$p");
+        assert_eq!(String::from_utf8(t.take_replies()).unwrap(), "\x1b[?1;1$y");
+
+        let mut t = Terminal::new(10, 3, 10);
+        t.process(b"\x1b[?1l"); // DECCKM reset
+        t.process(b"\x1b[?1$p");
+        assert_eq!(String::from_utf8(t.take_replies()).unwrap(), "\x1b[?1;2$y");
+
+        let mut t = Terminal::new(10, 3, 10);
+        t.process(b"\x1b[?9999$p"); // 未知模式
+        assert_eq!(String::from_utf8(t.take_replies()).unwrap(), "\x1b[?9999;0$y");
     }
 }
 
@@ -2259,3 +2901,7 @@ mod margin_data_tests {
         assert_eq!(far.cursor, None);
     }
 }
+
+#[cfg(test)]
+#[path = "vt_resize_tests.rs"]
+mod resize_tests;

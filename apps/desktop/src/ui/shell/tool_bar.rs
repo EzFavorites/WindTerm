@@ -101,8 +101,9 @@ impl BarScope {
 use super::tool_bar_icons::{
     chrome_icon, icon_in, paint_caret, paint_grip, paint_greater, paint_kebab, paint_panel,
     paint_strip, paint_vee, paint_window_cross, paint_window_plus, paint_window_ring, square_at,
+    INFO_CX, INFO_SIZE,
 };
-use super::tool_bar_tail::TAIL_W;
+use super::tool_bar_tail::{close_view_command, menu_entries, TAIL_W};
 use crate::ui::address::{self, RecentPick};
 
 /// 行高。视觉基线 y 64..115（2×）→ 26 逻辑点。
@@ -212,6 +213,9 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
     // ——地址栏要拿它当锚点，而这个矩形只有 `Area` 内部才算得出来。
     let mut panel_clicked: Option<egui::Rect> = None;
     let mut panel_rect: Option<egui::Rect> = None;
+    // ⓘ 属性浮层：命中与锚点都在 Area 内部才算得出来，画完再落地。
+    let mut info_clicked = false;
+    let mut info_rect: Option<egui::Rect> = None;
 
     egui::Area::new(scope.id("pane_toolbar"))
         .order(egui::Order::Middle)
@@ -325,6 +329,17 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
             if show_address {
                 // 默认态：`ⓘ | ▸ 协议 ▸ 分组 ▸ 会话`；激活态：原位 URL 输入框。
                 paint_panel(ui.painter(), panel, &crumbs, &font);
+                // `ⓘ` 的命中区与 paint_panel 里画图标用的是同一组几何常量。
+                let info = egui::Rect::from_center_size(
+                    egui::pos2(panel.left() + INFO_CX, panel.center().y),
+                    egui::vec2(INFO_SIZE, INFO_SIZE),
+                );
+                let info_resp = ui.interact(info, scope.id("session_property"), egui::Sense::click());
+                info_resp.clone().on_hover_text(t(lang, "Show current session property"));
+                if info_resp.clicked() {
+                    info_clicked = true;
+                    info_rect = Some(info);
+                }
                 if address_open {
                     let id = egui::Id::new(address::ADDRESS_INPUT_ID);
                     address::draw_active_input(ui, panel, font.clone(), &mut address_input, id,
@@ -387,7 +402,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
             }
 
             drag.track(&resp);
-            if show_address && resp.clicked() {
+            if show_address && resp.clicked() && !info_clicked {
                 panel_clicked = Some(panel);
             }
 
@@ -452,6 +467,36 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
     if let Some(panel) = panel_clicked {
         if !win.address.state.open {
             win.open_address_bar(&address_input, Some(panel));
+        }
+    }
+    // `ⓘ`：同一时刻只开一个——再点同一颗关掉，点别的直接切过去。
+    // 命中矩形与 `info_clicked` 同帧成对出现，这里直接按矩形走，不留 `expect`。
+    if let Some(anchor) = info_rect {
+        let same = win.session_property.is_some_and(|s| s.session == scope.session);
+        win.session_property = if same {
+            None
+        } else {
+            Some(super::SessionPropertyState { session: scope.session, anchor })
+        };
+    }
+    if let Some(state) = win.session_property {
+        if state.session == scope.session {
+            if let Some(tab) = win.tabs.iter().find(|t| t.identity == scope.session) {
+                let props = super::session_property_from_tab(
+                    tab,
+                    state.anchor,
+                    lang,
+                    crate::ui::terminal::session::now_secs(),
+                    info_clicked,
+                );
+                let mut close = false;
+                super::draw_session_property(ui.ctx(), &props, &mut close);
+                if close {
+                    win.session_property = None;
+                }
+            } else {
+                win.session_property = None;
+            }
         }
     }
     // delta 是**本帧**位移，所以累加到已存的位置上；停靠态第一次拖动时以停靠位
@@ -555,178 +600,7 @@ fn paint_combo(
     );
 }
 
-/// 按菜单树的 label 找命令 ID（和右键菜单的 `menu_id` 同一口径，不写死 ID）。
-///
-/// 用的是「Close View」那条：`parse` → `ShellAction::CloseActiveView` →
-/// `Effect::CloseActiveTab` → `close_active_view()` → `close_tab()`，
-/// 标签真的消失，与 tooltip 的「Close View Meta+Shift+W」和快捷键三者一致。
-/// 「Close Window」是 `Window.Close`（Meta+Shift+Q）：label 虽叫 Window，reduce 也落到
-/// `Effect::CloseActiveTab`（关活动标签），但它不是 × 那条入口，不拿来兑现 tooltip。
-fn close_view_command() -> Option<&'static str> {
-    fn find(items: &[term_app::menu::Item]) -> Option<&'static str> {
-        items.iter().find_map(|item| match item {
-            term_app::menu::Item::Action { label, id }
-            | term_app::menu::Item::Check { label, id, .. } if *label == "Close View" => Some(*id),
-            term_app::menu::Item::Submenu { items, .. } => find(items),
-            _ => None,
-        })
-    }
-    term_app::menu::menus().iter().find_map(|m| find(&m.items))
-}
-
-/// 下拉菜单的条目：`self.tools` 里**已接线**且未被隐藏的那些。
-///
-/// 为什么不写死一张表：工作台的「工具栏定制」页改的是 `hidden_tools`，写死一张
-/// 表就等于让那个开关对着空气生效。同理，`Refresh` / `SFTP` / `Serial`
-/// 三个动作在 `handle_tool_action` 里是 `_ => {}`，列出来就是点了没反应的假条目。
-fn menu_entries(win: &TerminalWindow) -> Vec<(ToolAction, &'static str)> {
-    win.tools
-        .iter()
-        .enumerate()
-        .filter(|(i, t)| {
-            !win.view.center.hidden_tools.get(*i).copied().unwrap_or(false) && wired(t.action)
-        })
-        .map(|(_, t)| (t.action, t.tooltip))
-        .collect()
-}
-
-/// `handle_tool_action` 里真的有分支的动作。
-fn wired(action: ToolAction) -> bool {
-    matches!(
-        action,
-        ToolAction::NewSession
-            | ToolAction::Connect
-            | ToolAction::Disconnect
-            | ToolAction::Settings
-            | ToolAction::Terminal
-    )
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_panel_dropped_back_in_the_row_redocks() {
-        // 顶边与停靠位差不到半个行高 → 回位。
-        assert!(should_redock(62.0, 62.0));
-        assert!(should_redock(62.0 + ROW_H / 2.0 - 0.1, 62.0));
-        assert!(should_redock(62.0 - ROW_H / 2.0 + 0.1, 62.0));
-    }
-
-    #[test]
-    fn a_panel_dragged_away_stays_floating() {
-        // 拖到终端里就不该自己弹回去——否则「拖出去」这件事根本没发生。
-        assert!(!should_redock(62.0 + ROW_H, 62.0));
-        assert!(!should_redock(400.0, 62.0));
-    }
-
-    #[test]
-    fn the_floating_panel_keeps_a_handle_on_screen() {
-        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 800.0));
-        // 往右拖出屏幕：左边至少留 60 点可抓，右缘可以溢出。
-        let far = clamp_to(screen, egui::pos2(5000.0, 100.0));
-        assert_eq!(far.x, 1280.0 - 60.0);
-        assert!(far.x + FLOAT_W > screen.right());
-        // 往上/下超界：夹在屏幕内，整条始终完整可见。
-        assert_eq!(clamp_to(screen, egui::pos2(100.0, -50.0)).y, 0.0);
-        assert_eq!(
-            clamp_to(screen, egui::pos2(100.0, 5000.0)).y,
-            800.0 - ROW_H
-        );
-    }
-
-    #[test]
-    fn the_whole_row_travels_as_one_piece() {
-        // 抓手与面板段在同一个矩形里，宽度差就是按钮段——这条守着「别再把它拆开」。
-        // 两个都是布局常量之间的不变式，用 `const {}` 块让它在编译期就炸，不必等
-        // 测试跑到这里；clippy 的 `assertions_on_constants` 也是这么要求的。
-        const { assert!(FLOAT_W == PANEL_DX + PANEL_FLOAT_W) };
-        const { assert!(FLOAT_W > PANEL_DX) };
-        // ── 放大图逐点量出的四控件几何（6 zoom px = 1 逻辑点）──
-        const { assert!(NEW_DX == 14.0 && NEW_W == 21.0) };              // + 框 14..35
-        const { assert!(COMBO_GAP == 2.5) };                             // + / ▾ 空隙
-        const { assert!(CARET_DX == NEW_DX + NEW_W + COMBO_GAP) };        // ▾ 框 37.5..48
-        const { assert!(CARET_W == 10.5) };
-        const { assert!(CLOSE_DX == 54.0 && CLOSE_W == 16.0) };          // × 区 54..70
-        const { assert!(OPEN_DX == 83.0 && OPEN_W == 15.0) };            // ○ 区 83..98
-        const { assert!(PANEL_DX == 106.0) };                            // 地址框起点
-        // 间距：▾→× 6 点；×→○ 13 点；○→地址框 8 点。四控件都不越过面板分界。
-        const { assert!(CLOSE_DX - (CARET_DX + CARET_W) == 6.0) };
-        const { assert!(OPEN_DX - (CLOSE_DX + CLOSE_W) == 13.0) };
-        const { assert!(PANEL_DX - (OPEN_DX + OPEN_W) == 8.0) };
-        const { assert!(OPEN_DX + OPEN_W <= PANEL_DX) };
-
-        // 图元坐标判据（对照 owner 原版 1:1）：符号几何中心落在矩形右上角
-        // 交点（≤1 点）；轮廓上 / 右边各裁掉同样长，线尾与符号臂之间留空隙。
-        let (dx, dy, notch) = super::super::tool_bar_icons::badge_geometry();
-        let arm = super::super::tool_bar_icons::BADGE_ARM;
-        assert!(
-            dx.hypot(dy) <= 1.0,
-            "符号几何中心必须落在矩形右上角交点：偏移 {dx:?} {dy:?}"
-        );
-        assert!(
-            notch > arm,
-            "裁线必须比臂长长，线尾才不碰符号：裁线 {notch} / 臂长 {arm}"
-        );
-        let icons = include_str!("tool_bar_icons.rs");
-        assert!(
-            icons.contains("rt - BADGE_NOTCH")
-                && icons.contains("t + BADGE_NOTCH")
-                && icons.contains("egui::pos2(r.right(), r.top())"),
-            "上 / 右边必须用同一个常量对称收笔，符号圆心必须是矩形右上角交点"
-        );
-        // 三颗共用同一路径与同一组常量，不再各画各的。
-        assert!(
-            icons.matches("paint_window_badge(p, r, c, BadgeGlyph::").count() == 3,
-            "+ / × / ○ 必须都走同一个绘制函数"
-        );
-
-        // `+` 与 `▾` 默认都是裸轮廓，hover 遮罩共用一份状态，任一悬停整组一起亮；
-        // 两颗平面图标各自独立。
-        let source = include_str!("tool_bar.rs");
-        let combo_fn = source
-            .split("fn paint_combo")
-            .nth(1)
-            .expect("+ / ▾ 组合的绘制函数")
-            .split("/// 按菜单树的 label 找命令 ID")
-            .next()
-            .expect("组合绘制函数体");
-        assert!(
-            combo_fn.contains("plus.hovered()") && combo_fn.contains("caret.hovered()"),
-            "+ 与 ▾ 的共用遮罩必须绑到两颗按钮的 hover，不能常显、也不能只亮一颗"
-        );
-        // 灰底只在 hover / 按下时出现：默认态两颗都是裸轮廓，hover 时两块一起亮。
-        let (idle, hover) = combo_fn.split_once("if lit {").expect("bevel 必须受 lit 约束");
-        assert!(
-            !idle.contains("super::bevel"),
-            "非 hover / 按下时不许画灰色 bevel 底"
-        );
-        let lit_body = hover.split_once('}').expect("lit 分支体").0;
-        assert!(
-            lit_body.contains("super::bevel(p, face)"),
-            "hover / 按下时必须画 bevel"
-        );
-        assert!(combo_fn.contains("for slot in"), "+ / ▾ 两块底共用同一份状态");
-        assert!(
-            source.contains("Meta+N  (Meta+N)") && source.contains("Meta+Shift+W"),
-            "+ 与 × 的 hover 文案必须带原版快捷键"
-        );
-        // × 派发的 id 解析后必须是 CloseActiveView（数据表里它唯一对应
-        // Window.CloseActiveView），不是关窗口那条。字面量不写进 ui/（4e 判据）。
-        let dispatched = term_app::shell::parse(close_view_command().expect("× 必须有接线命令"));
-        assert_eq!(
-            dispatched,
-            Some(term_app::shell::ShellAction::CloseActiveView),
-            "× 必须派发 Close View（真关标签），与 tooltip / Meta+Shift+W 三者同源"
-        );
-        // 地址栏四态：默认面包屑、激活原位输入框 + 蓝框、断开 ↻。
-        let source = include_str!("../address/mod.rs");
-        assert!(source.contains("config_crumbs"), "默认态必须从配置拆出面包屑");
-        assert!(source.contains("CHROME_SCALE.focus"), "激活态焦点框必须用主题蓝");
-        let source = include_str!("tool_bar.rs");
-        assert!(source.contains("paint_reconnect"), "断开态右端必须画 ↻");
-        // 真渲染点击（+ / ▾ / ×）折进 address_tests.rs 既有用例，避免本文件
-        // 顶破 4j 的 500 代码行门禁；这里只留几何与源码判据。
-    }
-}
+#[cfg(test)]
+#[path = "tool_bar_tests.rs"]
+mod tests;

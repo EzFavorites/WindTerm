@@ -371,8 +371,8 @@ pub struct Prefs {
     pub view_indent_guides: bool,
     /// `View ▸ Toggle Wrap Symbols`：自动换行的续行行尾画折行标记。
     ///
-    /// 出厂 `false`。与 `mar` 那一列不同：这里画在正文的最右一列，不占 margin。
-    #[serde(default)]
+    /// 出厂 `true`（原版折返钩子默认可见）。与 `mar` 那一列不同：这里画在正文的最右一列，不占 margin。
+    #[serde(default = "default_true")]
     pub view_wrap_symbols: bool,
     /// `Wrap ▸ Wrap mode`：0 = 按字符折行（出厂/接线前行为）、1 = 按词折行
     /// （折点回退到空白边界，不劈词）。越界值由 `WrapMode::from_u8` 回落 0。
@@ -846,7 +846,7 @@ impl Default for Prefs {
             view_line_endings: false,
             view_column_marker: 0,
             view_indent_guides: false,
-            view_wrap_symbols: false,
+            view_wrap_symbols: true,
             // Wrap 页两项真控件：出厂 char + 0（接线前行为，零像素变化）。
             wrap_mode: 0,
             wrap_column: 0,
@@ -2693,7 +2693,7 @@ mod tests {
         assert!(!back.view_line_endings);
         assert_eq!(back.view_column_marker, 0, "0 = 不画参考列");
         assert!(!back.view_indent_guides);
-        assert!(!back.view_wrap_symbols);
+        assert!(back.view_wrap_symbols, "原版折返钩子默认可见");
         assert_eq!(back.view_whitespace, 0, "0 = Hide All");
         // 四行参考高亮出厂勾选（rainbow brackets 是我们新增的，仍关）。
         assert!(back.text_highlight_caret_line);
@@ -2709,7 +2709,7 @@ mod tests {
         assert!(!factory.view_line_endings);
         assert_eq!(factory.view_column_marker, 0);
         assert!(!factory.view_indent_guides);
-        assert!(!factory.view_wrap_symbols);
+        assert!(factory.view_wrap_symbols, "原版折返钩子默认可见");
         assert_eq!(factory.view_whitespace, 0);
         assert!(factory.text_highlight_caret_line);
         assert!(factory.text_highlight_caret_word);
