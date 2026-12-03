@@ -102,7 +102,12 @@ pub(super) fn rows_for(rect_h: f32, cell_h: f32, overlay_h: f32) -> usize {
 /// 只算列数（依赖边栏宽与滚动条宽）。
 pub(super) fn cols_for(rect_w: f32, cell_w: f32, margin_w: f32, scrollbar_w: f32) -> usize {
     let cell_w = cell_w.max(MIN_CELL_W);
-    let avail_w = (rect_w - GRID_PAD * 2.0 - margin_w.max(0.0) - scrollbar_w.max(0.0))
+    // 纵向六段：时间 | 行号 | 折叠 | 正文 | **软换行** | 滚动条。
+    // 软换行段（正文与滚动条之间）必须**提前预留**：硬折续行的折返钩子画在这
+    // 段里（正文末列右缘之后的空白），不预留的话正文填满到滚动条，钩子被滚动
+    // 条盖住（owner 截图实证；原版正文右端也留这段）。有滚动条时留一格宽。
+    let soft_wrap_w = if scrollbar_w > 0.0 { cell_w } else { 0.0 };
+    let avail_w = (rect_w - GRID_PAD * 2.0 - margin_w.max(0.0) - scrollbar_w.max(0.0) - soft_wrap_w)
         .max(cell_w * MIN_COLS as f32);
     ((avail_w / cell_w).floor() as usize).clamp(MIN_COLS, MAX_COLS)
 }

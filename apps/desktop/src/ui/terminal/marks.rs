@@ -406,7 +406,7 @@ pub(in crate::ui) fn push_row_marks(params: &MarksParams, line: &RowLine<'_>, ou
 
     // 4. 折行标记：只有续行有（`wraps` 的语义就是「这一行是上一行的后半截」）。
     if params.wrap_symbols && line.continuation {
-        out.push(Mark::WrapSymbol { col: cols - 1 });
+        out.push(Mark::WrapSymbol { col: cols });
     }
 }
 
