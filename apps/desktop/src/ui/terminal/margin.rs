@@ -210,6 +210,23 @@ fn is_wrapped(snap: &GridSnapshot, abs: i64) -> bool {
     term_core::grid::is_continued(&snap.wraps, abs)
 }
 
+/// 这一行是不是**逻辑行的续行**——边栏的行号 / 符号列都看这一根轴。
+///
+/// 两根轴在两态下都必须盖住，否则同一条长行在开关两侧会各画一套标记：
+///
+/// - **软折开**：段表把一条逻辑行折成多段，第 2+ 段由 [`VisualRow::soft_continued`]
+///   标出（段表口径）。
+/// - **软折关**：段表恒等，每条**物理**行恰好一段、`soft_continued` 恒 false；
+///   此时一条内核硬折长行的每个折段都是独立段。改用内核续行表
+///   （[`is_wrapped`]，`GridSnapshot.wraps`）判——表由内核在延迟 autowrap 落到
+///   下一行时记，一条长行只有首行不在表里，续行全在。
+///
+/// 硬折续行在两态下语义一致：它没有真换行、不属于新逻辑行，行号画 `-`、
+/// 符号列留空（owner 原版实拍口径）。
+fn is_soft_cont(seg: &term_app::wrap::VisualRow, snap: &GridSnapshot, abs: i64) -> bool {
+    seg.soft_continued || is_wrapped(snap, abs)
+}
+
 /// 这一行是不是某个折叠区间的**首行**（也就是折叠头，用户点开它的那一行）。
 ///
 /// 判据只有一条：`Folds::regions()` 里存在 `start() == abs`。刻意**不**写成
@@ -277,15 +294,16 @@ pub(in crate::ui) fn paint(
     // 按段循环而非按逻辑行：软折时一条逻辑行占多段，正文按段序号算 y，边栏
     // 必须同口径（否则行号 / 提示符 / 当前行条带与正文错行）。
     // 原版实拍口径（owner 多次裁定后定稿）：时间戳每行都画；真换行行号递增、
-    // 行尾空白；软折续段时间戳照常、行号画 `-`、符号列全空，`~` 不再画。
-    // 本逻辑行后面还有段 = 软折未结束，行尾画青色折返箭头；末段即真换行结尾。
-    // `┐`/`┘` 是可折叠标记，归 folds，这里不动。软折关时 seg 恒等。
+    // 行尾空白；逻辑行续行（软折续段与内核硬折续行，见 `is_soft_cont`）时间戳
+    // 照常、行号画 `-`、符号列全空，`~` 不再画。
+    // 本逻辑行后面还有段 = 未结束，行尾画青色折返箭头；末段即真换行结尾。
+    // `┐`/`┘` 是可折叠标记，归 folds，这里不动。软折关时段表恒等，续行判据
+    // 落到内核 `wraps` 表。
     for (seg_idx, seg) in segments.iter().enumerate() {
         let Some(line) = image.lines.get(seg.line) else {
             continue;
         };
         let i = seg_idx;
-        let soft_cont = seg.soft_continued;
         // 行号取内核给的那一行（`line.row`），不再做「窗口起点 + 下标」的减法。
         //
         // 理由与 `view.rs` 隔行底色那一条相同：折叠把行收起来之后，事实窗口里的
@@ -298,6 +316,7 @@ pub(in crate::ui) fn paint(
         // 溢出与负历史处与旧式不等价，那是行为修正，不在「零行为变化」这一刀里。
         // 两列共用这一次换算（见 `row_identity`）。
         let (abs, stamped) = row_identity(image, snap, line);
+        let soft_cont = is_soft_cont(seg, snap, abs);
         // 两列共用的「已写到哪」判据：绝对行号在上界以内才算真有输出。
         // 未来 / 空行（上界之外）两列一起留空，行号不再超前显示。
         let written = written_through.is_some_and(|through| abs <= through);
@@ -367,8 +386,8 @@ pub(in crate::ui) fn paint(
         if m.symbol {
             let cx = area.min.x + met.sym_center;
             let cy = y + cell_h * 0.5;
-            // 行尾折返箭头（↵）：本逻辑行后面还有段 = 软折未结束，画在行尾；
-            // 真换行（末段）行尾空白。青色 wrap 色、纯手绘线段，不依赖字形。
+            // 行尾折返箭头（↵）：本逻辑行后面还有段 = 未结束（软折续段口径），
+            // 画在行尾；末段 / 真换行行尾空白。青色 wrap 色、纯手绘线段，不依赖字形。
             if segments.get(i + 1).is_some_and(|next| next.line == seg.line) {
                 let x = area.max.x - cell_h * 0.35;
                 let (top, bot, w) = (cy - cell_h * 0.28, cy + cell_h * 0.28, cell_h * 0.18);
@@ -382,7 +401,7 @@ pub(in crate::ui) fn paint(
                     stroke,
                 ));
             }
-            // 软折续段符号列留空；提示符 `›` 与硬折 `~` 只画在真正的逻辑行上。
+            // 逻辑行续行（软折续段 / 硬折续行，见 `is_soft_cont`）符号列留空；提示符 `›` 只画在真正的逻辑行上。
             if !soft_cont && is_prompt(snap, abs) {
                 // `›`：两条线段，不依赖字体有没有这个字形（同会话树的做法）。
                 let h = cell_h * 0.26;
@@ -395,15 +414,6 @@ pub(in crate::ui) fn paint(
                     ],
                     egui::Stroke::new((cell_h * 0.07).max(1.0), prompt_col),
                 ));
-            } else if !soft_cont && !wrap_cfg.enabled && is_wrapped(snap, abs) {
-                // `~`：内核硬折续行（自己的行号+时间戳），不是软折续段。
-                painter.text(
-                    egui::pos2(cx, cy),
-                    Align2::CENTER_CENTER,
-                    "~",
-                    font.clone(),
-                    wrap_col,
-                );
             }
         }
     }
@@ -535,6 +545,51 @@ mod tests {
             egui::Shape::Path(p) if p.points.iter().any(|pt| pt.y >= y && pt.y < y + 20.0))).count();
         assert_eq!(arrows(y0), 2, "未结束行尾画折返箭头（两段折线）");
         assert_eq!(arrows(y0 + 20.0), 0, "末段/真换行行尾空白");
+    }
+
+    #[test]
+    fn kernel_hard_wrap_continuations_get_dash_when_soft_wrap_is_off() {
+        // owner 默认态（软折关）的一条长行：内核按 cols 硬折，每个折段都记进
+        // `wraps` 续行表。边栏行号必须只在逻辑行首行显示数字、续行一律画 `-`，
+        // 符号列不再画 `~`。回归的是「段表关软折时恒等、`soft_continued` 恒 false」
+        // 导致续行冒出独立数字行号 + `~` 的错。
+        let mut v = term_core::vt::Terminal::new(40, 20, 100);
+        v.stamp_row(3_723);
+        let mut line = b"echo ".to_vec();
+        line.extend(std::iter::repeat_n(b'a', 500));
+        line.push(b'\n');
+        v.process(&line);
+        let s = v.snapshot(1);
+        let img = s.to_screen_image();
+        // 内核侧前提：这条长行确实被硬折，续行表记录了每个折段。
+        assert_eq!(s.wraps, (1..=12).collect::<Vec<i64>>(), "内核按 40 列硬折出 13 行");
+        let m = MarginState::default();
+        let met = MarginMetrics::new(&m, 10.0, s.rows as i64 - 1);
+        let font = egui::FontId::proportional(14.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let _warm = ctx_run_margin(&img, &s, &m, &met, &font, raw.clone(), term_app::wrap::WrapConfig::char_default(false));
+        let out = ctx_run_margin(&img, &s, &m, &met, &font, raw, term_app::wrap::WrapConfig::char_default(false));
+        let nums: Vec<&str> = out.shapes.iter().filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => {
+                let text = t.galley.text();
+                (text.chars().all(|c| c.is_ascii_digit()) && !text.is_empty()).then_some(text)
+            }
+            _ => None,
+        }).collect();
+        // 首行显示数字行号 `1`，12 个续行全画 `-`（无数字）。
+        assert_eq!(nums, vec!["1"], "只有逻辑行首行显示数字行号");
+        let dashes = out.shapes.iter().filter(|c| matches!(&c.shape,
+            egui::Shape::Text(t) if t.galley.text() == "-")).count();
+        assert_eq!(dashes, 12, "12 个硬折续行行号一律画 `-`");
+        let tilde = out.shapes.iter().any(|c| matches!(&c.shape,
+            egui::Shape::Text(t) if t.galley.text() == "~"));
+        assert!(!tilde, "续行不再画 `~`");
     }
 
     /// 跑一帧真实 `paint`，把这一帧的图元交回断言（与 `marks_tests::drawn` 同型）。
