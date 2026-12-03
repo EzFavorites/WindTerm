@@ -8,6 +8,7 @@ use crate::ui::*;
 use super::tab_slot::{line_cache, selection_text_mut, selection_text_ref, tab_of, TabSlot};
 use super::completion_popup;
 use super::{bin, ensure_view, margin, select};
+use super::terminal_layout;
 use super::pane_click_gate;
 // 正文二选一与正文之后的叠层各自成文件（单文件 500 行上限）。
 // 两个都是**自由函数**——`draw_tab` 手上握着借自 `self.tabs` 的 `&mut Tab`，
@@ -146,27 +147,28 @@ impl TerminalWindow {
         // owner 的绑定在 recompute 的 state.update 里做；切标签后的第一帧
         // 若只有方向键，旧 owner 会让 is_visible 为 false，不会误接受候选。
 
-        // Compute cols and rows based on available rect size and measured font metrics
+        // 六段布局的**唯一权威**：一次算好 时间戳|行号|折叠|正文|软换行|滚动条
+        // 的 x + 宽度。行列数、正文起点、滚动条轨道、软折钩子位置全部从这里读，
+        // 不再分散在多处各算各的（那正是「滚动条不贴边 / 正文铺到滚动条 / 软折
+        // 钩子被压」三类像素漂移的根源）。
         let cell_w = self.fonts.cell_w.max(4.0);
         let cell_h = self.fonts.cell_h.max(8.0);
         let avail_h = (rect.height() - GRID_PAD * 2.0).max(cell_h * 4.0);
-        let rows = (avail_h / cell_h) as usize;
-        let rows = rows.clamp(2, term_core::config::MAX_ROWS);
-        // margin 先占位，再算列数。顺序反了就会出现「pty 以为最后 6 格能用、
-        // 其实被边栏压住」——那 6 列写进去的内容用户永远看不到。
         let margin_state = self.view.margin;
-        let last_line = tab.snapshot.history as i64 + rows as i64;
-        let margin_met = margin::MarginMetrics::new(&margin_state, cell_w, last_line);
-        let avail_w = (rect.width() - GRID_PAD * 2.0 - margin_met.width).max(cell_w * 10.0);
-        let cols = (avail_w / cell_w) as usize;
-        let cols = cols.clamp(2, term_core::config::MAX_COLS);
+        // 行号列宽需要「最后一行」的绝对行号；先按临时行数估一版。
+        let rows_guess = ((avail_h / cell_h) as usize).clamp(2, term_core::config::MAX_ROWS);
+        let last_line = tab.snapshot.history as i64 + rows_guess as i64;
+        let has_history = tab.snapshot.history > 0;
+        let layout = terminal_layout::TerminalLayout::compute(
+            rect, cell_w, cell_h, &margin_state, last_line, has_history, bin,
+        );
+        let margin_met = margin::MarginMetrics::from_layout(&layout);
+        let rows = layout.rows;
+        let cols = layout.cols;
         // hex 的列数按窗宽夹一次，**只算这一次**：滚轮（字节视口）、复制、绘制
         // 三处各算一次的话，边界上必然对不上（滚动按 16 列、绘制按 24 列，
-        // 于是滚一屏会跳几行）。`32 Columns` 配 `base 2` 一行近 2000px，
-        // 不夹就会画到右边的 Diff / Session 面板上。
-        //
-        // 参数取自**活动标签自己的** `hex`（`View ▸ Hex *` 只改它，不落盘）：
-        // 同一个窗口里两个标签可以各排各的。
+        // 于是滚一屏会跳几行）。hex 没有软折 / 滚动条段，用整块内容宽夹。
+        let avail_w = (rect.width() - GRID_PAD * 2.0 - margin_met.width).max(cell_w);
         let hex = tab.hex.fitted(cell_w, avail_w);
 
         // 控制面内部按尺寸去重，每帧调用也安全。
@@ -270,7 +272,7 @@ impl TerminalWindow {
                     // 冻定的轨道归一化位置反算成绝对 y 挂在窗口上（跨帧持久），
                     // 供每帧的预览框点亮；普通夹具 / 生产路径恒 `None`。
                     self.demo_preview_hover_y = fixture.preview_hover.map(|ratio| {
-                        let tr = scrollbar_track_rect(rect);
+                        let tr = scrollbar_track_rect(&layout);
                         tr.min.y + ratio * tr.height()
                     });
                     // 静态画面：关掉真实会话，避免 shell 输出把夹具覆盖掉。
@@ -326,7 +328,7 @@ impl TerminalWindow {
             preview_hover_y = scrollbar_interact(
                 ui,
                 egui::Id::new(("term_scrollbar", slot.index())),
-                rect,
+                &layout,
                 view,
                 &mut tab.viewport,
             );
@@ -341,7 +343,7 @@ impl TerminalWindow {
             // （不变式），只有 `preview_last_request` 与 `preview_screen` 变。
             if let Some(hover_y) = preview_hover_y {
                 let history = tab.snapshot.history.max(0);
-                let tr = scrollbar_track_rect(rect);
+                let tr = scrollbar_track_rect(&layout);
                 let ratio = ((hover_y - tr.min.y) as f64 / tr.height() as f64).clamp(0.0, 1.0);
                 let range = preview_range(history, ratio, preview_rows_fn(rect, cell_h));
                 // 去重：与 `ensure_view` 同款判据（`range` 不等或 `version` 变→
@@ -374,12 +376,14 @@ impl TerminalWindow {
         }
         let image = &tab.view;
 
-        let start_x = rect.min.x + GRID_PAD + margin_met.width;
-        let start_y = rect.min.y + GRID_PAD;
+        // 正文起点来自布局：start_x 就是正文段左缘，滚动条 / 软折段都从同一份布局读。
+        let body_origin = layout.body_origin();
+        let start_x = body_origin.x;
+        let start_y = body_origin.y;
         let cell = Vec2::new(cell_w, cell_h);
         // 本帧的窗格几何算一次、三处共用（手势 / 正文 / 叠层）。三份各写一遍
         // 字面量时，改一处漏两处就是「标记与字形错开半格」那一类像素回归。
-        let geom = GridGeom { start: egui::pos2(start_x, start_y), cell, rows, cols };
+        let geom = GridGeom { start: body_origin, cell, rows, cols, soft_wrap_x: layout.soft_wrap_x() };
 
         // 鼠标手势 → 选区。整套手势（按下 / 拖动 / 双击 / 三击 /
         // shift 扩选 / 拖出边缘自动滚动）只在 Text 下成立：hex 视图没有字符坐标，
@@ -679,6 +683,7 @@ impl TerminalWindow {
                 &tab.folds,
                 &font_id,
                 current_row,
+                layout.soft_wrap_x(),
                 self.wrap_settings.with(tab.word_wrap),
             );
         }
@@ -726,7 +731,7 @@ impl TerminalWindow {
         // 第 7 段 chrome——滚动条滑块（只读 `tab.viewport`，不改任何状态）。
         // bin 模式无滚动条（见 interact 同一处注释）。
         if !bin {
-            scrollbar_paint(painter, rect, rows, tab.snapshot.history as i64, &tab.viewport);
+            scrollbar_paint(painter, &layout, rows, tab.snapshot.history as i64, &tab.viewport);
         }
 
         // 第 8 段 chrome——悬停预览窗（在滚动条之后）。只读 `tab.preview_screen`，

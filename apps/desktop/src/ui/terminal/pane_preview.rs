@@ -89,6 +89,11 @@ pub(super) fn paint(
     // 会把亮线盖掉（上下不对称）。margin 与正文共用这个 y，逐行严格对齐。
     let origin = egui::pos2(box_rect.min.x, box_rect.min.y + 2.0);
 
+    // 正文起点与真实终端同源（边栏之后 + GRID_PAD），软折钩子落在正文右缘之后。
+    let body_x = origin.x + GRID_PAD + margin_met.width;
+    let body_cols = image.cols.max(1);
+    let soft_wrap_x = body_x + body_cols as f32 * cell.x;
+
     // 左侧边栏与真实终端用同一个 `MarginMetrics` / `MarginState` / 快照 / 折叠集合：
     // 行号右边界 `num_right` 同源 → 数字对齐；时间戳 / 符号列同源 → 显示一致。
     // 历史快照没有「当前输入行」，与回看态一致传 `None`。
@@ -104,16 +109,17 @@ pub(super) fn paint(
         folds,
         font_id,
         None,
+        soft_wrap_x,
         wrap_cfg,
     );
 
-    // 正文从边栏之后起画：`origin.x + margin_met.width` 与真实终端的 `start_x`
+    // 正文从边栏之后起画：`body_x` 与真实终端的 `start_x`
     // （`rect.min.x + GRID_PAD + margin_met.width`）同源，只差框与 rect 的起点。
     view::paint_rows(
         &clipped,
         &mut cache,
         image,
-        egui::pos2(origin.x + margin_met.width, origin.y),
+        egui::pos2(body_x, origin.y),
         cell,
         palette,
         font_id,
@@ -127,6 +133,7 @@ pub(super) fn paint(
         &[],
         &segments,
         &[],
+        body_cols,
     );
 
     // 上下 1px 亮边线（设计稿 §5.4），框出取景范围。用满强度前景色、加 1px 宽度，

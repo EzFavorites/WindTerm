@@ -319,8 +319,11 @@ pub fn paint_rows(
     pair_cells: &[(i64, usize)],
     segments: &[term_app::wrap::VisualRow],
     bracket_colors: &[(i64, usize, term_core::grid::Colour)],
+    // 正文列数（六段布局）：绘制夹在这里，不许铺到软折段 / 滚动条。
+    body_cols: usize,
 ) {
     let active = selections.active_index();
+    let body_cols = body_cols.max(1);
     for (i, seg) in segments.iter().enumerate() {
         // `seg.line` 是 `image.lines` 的下标。取不到就跳过：段表与图像本该是同
         // 一次投影的产物，但夹具 / resize 的中间态里没有这个保证，宁可少画一行
@@ -333,7 +336,7 @@ pub fn paint_rows(
         // （含段末那格宽字符留出的空白），可能比 cell 个数大 1。左界跟着右界夹，
         // 这样两界永远有序，切片不会 panic。
         let len = line.cells.len();
-        let to = (seg.start_col + seg.width).min(len);
+        let to = (seg.start_col + seg.width).min(len).min(body_cols);
         let from = seg.start_col.min(to);
         // 彩虹括号：把括号 cell 的 fg 改成深度色，再送 cache.line。必须在 cache
         // 之前 patch——hash_row 含 fg，开关切换 / 深度变化都会让缓存自然失效。
@@ -383,7 +386,7 @@ pub fn paint_rows(
         // 宽度仍是**整行**（`image.cols`）而不是本段宽度：隔行底色是「这一行内容」
         // 的属性，不是「这一段」的属性；窄于网格时右侧会缺一块。
         if alt_row_bg && shades_row(line.row) {
-            let w = (image.cols as f32) * cell.x;
+            let w = (body_cols.min(image.cols) as f32) * cell.x;
             painter.rect_filled(
                 Rect::from_min_size(pos2(origin.x, y), Vec2::new(w, cell.y)),
                 0.0,
@@ -422,7 +425,7 @@ pub fn paint_rows(
         // 逻辑行占多段，按段循环时这里判「本段所属逻辑行 == 光标行」，于是
         // 光标行的所有段都铺底色。关软折时每段==一行，与旧行为逐像素相同。
         if caret_row == Some(line.row) {
-            let w = (image.cols as f32) * cell.x;
+            let w = (body_cols.min(image.cols) as f32) * cell.x;
             painter.rect_filled(
                 Rect::from_min_size(pos2(origin.x, y), Vec2::new(w, cell.y)),
                 0.0,
@@ -443,8 +446,11 @@ pub fn paint_rows(
                 continue;
             };
             // 先夹到网格宽度（`sel_to` 可能是 `usize::MAX`），再夹到本段。
-            let sel_from = sel_from.min(image.cols).max(seg.start_col);
-            let sel_to = sel_to.min(image.cols).min(seg.start_col + seg.width);
+            let sel_from = sel_from.min(image.cols).min(body_cols).max(seg.start_col);
+            let sel_to = sel_to
+                .min(image.cols)
+                .min(body_cols)
+                .min(seg.start_col + seg.width);
             if sel_to > sel_from {
                 let col = sel_from - seg.start_col;
                 let x = origin.x + (col as f32) * cell.x;

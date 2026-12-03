@@ -183,6 +183,8 @@ pub(in crate::ui) fn paint(
     folds: &Folds,
     font: &egui::FontId,
     current_row: Option<i64>,
+    // 软折段左缘（六段布局给出）：行尾折返箭头画在这里，不再贴窗口右缘。
+    soft_wrap_x: f32,
     // 与正文同源的一帧折行配置（mode / column / 软折开关）。
     wrap_cfg: term_app::wrap::WrapConfig,
 ) {
@@ -306,7 +308,7 @@ pub(in crate::ui) fn paint(
             // 行尾折返箭头（↵）：本逻辑行后面还有段 = 软折未结束，画在行尾；
             // 真换行（末段）行尾空白。青色 wrap 色、纯手绘线段，不依赖字形。
             if segments.get(i + 1).is_some_and(|next| next.line == seg.line) {
-                let x = area.max.x - cell_h * 0.35;
+                let x = soft_wrap_x + cell_h * 0.5;
                 let (top, bot, w) = (cy - cell_h * 0.28, cy + cell_h * 0.28, cell_h * 0.18);
                 let stroke = egui::Stroke::new((cell_h * 0.07).max(1.0), wrap_col);
                 painter.add(egui::Shape::line(
@@ -500,6 +502,7 @@ mod tests {
                     &Folds::new(),
                     font,
                     None,
+                    r.max.x - 20.0,
                     wrap_cfg,
                 );
             });

@@ -261,6 +261,8 @@ pub(in crate::ui) struct RowLine<'a> {
     pub next_continuation: bool,
     /// 本行被选中的列区间（可能有多段：一批选区）。只在 `InSelection` 档用。
     pub selected: &'a [(usize, usize)],
+    /// 软折段列（= 正文列数，面板坐标）：折行勾画在这里，正文右缘之后一格。
+    pub wrap_col: usize,
 }
 
 /// 这一格是不是「空白」——空格、Tab、NUL 占位都算。
@@ -405,8 +407,9 @@ pub(in crate::ui) fn push_row_marks(params: &MarksParams, line: &RowLine<'_>, ou
     }
 
     // 4. 折行标记：只有续行有（`wraps` 的语义就是「这一行是上一行的后半截」）。
+    // 画在**软折段**（正文右缘之后一格），不再挤在正文最后一列里被滚动条压住。
     if params.wrap_symbols && line.continuation {
-        out.push(Mark::WrapSymbol { col: cols - 1 });
+        out.push(Mark::WrapSymbol { col: line.wrap_col });
     }
 }
 

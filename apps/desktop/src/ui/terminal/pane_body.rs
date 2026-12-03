@@ -198,6 +198,8 @@ pub(super) fn paint_body(
             &pair_cells,
             &segments,
             &bracket_colors,
+            // 正文列数：绘制夹在这里，不许铺到软折段 / 滚动条。
+            geom.cols,
         );
     }
 }

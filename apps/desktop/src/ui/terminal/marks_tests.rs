@@ -19,6 +19,7 @@ fn plain(cells: &[Cell]) -> RowLine<'_> {
         continuation: false,
         next_continuation: false,
         selected: &[],
+        wrap_col: cells.len(),
     }
 }
 
@@ -88,6 +89,7 @@ fn show_in_selection_dots_only_the_columns_inside_the_selection() {
         continuation: false,
         next_continuation: false,
         selected: &[(1, 2)],
+        wrap_col: cells.len(),
     };
     assert_eq!(marks_of(p, &line), vec![Mark::SpaceDot { col: 1 }]);
     // 一批选区（两段）：两段里的空白都点，集合是并集。
@@ -96,6 +98,7 @@ fn show_in_selection_dots_only_the_columns_inside_the_selection() {
         continuation: false,
         next_continuation: false,
         selected: &[(1, 2), (5, 6)],
+        wrap_col: cells.len(),
     };
     assert_eq!(
         marks_of(p, &line),
@@ -233,7 +236,7 @@ fn the_wrap_symbol_only_marks_continuation_rows() {
         continuation: true,
         ..plain(&cells)
     };
-    assert_eq!(marks_of(p, &cont), vec![Mark::WrapSymbol { col: 11 }]);
+    assert_eq!(marks_of(p, &cont), vec![Mark::WrapSymbol { col: 12 }]);
     // 逻辑行开头没有折行标记——它没有「上一行的后半截」这回事。
     assert!(marks_of(p, &plain(&cells)).is_empty());
 }
@@ -355,7 +358,7 @@ fn the_marks_of_a_row_come_out_in_a_fixed_order() {
     assert!(guide_at > last_dot, "{got:?}");
     assert_eq!(got[guide_at], Mark::IndentGuide { col: 4 });
     // 续行不画行尾 `$`，折行标记在最后。
-    assert_eq!(got.last(), Some(&Mark::WrapSymbol { col: 15 }));
+    assert_eq!(got.last(), Some(&Mark::WrapSymbol { col: 16 }));
     assert!(!got.iter().any(|m| matches!(m, Mark::LineEnding { .. })));
     // 空白符号永远是列升序。
     let cols: Vec<usize> = got

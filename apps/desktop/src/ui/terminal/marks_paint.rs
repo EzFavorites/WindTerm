@@ -88,6 +88,10 @@ pub(in crate::ui) fn paint(
     font: &FontId,
     // 与正文 / margin / 查找高亮同源的一帧段表：软折后一条逻辑行占多段。
     segments: &SegmentTable,
+    // 正文列数：折行勾的列落在这里（正文右缘之后一格）。
+    body_cols: usize,
+    // 软折段左缘：折行勾实际画在这个 x 上，不再用「正文最后一列」的格子。
+    soft_wrap_x: f32,
 ) {
     if !params.paints_row_marks() && params.column_marker.is_none() {
         return;
@@ -134,6 +138,7 @@ pub(in crate::ui) fn paint(
         }
         let row = marks::RowLine {
             cells,
+            wrap_col: body_cols,
             continuation: marks::is_wrapped(wraps, abs),
             // 下一行是续行 → 本行被硬折了，不是逻辑行结尾。查 `wraps` 而不是
             // 查「下一行在不在视口里」：屏幕最后一行折下去的那一半在视口之外，
@@ -143,7 +148,7 @@ pub(in crate::ui) fn paint(
         };
         marks::push_row_marks(params, &row, &mut marks);
         for mark in &marks {
-            draw_mark(painter, shift_mark(*mark, col_shift), origin, y, cell, font, &colours);
+            draw_mark(painter, shift_mark(*mark, col_shift), origin, soft_wrap_x, y, cell, font, &colours);
         }
     }
 }
@@ -197,7 +202,8 @@ fn shift_mark(mark: Mark, by: usize) -> Mark {
         Mark::TabArrow { col } => Mark::TabArrow { col: col + by },
         Mark::IndentGuide { col } => Mark::IndentGuide { col: col + by },
         Mark::LineEnding { col } => Mark::LineEnding { col: col + by },
-        Mark::WrapSymbol { col } => Mark::WrapSymbol { col: col + by },
+        // 折行勾的列是**面板绝对列**（软折段），不随段首占位格右移。
+        Mark::WrapSymbol { col } => Mark::WrapSymbol { col },
     }
 }
 
@@ -219,6 +225,7 @@ fn draw_mark(
     painter: &Painter,
     mark: Mark,
     origin: Pos2,
+    soft_wrap_x: f32,
     y: f32,
     cell: Vec2,
     font: &FontId,
@@ -260,7 +267,9 @@ fn draw_mark(
             );
         }
         Mark::WrapSymbol { col } => {
-            let cell_origin = cell_origin(origin, cell, col, y);
+            // 画在软折段（正文右缘之后一格），不用正文的格子坐标。
+            let _ = col;
+            let cell_origin = pos2(soft_wrap_x, y);
             for [a, b] in wrap_hook_strokes(cell_origin, cell) {
                 painter.add(Shape::line(
                     vec![a, b],
@@ -455,7 +464,7 @@ mod tests {
         let cells = [glyph, placeholder, Cell { ch: ' ', ..Cell::default() }];
         let marks_for = |from, to| {
             let (visible, shift) = segment_view(&cells, from, to);
-            let row = marks::RowLine { cells: visible, continuation: false, next_continuation: false, selected: &[] };
+            let row = marks::RowLine { cells: visible, continuation: false, next_continuation: false, selected: &[], wrap_col: visible.len() };
             let mut out = Vec::new();
             marks::push_row_marks(&params, &row, &mut out);
             out.into_iter().map(|m| shift_mark(m, shift)).collect::<Vec<Mark>>()
@@ -550,6 +559,7 @@ mod tests {
             continuation: false,
             next_continuation: false,
             selected: &selected,
+            wrap_col: visible.len(),
         };
         let mut out = Vec::new();
         marks::push_row_marks(&params, &row, &mut out);
@@ -615,7 +625,7 @@ mod tests {
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     paint(ui.painter(), &image, origin, size, &params, &[], &selections,
-                        &test_palette(), &font, &segments);
+                        &test_palette(), &font, &segments, 12, 120.0);
                 });
             },
         );
@@ -670,7 +680,7 @@ mod tests {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     paint(
                         ui.painter(), &image, egui::pos2(20.0, 20.0), cell(10.0, 20.0),
-                        &params, &[], &selections, &test_palette(), &font, &segments,
+                        &params, &[], &selections, &test_palette(), &font, &segments, 12, 120.0,
                     );
                 });
             },

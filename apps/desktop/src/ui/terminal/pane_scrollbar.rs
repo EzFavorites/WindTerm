@@ -12,8 +12,8 @@
 use crate::ui::*;
 use term_app::scrollbar::{hover_in_invisible_area, scroll_top_of, thumb_of, Track};
 
-/// 滑块 / 轨道宽（兼容终端 GIF 观测约 15pt）。`pub(super)` 让药丸让位时复用同一常量。
-pub(super) const SB_W: f32 = 15.0;
+/// 滑块 / 轨道宽（兼容终端 GIF 观测约 15pt）。唯一来源在六段布局里，这里只转发。
+pub(super) use super::terminal_layout::SB_W;
 /// 滑块最小高度下限；与 egui `ScrollStyle::handle_min_length` 对齐（`Track::min_thumb`）。
 const SB_MIN_THUMB: f64 = 12.0;
 
@@ -30,18 +30,15 @@ pub(super) struct ScrollbarView {
     pub(super) wheel_lines: i64,
 }
 
-/// 轨道矩形：贴右边缘、占满内容高度（浮动叠加，不改 `avail_w` / `cols`）。
+/// 轨道矩形：唯一权威是 `layout.scrollbar_rect()`——滚动条段贴窗口右缘。
+/// 不再自己量 `rect.max.x - GRID_PAD - SB_W`，否则与正文预留宽度各算各的。
 /// `pub(super)`：预览窗算 `ratio` 也要用它（指针 y 落在轨道的归一化位置）。
-pub(super) fn track_rect(rect: egui::Rect) -> egui::Rect {
-    let x = rect.max.x - GRID_PAD - SB_W;
-    let y = rect.min.y + GRID_PAD;
-    let h = (rect.height() - GRID_PAD * 2.0).max(0.0);
-    egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(SB_W, h))
+pub(super) fn track_rect(layout: &super::terminal_layout::TerminalLayout) -> egui::Rect {
+    layout.scrollbar_rect()
 }
 
 /// 滑块矩形：纯几何 [`thumb_of`] 投影到屏幕坐标。
-fn thumb_rect(rect: egui::Rect, rows: usize, history: usize, scroll_top: u64) -> egui::Rect {
-    let tr = track_rect(rect);
+fn thumb_rect(tr: egui::Rect, rows: usize, history: usize, scroll_top: u64) -> egui::Rect {
     let track = Track {
         height: tr.height() as f64,
         min_thumb: SB_MIN_THUMB,
@@ -75,7 +72,7 @@ fn pointer_y(ui: &egui::Ui, resp: &egui::Response, tr: egui::Rect) -> Option<f32
 pub(super) fn interact(
     ui: &mut egui::Ui,
     id: egui::Id,
-    rect: egui::Rect,
+    layout: &super::terminal_layout::TerminalLayout,
     view: ScrollbarView,
     viewport: &mut Viewport,
 ) -> Option<f32> {
@@ -84,7 +81,7 @@ pub(super) fn interact(
         return None;
     }
     let history = history as usize;
-    let tr = track_rect(rect);
+    let tr = track_rect(layout);
     // 注册在 content `resp` 之后（照 margin 菜单先例）→ 重叠区压在上面，抢到按下事件。
     let resp = ui.interact(tr, id, egui::Sense::click_and_drag());
 
@@ -177,7 +174,7 @@ pub(super) fn interact(
 /// 只读 `viewport`，可在 `paint_overlays` 之后调用。
 pub(super) fn paint(
     painter: &egui::Painter,
-    rect: egui::Rect,
+    layout: &super::terminal_layout::TerminalLayout,
     rows: usize,
     history: i64,
     viewport: &Viewport,
@@ -186,9 +183,9 @@ pub(super) fn paint(
         return;
     }
     let history = history as usize;
-    let tr = track_rect(rect);
+    let tr = track_rect(layout);
     let st = viewport.scroll_top(history as u64);
-    let thumb = thumb_rect(rect, rows, history, st);
+    let thumb = thumb_rect(tr, rows, history, st);
     // 常态中灰；hover 时提亮（指向指示色，真实 hover 才出现）。
     let hovered = painter
         .ctx()
@@ -234,7 +231,15 @@ mod tests {
 
     /// egui 的 hover 命中用的是**上一帧**的 widget rect：先跑一帧把轨道热区
     /// 注册进 `prev_pass`，第二帧再投递滚轮，才是生产路径的真实时序。
+    fn layout() -> super::super::terminal_layout::TerminalLayout {
+        super::super::terminal_layout::TerminalLayout::compute(
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 420.0)),
+            8.0, 16.0, &term_app::margin::MarginState::default(), 100, true, false,
+        )
+    }
+
     fn wheel_after_a_warmup_frame(pointer: egui::Pos2) -> i64 {
+        let layout = layout();
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 420.0));
         let view = ScrollbarView { rows: 24, history: 100, cell_h: 16.0, wheel_lines: 1 };
         let mut viewport = Viewport::new();
@@ -259,7 +264,7 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        interact(ui, egui::Id::new(("term_scrollbar", 0)), rect, view, &mut viewport);
+                        interact(ui, egui::Id::new(("term_scrollbar", 0)), &layout, view, &mut viewport);
                     });
                 },
             );
@@ -275,8 +280,8 @@ mod tests {
     /// 于是开着鼠标报告时三处都不处理，滚轮在滚动条上成了死区。
     #[test]
     fn a_wheel_over_the_track_scrolls_back_as_local_chrome() {
-        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 420.0));
-        assert_eq!(wheel_after_a_warmup_frame(track_rect(rect).center()), 1);
+        let l = layout();
+        assert_eq!(wheel_after_a_warmup_frame(track_rect(&l).center()), 1);
     }
 
     /// 同一帧里指针落在正文（轨道之外）时，滚动条不许凭空吃下这次滚轮。

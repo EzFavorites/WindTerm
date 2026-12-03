@@ -227,6 +227,8 @@ pub(super) fn paint_overlays(
             palette,
             &fonts.font_id(),
             &segment_table,
+            geom.cols,
+            geom.soft_wrap_x,
         );
     }
 
