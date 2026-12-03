@@ -4,7 +4,7 @@
 //! 这个文件纯属行数上限：之前它连同判据一起塞进 `pane.rs`，把那个文件顶到 518 行
 //! （上限 500）。**只搬位置，不改行为**——判据原样跟着搬过来。
 
-use super::pane::now_secs;
+use super::now_secs::now_secs;
 use super::tab_slot::{tab_of, TabSlot};
 use crate::ui::*;
 

@@ -74,6 +74,8 @@ mod overlay_segments;
 /// 终端键盘落地：`pub(in crate::ui)` 让抢占回归测试复用生产同一条
 /// 「用户按键 → P0 抢占 → 写会话」漏斗，而不是另写一份假路径。
 pub(in crate::ui) mod pane;
+/// 当前 Unix 纪元秒（纯时钟，与 pane 绘制无关；从 pane.rs 拆出控 4j 行数）。
+mod now_secs;
 /// 终端键盘漏斗的纯键名映射与字节决策（`pane.rs` 用它转 `egui::Key`）。
 /// 拆出是因为 `pane.rs` 已 469 代码行、贴着上限；这里零 `egui` 状态，可单测。
 mod pane_keys;

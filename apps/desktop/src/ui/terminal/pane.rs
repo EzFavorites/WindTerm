@@ -738,7 +738,7 @@ impl TerminalWindow {
                     &completion_history,
                     &completion_quick,
                     &self.completion,
-                    now_secs(),
+                    super::now_secs::now_secs(),
                     &mut self.completion_state,
                 );
             }
@@ -849,7 +849,7 @@ impl TerminalWindow {
         // 把本帧回车完成的命令行写入窗口级历史（`tab` 借用已结束）。
         let history_scope = system_of(self);
         for line in completed_lines {
-            self.command_history.push_for(&line, &history_scope, now_secs());
+            self.command_history.push_for(&line, &history_scope, super::now_secs::now_secs());
         }
         // 左边缘（margin 栏）是**另一份**右键菜单：只在 margin 可见时挂，注册在
         // 内容 resp 之后（重叠区压在上面 → 右键命中它弹 margin 菜单）。
@@ -874,15 +874,3 @@ impl TerminalWindow {
     }
 }
 
-/// 当前 Unix 纪元秒。`term-core` 不读钟，时钟由宿主注入
-/// `CommandHistory::push`。
-///
-/// 可见性放到 `pub(super)`：`paste.rs` 也要用它算命令行时间（那边的
-/// `commit_paste` 是粘贴的落地点），所以放到 `ui::terminal` 这一层，
-/// 但不再往外散——窗口级的历史写入只走这两处。
-pub(super) fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
