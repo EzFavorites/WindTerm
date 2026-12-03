@@ -171,13 +171,9 @@ impl TerminalLayout {
         let body_x = rect.min.x + GRID_PAD + margin.content_width;
         // 软换行 / 滚动条只在 Text 模式占位；bin 下两者都为 0，正文铺满。
         let soft_w = if bin { 0.0 } else { cell_w };
-        let sb_w = if bin {
-            0.0
-        } else if has_history {
-            SB_W
-        } else {
-            0.0
-        };
+        // 滚动条**常显**（原版口径）：不管有没有历史都占位，避免无历史时正文列数
+        // 跳变、滚动条忽隐忽现。bin 模式无滚动条段（正文铺满）。
+        let sb_w = if bin { 0.0 } else { SB_W };
         // 从右锚定：滚动条贴窗口右缘，软折段紧贴滚动条左侧。
         let sb_x = rect.max.x - GRID_PAD - sb_w;
         let soft_x = sb_x - soft_w;
@@ -321,16 +317,16 @@ mod tests {
     }
 
     #[test]
-    fn no_history_drops_the_scrollbar_and_widens_the_body() {
+    fn scrollbar_is_always_present_regardless_of_history() {
         let m = MarginState::default();
         let with = layout(&m, true);
         let without = layout(&m, false);
-        assert_eq!(without.segments[5].width, 0.0, "无历史不占滚动条");
-        assert!(without.body_cols() >= with.body_cols(), "无滚动条时正文更宽");
-        // 无滚动条时，正文右缘 = 软折段左缘，软折段右缘仍贴窗口右缘。
-        let soft = without.segments[4];
-        assert_eq!(without.segments[5].width, 0.0);
-        assert!((soft.right() - (WIN_W - PAD)).abs() < 0.01);
+        // 滚动条**常显**（原版口径）：有无历史段宽都是 SB_W，不跳变。
+        assert_eq!(without.segments[5].width, with.segments[5].width, "滚动条常显");
+        assert_eq!(without.body_cols(), with.body_cols(), "正文列数不随历史跳变");
+        // 滚动条段右缘贴窗口右缘。
+        let sb = without.segments[5];
+        assert!((sb.right() - (WIN_W - PAD)).abs() < 0.01);
     }
 
     #[test]

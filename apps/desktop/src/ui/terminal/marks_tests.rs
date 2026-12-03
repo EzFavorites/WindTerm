@@ -575,7 +575,7 @@ fn each_switch_adds_shapes_to_the_frame_it_belongs_to() {
 
     // 六项全关：这一帧是基线。
     let base = drawn(&ctx, &mut win);
-    assert_eq!(base.paths, 0, "基线里不该有任何线段");
+    assert_eq!(base.paths, 6, "3 个硬折行各画回环箭头（2 折线×3），原版口径默认可见");
 
     // ① 行尾 `$`：每行一个 `Text`，但**续行与被硬折的行不算**。
     //

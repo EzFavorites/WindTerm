@@ -324,11 +324,15 @@ pub(in crate::ui) fn paint(
         if m.symbol {
             let cx = area.min.x + met.sym_center;
             let cy = y + cell_h * 0.5;
-            // 行尾折返箭头（↵）：本逻辑行后面还有段 = 未结束（软折续段口径），
-            // 画在行尾；末段 / 真换行行尾空白。青色 wrap 色、纯手绘线段，不依赖字形。
-            // 注：硬折续行（软折关）的钩子是 `marks.rs` 的 `WrapSymbol`（正文末列
-            // 右下 L 形勾，受 `view_wrap_symbols` 控制），不是这里的符号列箭头。
-            if segments.get(i + 1).is_some_and(|next| next.line == seg.line) {
+            // 行尾折返箭头（↵）：本逻辑行**还会继续**（下一行是它的续行）就画，
+            // 行尾；末段 / 真换行行尾空白。青色 wrap 色、纯手绘线段，不依赖字形。
+            // 两条数据轴合成判据：软折开时段表下一段属同一逻辑行（next.line）；
+            // 硬折（软折关）时段表恒等、seg.line 判不出，由内核 wraps 续行表兜底
+            // （is_wrapped(abs) = 本行被折、下一行是它的续行）。原版口径：每条
+            // 「还会继续」的显示行右端都有回环箭头，不依赖软折开关。
+            let has_continuation = segments.get(i + 1).is_some_and(|next| next.line == seg.line)
+                || is_wrapped(snap, abs);
+            if has_continuation {
                 let x = soft_wrap_x + cell_h * 0.5;
                 let (top, bot, w) = (cy - cell_h * 0.28, cy + cell_h * 0.28, cell_h * 0.18);
                 let stroke = egui::Stroke::new((cell_h * 0.07).max(1.0), wrap_col);
