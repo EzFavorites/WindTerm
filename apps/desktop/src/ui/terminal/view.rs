@@ -165,37 +165,72 @@ pub struct CachedLine {
     pub bg_runs: Vec<BgRun>,
 }
 
-/// 每**段**的缓存。`line()` 命中时零分配。
+/// 缓存键：**内容行**（`LineSlice.row`，绝对行）+ **段起点列**（`start_col`）。
 ///
-/// 下标语义是「本帧第几段」而不是「第几行」：把绘制改成段驱动之后，
-/// 一条 `LineSlice` 可以折成多段，键必须是段（见 `paint_rows` 里的调用处）。
-/// 今天行与段一一对应，所以两份语义给出同一份缓存。
+/// 用内容行而不是「本帧段下标」是 Fix 2 的实质：滚动一档时 `image.lines` 整体
+/// 平移一行，段下标全变了，但**内容行号不变**——按内容行号做键，滚动帧只新增
+/// 滚进来的那几行，其余全命中（零重建）。`start_col` 区分软折续段：同一逻辑行
+/// 折成多段时，第 2 段起必须有自己的缓存（否则会命中第 1 段的 spans，画错列）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CacheKey {
+    row: i64,
+    start_col: usize,
+}
+
+/// 每**内容段**的缓存。`line()` 命中时零分配。
+///
+/// 世代淘汰：每帧 `begin_frame` 把本帧已见的键标 `touched`，下一帧开始时淘汰
+/// 上一帧没被触摸的键（resize / 清屏 / 滚动一档后的旧行）。哈希表键是内容行 +
+/// 段起点，`clear()` 在 resize / 清屏时显式调用。
 #[derive(Default)]
 pub struct LineCache {
-    lines: Vec<Option<CachedLine>>,
+    entries: std::collections::HashMap<CacheKey, CachedLine>,
+    /// 上一帧已见的键集合（本帧开始时淘汰后清空，再逐步填本帧）。
+    touched: std::collections::HashSet<CacheKey>,
+    /// 探针：命中（未重建 spans / bg_runs）次数。
+    pub(crate) probe_hits: u64,
+    /// 探针：未命中（重建了 spans / bg_runs）次数。
+    pub(crate) probe_misses: u64,
 }
 
 impl LineCache {
-    pub fn line(&mut self, row: usize, cells: &[Cell]) -> &CachedLine {
-        let key = hash_row(cells);
-        if self.lines.len() <= row {
-            self.lines.resize_with(row + 1, || None);
-        }
-        let slot = &mut self.lines[row];
-        if slot.as_ref().map(|e| e.key) != Some(key) {
-            *slot = Some(CachedLine {
+    /// 帧首：淘汰上一帧没被触摸的条目。`begin_frame` 必须在每一帧
+    /// `paint_rows` 之前调用（resize / 清屏 / 滚动后不再见的行会被清掉，
+    /// 缓存不无限增长）。
+    pub fn begin_frame(&mut self) {
+        let touched = std::mem::take(&mut self.touched);
+        self.entries.retain(|k, _| touched.contains(k));
+    }
+
+    pub fn line(&mut self, row: i64, start_col: usize, cells: &[Cell]) -> &CachedLine {
+        let key = CacheKey { row, start_col };
+        let content_key = hash_row(cells);
+        self.touched.insert(key);
+        let hit = self.entries.get(&key).map(|e| e.key) == Some(content_key);
+        if !hit {
+            self.probe_misses += 1;
+            self.entries.insert(
                 key,
-                spans: build_spans(cells),
-                bg_runs: build_bg_runs(cells),
-            });
+                CachedLine {
+                    key: content_key,
+                    spans: build_spans(cells),
+                    bg_runs: build_bg_runs(cells),
+                },
+            );
+        } else {
+            self.probe_hits += 1;
         }
-        slot.as_ref().unwrap()
+        self.entries.get(&key).unwrap()
     }
 
     pub fn clear(&mut self) {
-        for slot in &mut self.lines {
-            *slot = None;
-        }
+        self.entries.clear();
+        self.touched.clear();
+    }
+
+    /// 探针读数：`(命中, 未命中)`，供运行时量化 baseline。
+    pub fn probe_stats(&self) -> (u64, u64) {
+        (self.probe_hits, self.probe_misses)
     }
 }
 
@@ -361,11 +396,14 @@ pub fn paint_rows(
 
         // y 按**段序号**算：一行折成 n 段就占 n 行屏幕。今天段序号 == 行下标。
         let y = origin.y + (i as f32) * cell.y;
-        // 缓存键从此是**段**（段序号 + 段内容 hash），不是行。下一批 reflow 之后
-        // 同一行会折出多段，键必须能区分它们：否则第 2 段起会命中第 1 段的
-        // spans / bg_runs，把它们画到错误的 y 上（看上去只是「某几行重影」，
-        // 极难归因）。今天段序号 == 行下标、切片 == 整行，键与 hash 与改造前一致。
-        let cached = cache.line(i, cells);
+        // 缓存键从「本帧段下标」改成「**内容行 + 段起点列**」（Fix 2）：滚动一档
+        // `image.lines` 整体平移一行，段下标全变，但内容行号 `line.row` 不变——
+        // 按内容行号做键，滚动帧只有滚进来的新行未命中，其余全命中零重建。
+        // `seg.start_col` 区分软折续段（同一逻辑行折成多段时第 2 段起各有缓存，
+        // 否则会命中第 1 段的 spans 画到错误 y 上）。`from` 已把右界夹过，切片
+        // 永远有序；`hash_row` 含 fg，彩虹括号开关切换会自然失效。
+        let cached = cache.line(line.row, seg.start_col, cells);
+
 
         // 隔行底色画在 cell 背景**之前**：程序自己设的 ANSI 背景必须压住它，
         // 否则 `ls` 的彩色块会被这层淡色洗掉一块。

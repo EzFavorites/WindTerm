@@ -96,6 +96,9 @@ impl TerminalWindow {
     /// 派生值（两块各记一份）；⑧ 字形缓存（两块各一份）；⑨ 粘贴落点与两份右键
     /// 菜单（按槽位落地）。
     pub(in crate::ui) fn draw_tab(&mut self, ui: &mut egui::Ui, slot: TabSlot) {
+        // 字形缓存世代淘汰在整窗帧首统一做（`TerminalWindow::draw`），
+        // 这里不再 `begin_frame`：分屏时一块缓存被多个 pane 共用，
+        // 每个 pane 各清一次会把其它 pane 本帧已见、还没淘汰的键误清。
         let rect = ui.available_rect_before_wrap();
         // 终端区底色调色板色按窗口 alpha 画；`window_transparent=false`
         // 时 `window_bg_color()` 原样返回 `to_color32(default_bg)`，与旧代码

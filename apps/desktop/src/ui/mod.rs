@@ -743,6 +743,13 @@ pub use tab::Tab;
 
 impl TerminalWindow {
     pub fn draw(&mut self, ctx: &egui::Context) {
+        // 字形缓存世代淘汰：一帧一次，在画任何 pane 之前。两分缓存
+        // （主区 / Shell 面板）各清上一帧没被触摸的键——滚动一档后不再见的
+        // 旧行被回收，缓存不无限增长；本帧要画的键随后由 `paint_rows` 标
+        // `touched`。放在帧首而不是 `draw_tab` 里：分屏时一块缓存被多个 pane
+        // 共用，每 pane 清一次会把其它 pane 本帧已见的键误清。
+        self.term_view.begin_frame();
+        self.term_view_shell.begin_frame();
         // L1/L3：提示条**第一个画**。`main.rs` 用 `catch_unwind` 包着整个 `draw`，
         // panic 之后本帧剩下的一半不会执行——画在最后就等于「崩了永远看不到为什么」。
         // 它是前景浮层，先画也压在上面。
