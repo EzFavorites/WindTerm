@@ -217,7 +217,9 @@ impl TerminalWindow {
         let cols = grid_size::cols_for(rect.width(), cell_w, margin_met.width, scrollbar_w);
         // 可用宽 / 高：供 hex 夹取与 bin 视口、复制共用。与 `cols` / `rows`
         // 同一份扣减（滚动条从正文里扣），三处不再各写一遍。
-        let avail_w = (rect.width() - GRID_PAD * 2.0 - margin_met.width - scrollbar_w).max(0.0);
+        let avail_w = (rect.width() - GRID_PAD * 2.0 - margin_met.width - scrollbar_w
+            - grid_size::body_scrollbar_gutter(cell_w, scrollbar_w))
+            .max(0.0);
         let avail_h = (rect.height() - GRID_PAD * 2.0).max(cell_h * 2.0);
         let hex = tab.hex.fitted(cell_w, avail_w);
 
