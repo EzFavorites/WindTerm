@@ -388,6 +388,8 @@ pub(in crate::ui) fn paint(
             let cy = y + cell_h * 0.5;
             // 行尾折返箭头（↵）：本逻辑行后面还有段 = 未结束（软折续段口径），
             // 画在行尾；末段 / 真换行行尾空白。青色 wrap 色、纯手绘线段，不依赖字形。
+            // 注：硬折续行（软折关）的钩子是 `marks.rs` 的 `WrapSymbol`（正文末列
+            // 右下 L 形勾，受 `view_wrap_symbols` 控制），不是这里的符号列箭头。
             if segments.get(i + 1).is_some_and(|next| next.line == seg.line) {
                 let x = area.max.x - cell_h * 0.35;
                 let (top, bot, w) = (cy - cell_h * 0.28, cy + cell_h * 0.28, cell_h * 0.18);

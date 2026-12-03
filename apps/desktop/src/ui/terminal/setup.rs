@@ -684,7 +684,7 @@ mod tests {
         let factory = marks_defaults(&term_runtime::prefs::Prefs::default());
         assert!(factory.caret_line && factory.caret_word);
         assert!(factory.current_fold && factory.current_pair);
-        assert!(!factory.line_endings && !factory.indent_guides && !factory.wrap_symbols);
+        assert!(!factory.line_endings && !factory.indent_guides && factory.wrap_symbols);
     }
 
     /// 菜单那六个落地点只改**活动标签**，且都是「再点一次回到原样」。
@@ -724,7 +724,7 @@ mod tests {
         window.set_whitespace_mode(WhitespaceMode::InSelection);
 
         let marks = window.active_marks();
-        assert!(marks.line_endings && marks.indent_guides && marks.wrap_symbols);
+        assert!(marks.line_endings && marks.indent_guides && !marks.wrap_symbols, "wrap_symbols 出厂即开，toggle 后关");
         assert_eq!(marks.caret_line, !initial.caret_line, "切换应翻转勾选态");
         assert_eq!(
             marks.column_marker,
