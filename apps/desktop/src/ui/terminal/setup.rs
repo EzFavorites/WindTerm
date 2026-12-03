@@ -133,12 +133,16 @@ pub(in crate::ui) fn tab_from(
     let prefs = term_runtime::prefs::load().unwrap_or_default();
     let hex = hex_defaults(&prefs);
     let marks = marks_defaults(&prefs);
+    // 会话配置的 `TERM` 值建标签时定格成类型：`TerminalType` 决定这一端的
+    // 按键预设与 DA 应答档位，之后不随会话改变。
+    let term_type = term_core::term_type::from_term(&config.term);
     let tab = {
         let mut tab = Tab {
             pool: pool.clone(),
             session,
             identity,
             config,
+            term_type,
             view: snapshot.to_screen_image(),
             snapshot,
             screen: None,
@@ -176,6 +180,7 @@ pub(in crate::ui) fn tab_from(
             triggers: term_core::automation::Evaluator::new(),
             pending_intents: Vec::new(),
             last_output_secs: None,
+            connected_at: None,
             was_live: false,
             just_connected: false,
             auto_reconnect_at: None,
@@ -246,6 +251,13 @@ pub(in crate::ui) fn ensure_view(tab: &mut Tab, rows: usize) -> ScreenImage {
 }
 
 /// 过滤之前的取窗口路径（原 `ensure_view` 逐字节保留）。
+///
+/// 探针：`ensure_view_core` 每产出一帧「整屏空白」（`blank_view_with_history`
+/// 兜底，窗口内完全没有任何内容行可画）就 +1。运行时量化 baseline 用，
+/// 生产路径零开销（原子递增，一帧至多一次）。
+pub(in crate::ui) static BLANK_FRAME_COUNT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 fn ensure_view_core(tab: &mut Tab, rows: usize) -> ScreenImage {
     // 空折叠 = 老路径（下面整段未改动）。只有真的有折叠才进新分支。
     if !tab.folds.is_empty() {
@@ -273,7 +285,9 @@ fn ensure_view_core(tab: &mut Tab, rows: usize) -> ScreenImage {
     // `blank_view_with_history` 让空白帧与真数据帧的绝对行号逐值相等。
     let history = tab.snapshot.history;
     match &tab.screen {
-        Some(img) => img.crop_view(desired.clone()).unwrap_or_else(|| {
+        Some(img) => img.partial_crop(desired.clone()).unwrap_or_else(|| {
+            // 探针：整屏无内容可画 → 空白帧，量化闪烁 baseline。
+            BLANK_FRAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             ScreenImage::blank_view_with_history(
                 tab.snapshot.cols,
                 version,
@@ -281,7 +295,10 @@ fn ensure_view_core(tab: &mut Tab, rows: usize) -> ScreenImage {
                 history,
             )
         }),
-        None => ScreenImage::blank_view_with_history(tab.snapshot.cols, version, desired, history),
+        None => {
+            BLANK_FRAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            ScreenImage::blank_view_with_history(tab.snapshot.cols, version, desired, history)
+        }
     }
 }
 
@@ -330,13 +347,14 @@ fn folded_view(tab: &mut Tab, rows: usize) -> ScreenImage {
     let Some(img) = tab
         .screen
         .as_ref()
-        .and_then(|screen| screen.crop_view(needed.clone()))
+        .and_then(|screen| screen.partial_crop(needed.clone()))
     else {
         // 这一帧的事实还没到：退回不折的画面，而不是给一帧全黑。
         return if tab.viewport.is_bottom() {
             tab.snapshot.to_screen_image()
         } else {
             // 同上：折叠路径的空白兜底也带真 history，避免拖动时边栏闪负数。
+            BLANK_FRAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             ScreenImage::blank_view_with_history(
                 tab.snapshot.cols,
                 version,
@@ -679,7 +697,7 @@ mod tests {
         let factory = marks_defaults(&term_runtime::prefs::Prefs::default());
         assert!(factory.caret_line && factory.caret_word);
         assert!(factory.current_fold && factory.current_pair);
-        assert!(!factory.line_endings && !factory.indent_guides && !factory.wrap_symbols);
+        assert!(!factory.line_endings && !factory.indent_guides && factory.wrap_symbols);
     }
 
     /// 菜单那六个落地点只改**活动标签**，且都是「再点一次回到原样」。
@@ -719,7 +737,7 @@ mod tests {
         window.set_whitespace_mode(WhitespaceMode::InSelection);
 
         let marks = window.active_marks();
-        assert!(marks.line_endings && marks.indent_guides && marks.wrap_symbols);
+        assert!(marks.line_endings && marks.indent_guides && !marks.wrap_symbols, "wrap_symbols 出厂即开，toggle 后关");
         assert_eq!(marks.caret_line, !initial.caret_line, "切换应翻转勾选态");
         assert_eq!(
             marks.column_marker,
@@ -928,4 +946,69 @@ mod tests {
             "事实没到 = 不折的画面"
         );
     }
+
+    /// 两个探针用例共享同一个全局计数（`BLANK_FRAME_COUNT`），并行执行时
+    /// `before/after` 会互相污染。串行化：一次只跑一个探针。
+    static PROBE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 探针：`tab.screen` 为 `None`（范围事实永远不到）时，回看一帧仍是一整屏
+    /// 空白帧（`blank_view_with_history`）——这是唯一该 blank 的情形（真的没有
+    /// 任何一行可画）。
+    #[test]
+    fn probe_blank_frames_are_counted_when_screen_is_missing() {
+        let _guard = PROBE_LOCK.lock().unwrap();
+        let before = BLANK_FRAME_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let pool = std::sync::Arc::new(term_session::SessionPool::new());
+        let ctx = egui::Context::default();
+        let mut tab = tab_from(
+            &pool,
+            SessionConfig::new(Protocol::Shell),
+            None,
+            egui::Id::new("probe-blank"),
+            &ctx,
+        );
+        tab.viewport.scroll_up(5, 100);
+        let view = ensure_view(&mut tab, 24);
+        let after = BLANK_FRAME_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(after, before + 1, "screen=None 的回看帧必须计一次空白");
+        assert!(view.lines.iter().all(|l| l.text().is_empty()));
+    }
+
+    /// Fix 1 的守卫：**滚动一档**——`tab.screen` 已覆盖旧窗口 `[-12,12)`，视口
+    /// 滚到 `[-5,19)`（部分重叠）。修复后必须**不再产生空白帧**，而是裁出重叠段、
+    /// 缺边补白（行号仍是目标窗口的）。
+    #[test]
+    fn probe_no_blank_frame_when_screen_partially_overlaps() {
+        let _guard = PROBE_LOCK.lock().unwrap();
+
+        let before = BLANK_FRAME_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let pool = std::sync::Arc::new(term_session::SessionPool::new());
+        let ctx = egui::Context::default();
+        let mut tab = tab_from(
+            &pool,
+            SessionConfig::new(Protocol::Shell),
+            None,
+            egui::Id::new("probe-partial"),
+            &ctx,
+        );
+        // 手上已有 [-12, 12) 的事实窗口（24 行）。夹具没有会话，所以手动塞。
+        tab.screen = Some(ScreenImage::blank(
+            tab.snapshot.cols,
+            tab.snapshot.version,
+            -12..12,
+        ));
+        // 视口滚到 [-5, 19)：与 [-12,12) 部分重叠。
+        tab.viewport.jump_to_row(-5, 100);
+        let view = ensure_view(&mut tab, 24);
+        let after = BLANK_FRAME_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(after, before, "部分重叠时不许出现空白帧");
+        assert_eq!(view.range, -5..19);
+        assert_eq!(view.lines.len(), 24);
+        // 重叠段行号连续；越界边补白（行号仍按目标窗口）。
+        for (i, line) in view.lines.iter().enumerate() {
+            assert_eq!(line.row, -5 + i as i64);
+        }
+        assert!(view.lines[23].cells.iter().all(|c| c.ch == ' ' || c.ch == '\0'));
+    }
 }
+

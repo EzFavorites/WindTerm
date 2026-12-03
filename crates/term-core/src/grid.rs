@@ -180,6 +180,9 @@ pub struct GridSnapshot {
     pub bytes_received: u64,
     /// DECSET 1：方向键发 `ESC O A` 还是 `ESC [ A`。
     pub application_cursor_keys: bool,
+    /// `ESC =` / `ESC >`（DECNKM）：数字小键盘走转义还是字面字符。
+    /// 与 `application_cursor_keys` 正交，UI 据此调用 `keymap::key_bytes_for`。
+    pub application_keypad_keys: bool,
     /// DECSET 2004：粘贴要包进 `ESC[200~ … ESC[201~`。
     /// 投影据此调用 `paste_bytes_for`——它手上只有快照，没有 `Terminal`。
     pub bracketed_paste: bool,
@@ -232,6 +235,7 @@ impl GridSnapshot {
             version: 0,
             bytes_received: 0,
             application_cursor_keys: false,
+            application_keypad_keys: false,
             bracketed_paste: false,
             mouse_reporting: false,
             mouse_mode: MouseMode::Off,
@@ -556,6 +560,50 @@ impl ScreenImage {
         self.crop(view.to_i64())
     }
 
+    /// 从本窗口里裁出 `view`，**尽力而为**：完全覆盖时与 [`crop_view`] 同值；
+    /// 只覆盖一部分时也裁出重叠段，缺的边以空白补齐，行号用 `view` 的。
+    ///
+    /// 这就是「滚动帧空白 → 内容跳变」的修法：回看一档，`tab.screen` 里已有
+    /// 的窗口通常**重叠**目标窗口的大部分行，只有刚滚进来的新边缺事实。旧代码
+    /// 在 `crop_view` 返回 `None` 时整屏 blank，于是「空白帧 → 真数据帧」两次
+    /// 跳变；本方法把 blank 推迟到「真的没有任何一行可画」——此时才返回 `None`。
+    ///
+    /// 与 [`crop`] 不同，本方法不要求 `self.range` 完整覆盖 `view`，也不把
+    /// 行号换算成 `view.start + i`——`lines[i].row` 原样保留（`view` 覆盖不到的
+    /// 那一侧补空白行，行号仍是 `view` 语义的绝对行）。光标仅在落在 `view` 内
+    /// 且已有事实时保留。
+    ///
+    /// # 返回
+    /// 只要 `view` 与 `self.lines` 至少重叠**一行**就返回 `Some`；完全不重叠
+    /// （手上没有任何这一屏的事实）返回 `None`，调用方此时才该给空白帧。
+    pub fn partial_crop(&self, view: ViewRange) -> Option<ScreenImage> {
+        let view = view.to_i64();
+        let cap = view.end.saturating_sub(view.start).max(0) as usize;
+        let mut lines = Vec::with_capacity(cap);
+        let mut any = false;
+        for row in view.clone() {
+            let line = self.lines.iter().find(|l| l.row == row);
+            if line.is_some() {
+                any = true;
+            }
+            let cells = line.map(|l| l.cells.clone()).unwrap_or_else(|| {
+                vec![Cell::default(); self.cols]
+            });
+            lines.push(LineSlice { row, cells });
+        }
+        if !any {
+            return None;
+        }
+        Some(ScreenImage {
+            cols: self.cols,
+            version: self.version,
+            range: view.clone(),
+            lines,
+            cursor: self.cursor.filter(|(r, _)| view.contains(r)),
+            history: self.history,
+        })
+    }
+
     /// 丢掉命中 `hidden` 的行，返回**只看得到的那几行**。
     ///
     /// `range` / `version` / `cols` / `history` 原样保留，`lines` 是原来的子集，
@@ -646,6 +694,7 @@ mod tests {
             version: 1,
             bytes_received: 0,
             application_cursor_keys: false,
+            application_keypad_keys: false,
             bracketed_paste: false,
             mouse_reporting: false,
             mouse_mode: MouseMode::Off,
@@ -749,6 +798,49 @@ mod tests {
             }
         }
     }
+
+    /// Fix 1 的守卫：滚动一档时 `tab.screen` 与目标窗口**部分重叠**——
+    /// `partial_crop` 必须裁出重叠行、把缺边补白，而不是整屏空白。
+    #[test]
+    fn partial_crop_returns_overlap_with_blank_edges_when_partially_covered() {
+        // 手上窗口是 [-12, 12)（24 行），目标是 [-5, 19)（回看一档）。
+        let base = ScreenImage::blank(5, 3, -12..12);
+        let view = ViewRange::new(ViewRow::new(-5), ViewRow::new(19));
+        let got = base.partial_crop(view).expect("部分重叠必须给 Some");
+        assert_eq!(got.range, -5..19);
+        assert_eq!(got.lines.len(), 24);
+        // 重叠段 [-5, 12)：行号保留、内容来自 base（blank 里全是空格，但行号对）。
+        for (i, line) in got.lines.iter().enumerate() {
+            assert_eq!(line.row, -5 + i as i64);
+        }
+        // 越界边 [12, 19) 补白：行号仍是目标窗口的。
+        assert_eq!(got.lines[17].row, 12);
+        assert_eq!(got.lines[23].row, 18);
+    }
+
+    #[test]
+    fn partial_crop_returns_none_when_fully_disjoint() {
+        let base = ScreenImage::blank(5, 3, 0..24);
+        let view = ViewRange::new(ViewRow::new(-24), ViewRow::new(0));
+        assert!(base.partial_crop(view).is_none(), "完全不重叠 = 没有任何事实可画");
+    }
+
+    #[test]
+    fn partial_crop_fully_covered_matches_crop_view() {
+        let base = ScreenImage::blank(5, 3, -4..8);
+        let view = ViewRange::new(ViewRow::new(-2), ViewRow::new(3));
+        let typed = base.partial_crop(view.clone()).expect("全覆盖给 Some");
+        let old = base.crop_view(view).expect("全覆盖给 Some");
+        assert_eq!(typed.range, old.range);
+        assert_eq!(typed.lines.len(), old.lines.len());
+        assert_eq!(typed.cursor, old.cursor);
+        assert_eq!(typed.history, old.history);
+        for (a, b) in typed.lines.iter().zip(old.lines.iter()) {
+            assert_eq!(a.row, b.row);
+            assert_eq!(a.cells, b.cells);
+        }
+    }
+
 
     /// 什么都不藏时必须**逐字段**等于原值。
     ///

@@ -55,6 +55,7 @@ pub(in crate::ui) fn apply(win: &mut TerminalWindow) {
         // 不能在截图进程里 panic。
         if let Ok(vault) = term_vault::Vault::create("fixture-password-123") {
             win.vault = Some(vault);
+            edit.unlocked = true;
         }
     }
 }

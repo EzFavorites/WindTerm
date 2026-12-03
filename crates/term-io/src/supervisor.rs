@@ -35,6 +35,7 @@ use term_core::session_runtime::{
     WaitMatch, WaitRegistration,
 };
 use term_core::vt::Terminal;
+use term_core::keys::KeyPolicy;
 use term_core::session::{Protocol, SessionConfig};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -328,12 +329,21 @@ impl SupervisorHandle {
         self.mailbox.set_wakeup(f);
     }
 
-    /// 所有命令的统一出口。监管者线程死了之后发送失败被静默吞掉——
-    /// 与旧行为一致（`let _ = self.cmd.send(...)`），状态查询另有应答路径。
+    /// 所有命令的统一出口（不关心发送结果）。与旧行为一致：非尺寸类命令
+    /// 失败静默（命令本身是一次性的，丢了就丢了；查询有应答路径兜底）。
     fn send_cmd(&self, cmd: Command) {
-        if let Ok(g) = self.cmd.lock() {
-            let _ = g.send(cmd);
-        }
+        let _ = self.try_send_cmd(cmd);
+    }
+
+    /// 发送命令并返回是否成功。`false` = 监管线程已死或邮箱锁被毒化。
+    ///
+    /// 尺寸命令走这里：发送失败时**不更新** `last_size`，下一帧 UI 会再试
+    /// （见 [`SupervisedSession::resize`] 与 [`SupervisorHandle::resize`]）。
+    fn try_send_cmd(&self, cmd: Command) -> bool {
+        let Ok(g) = self.cmd.lock() else {
+            return false;
+        };
+        g.send(cmd).is_ok()
     }
 
     pub fn write(&self, bytes: &[u8]) {
@@ -353,18 +363,25 @@ impl SupervisorHandle {
         self.send_cmd(Command::RequestPreview(range));
     }
 
-    /// 去重后下发：UI 每帧都可以安全调用。
-    pub fn resize(&mut self, cols: usize, rows: usize) {
+    /// 去重后下发：UI 每帧都可以安全调用。返回 `true` = 已送或尺寸未变
+    /// （两者都不需要重试）；`false` = 发送失败，`last_size` **未更新**，
+    /// 下一帧会再试。
+    pub fn resize(&mut self, cols: usize, rows: usize) -> bool {
         if self.last_size != (cols, rows) {
+            if !self.send_resize(cols, rows) {
+                return false;
+            }
             self.last_size = (cols, rows);
-            self.send_resize(cols, rows);
         }
+        true
     }
 
     /// 不去重的直发（`Session::resize` 的 `&self` 路径用；去重由调用方做）。
-    pub fn send_resize(&self, cols: usize, rows: usize) {
-        self.send_cmd(Command::Resize(cols, rows));
+    /// 返回是否真正送进监管线程邮箱。
+    pub fn send_resize(&self, cols: usize, rows: usize) -> bool {
+        self.try_send_cmd(Command::Resize(cols, rows))
     }
+
 
     pub fn clear(&self) {
         self.send_cmd(Command::Clear);
@@ -855,6 +872,7 @@ fn initial_size(config: &SessionConfig, cols: usize, rows: usize) -> (usize, usi
 fn apply_initial_modes(vt: &mut Terminal, config: &SessionConfig) {
     vt.autowrap = config.initial_auto_wrap;
     vt.application_cursor_keys = config.initial_cursor_keys_application;
+    vt.application_keypad_keys = config.initial_application_keypad;
 }
 
 fn start(
@@ -888,6 +906,9 @@ fn start(
     // charset 的唯一来源是这条会话的 `SessionConfig.charset`；解码器状态
     // （跨 chunk 的半个多字节）跟着监管线程走，不引入第二套配置。
     let decoder = CharsetDecoder::new(&config.charset);
+    // 键盘配置在**开起来时**定型：会话页改了配置要重开会话才生效，与初始 DEC 模式
+    // 同一条口径（不中途改编码）。`config` 会被下面的线程闭包拿走，所以先取出来。
+    let key_policy = KeyPolicy::new(config.backspace_sends, config.delete_sends);
 
     if let Err(e) = std::thread::Builder::new()
         .name(format!("zterm-supervisor-{id}"))
@@ -908,6 +929,9 @@ fn start(
             // 初始 DEC 模式在造 VT 时一次写入：远端随后发来的 DECSET/DECRST
             // 照常覆盖，这里只决定「还没收到任何转义序列时」的状态。
             let mut vt = Terminal::new(init_cols, init_rows, scrollback);
+            // 会话配置的 `TERM` 值决定这一端的按键预设与 DA 应答档位
+            // （`term_type`）：远端按自己的 terminfo 绑键，这里发同一套。
+            vt.set_term_type(term_core::term_type::from_term(&config.term));
             apply_initial_modes(&mut vt, &config);
             let bell = crate::bell::BellPolicy::from_config(&config).gate();
             let note = Arc::clone(&worker_exit_note);
@@ -953,6 +977,7 @@ fn start(
             alive: true,
             exit_status: None,
             exit_kind: ExitKind::Unknown,
+            key_policy: key_policy,
         },
         log: LogStatus::default(),
         clipboard_requests: Vec::new(),
@@ -1581,8 +1606,11 @@ impl Session for SupervisedSession {
     fn resize(&self, cols: usize, rows: usize) {
         let mut last = self.last_size.lock().expect("last_size 锁");
         if *last != (cols, rows) {
-            *last = (cols, rows);
-            self.handle.send_resize(cols, rows);
+            // 发送成功才记账：失败（监管线程已死）时 `last_size` 保持旧值，
+            // 下一帧 UI 会再试一次，而不是把尺寸永久错开。
+            if self.handle.send_resize(cols, rows) {
+                *last = (cols, rows);
+            }
         }
     }
 
@@ -1787,13 +1815,31 @@ mod tests {
         apply_initial_modes(&mut vt, &default);
         assert!(vt.autowrap);
         assert!(!vt.application_cursor_keys);
+        assert!(!vt.application_keypad_keys, "出厂 DECNKM = Normal 档");
 
         let mut custom = default.clone();
         custom.initial_auto_wrap = false;
         custom.initial_cursor_keys_application = true;
+        custom.initial_application_keypad = true;
         apply_initial_modes(&mut vt, &custom);
         assert!(!vt.autowrap, "关掉 DECAWM 要真的落到 VT 上");
         assert!(vt.application_cursor_keys, "DECCKM 应用模式要真的落到 VT 上");
+        assert!(vt.application_keypad_keys, "DECNKM 应用模式要真的落到 VT 上");
+    }
+
+    /// 会话配置的 `TERM` 值必须真的落到内核类型上（否则按键预设与 DA 都不对）。
+    #[test]
+    fn term_type_comes_from_the_session_config() {
+        let mut vt = Terminal::new(80, 24, 100);
+        let mut config = SessionConfig::new(Protocol::Shell);
+        config.term = "vt220".to_string();
+        vt.set_term_type(term_core::term_type::from_term(&config.term));
+        assert_eq!(vt.term_type(), term_core::term_type::TerminalType::Vt220);
+
+        // 认不出的串回落默认（与 session_form 的既有行为一致）。
+        config.term = "no-such-term".to_string();
+        vt.set_term_type(term_core::term_type::from_term(&config.term));
+        assert_eq!(vt.term_type(), term_core::term_type::TerminalType::Xterm256);
     }
 
     /// 不起真实进程的确定性通道，用来端到端验证「意图上行 → 事实下行」。

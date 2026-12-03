@@ -60,8 +60,13 @@ pub(super) fn primitive_failure(err: PrimitiveError) -> SurfaceError {
 /// 按键名表把一串键名翻成字节。未知键名 → `invalid_params`（不是静默丢弃：
 /// 丢掉一个键会让脚本在后面某一步等一个永远不会来的提示）。
 ///
-/// `app_cursor` 只影响方向键（`ESC [ A` vs `ESC O A`），其余键名与终端状态无关。
-pub(super) fn key_bytes(names: &[String], app_cursor: bool) -> Result<Vec<u8>, SurfaceError> {
+/// `app_cursor` 只影响方向键（`ESC [ A` vs `ESC O A`）；`policy` 决定退格与
+/// 删除发哪一档（`Terminal ▾ Keyboard` 的配置），两者都只在对应的键名上生效。
+pub(super) fn key_bytes(
+    names: &[String],
+    policy: term_core::keys::KeyPolicy,
+    app_cursor: bool,
+) -> Result<Vec<u8>, SurfaceError> {
     if names.is_empty() {
         return Err(SurfaceError::invalid_params(
             "参数 keys 不能是空数组：一次按键都没有",
@@ -69,7 +74,7 @@ pub(super) fn key_bytes(names: &[String], app_cursor: bool) -> Result<Vec<u8>, S
     }
     let mut out = Vec::with_capacity(names.len());
     for name in names {
-        let Some(bytes) = term_core::keys::key_bytes(name, app_cursor) else {
+        let Some(bytes) = policy.bytes_for(name, app_cursor) else {
             return Err(SurfaceError::invalid_params(format!(
                 "未知键名 {name:?}；可用 {}",
                 term_core::keys::known_names()

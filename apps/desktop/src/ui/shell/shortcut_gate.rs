@@ -15,25 +15,47 @@
 
 use eframe::egui;
 
-/// 这一击在「浮层开着」的前提下还能不能派发成全局快捷键。
+/// 这一击在「浮层开着 / 终端持有焦点」的前提下还能不能派发成全局快捷键。
 ///
-/// `overlay = false`（没有任何浮层）时恒放行，保持既有行为一字不变；
+/// `overlay = false`（没有任何浮层）时按既有行为放行**除非**终端持有焦点；
 /// `overlay = true` 时只放行带修饰键的真全局组合，并额外挡掉三枚导航键——
 /// 即使哪天有人给它们加了绑定，也不许越过浮层。
+///
+/// # 终端持有焦点时的两把锁
+///
+/// 出厂表里 `Up` / `Down` 各绑定了一条 `Text.LineUp` / `Text.LineDown`（「向上
+/// 移动一行」的菜单动作）。终端持有焦点时这两条**不许开火**：按 ↑/↓ 的那一帧
+/// `handle_global_shortcuts` 跑在 `pane.rs` 的键盘块之前，若不挡，`Up` 会被匹配
+/// 成 `Text.LineUp` 并 `eat` 掉，方向键永远到不了 PTY（owner 症状 3 的根因）。
+/// 同理，单段 `Enter` / `↑` / `↓` 都归「正持有焦点的表面」——终端有焦点时它们
+/// 归 PTY，chrome 控件有焦点时它们照旧可被全局表派发（`Text.LineUp` 是菜单
+/// 动作，只有把焦点放在别处时按 ↑ 才该触发它，这与菜单点击的语义一致）。
 pub(in crate::ui) fn dispatchable(
     key: egui::Key,
     modifiers: egui::Modifiers,
     overlay: bool,
+    terminal_focused: bool,
 ) -> bool {
-    if !overlay {
-        return true;
-    }
     let global_chord = modifiers.command || modifiers.ctrl || modifiers.alt;
     let single_navigation = matches!(
         key,
         egui::Key::Enter | egui::Key::ArrowUp | egui::Key::ArrowDown
     );
-    global_chord && !single_navigation
+    if global_chord {
+        // 真全局组合键：一律派发，只有「Alt+↑/↓ 这类单段导航组合」在浮层开着时
+        // 例外——那时方向键归浮层自己的列表（与既有行为一字不差）。
+        if single_navigation {
+            return !overlay;
+        }
+        return true;
+    }
+    // 单段导航键归「正持有焦点的表面」：终端 / 浮层有焦点时都不许派发，
+    // 只有两者都没有（焦点在 chrome 控件上）时才放行。
+    if single_navigation {
+        return !overlay && !terminal_focused;
+    }
+    // 其余单段键（字母等）：既有行为——没浮层就放行，有浮层就留给浮层。
+    !overlay
 }
 
 /// 只删本次实际消费的键，以及**紧跟在它后面**的那一条 `Text`。
@@ -90,33 +112,51 @@ mod tests {
         }
     }
 
-    /// 四象限：浮层开/关 × 单段导航键/真全局组合键。
+    /// 四象限：浮层开/关 × 单段导航键/真全局组合键，再叠加「终端持有焦点」。
     ///
-    /// 这四格正是审查发现的那一刀：过去浮层开着时单段 Enter/↑/↓ 也会被
+    /// 前四格正是审查发现的那一刀：过去浮层开着时单段 Enter/↑/↓ 也会被
     /// 派发并吞掉，于是命令面板 / Goto / Center 的键盘失效。
+    /// 后四格是 owner 症状 3：终端持有焦点时，出厂绑定 `Up`→`Text.LineUp` /
+    /// `Down`→`Text.LineDown` 不许开火——否则按 ↑ 会被全局快捷键 eat 掉，
+    /// 方向键到不了 PTY。终端有焦点时单段导航键归 PTY，组合键（Alt+↑/↓
+    /// 切 tmux pane）照旧放行。
     #[test]
     fn four_quadrants_of_shortcut_gating() {
         let plain = mods(false, false);
         let alt = mods(true, false);
         let cmd = mods(false, true);
 
-        // ① 没有浮层：单段导航键照旧放行（没有绑定就不会被消费）。
-        assert!(dispatchable(egui::Key::Enter, plain, false));
-        assert!(dispatchable(egui::Key::ArrowUp, plain, false));
-        assert!(dispatchable(egui::Key::ArrowDown, plain, false));
-        // ② 没有浮层：组合键也放行。
-        assert!(dispatchable(egui::Key::W, alt, false));
-        assert!(dispatchable(egui::Key::P, cmd, false));
+        // ① 没有浮层、终端无焦点：单段导航键照旧放行（没有绑定就不会被消费）。
+        assert!(dispatchable(egui::Key::Enter, plain, false, false));
+        assert!(dispatchable(egui::Key::ArrowUp, plain, false, false));
+        assert!(dispatchable(egui::Key::ArrowDown, plain, false, false));
+        // ② 没有浮层、终端无焦点：组合键也放行。
+        assert!(dispatchable(egui::Key::W, alt, false, false));
+        assert!(dispatchable(egui::Key::P, cmd, false, false));
 
         // ③ 有浮层：单段 Enter/↑/↓ 一律不放行——既不派发也不吞。
-        assert!(!dispatchable(egui::Key::Enter, plain, true));
-        assert!(!dispatchable(egui::Key::ArrowUp, plain, true));
-        assert!(!dispatchable(egui::Key::ArrowDown, plain, true));
+        assert!(!dispatchable(egui::Key::Enter, plain, true, false));
+        assert!(!dispatchable(egui::Key::ArrowUp, plain, true, false));
+        assert!(!dispatchable(egui::Key::ArrowDown, plain, true, false));
         // ④ 有浮层：真全局组合键仍然放行（从浮层里也能叫出命令面板）。
-        assert!(dispatchable(egui::Key::W, alt, true));
-        assert!(dispatchable(egui::Key::P, cmd, true));
+        assert!(dispatchable(egui::Key::W, alt, true, false));
+        assert!(dispatchable(egui::Key::P, cmd, true, false));
         // 浮层开着时其它单段字符也不算全局。
-        assert!(!dispatchable(egui::Key::A, plain, true));
+        assert!(!dispatchable(egui::Key::A, plain, true, false));
+
+        // ⑤ 终端有焦点、无浮层：单段导航键**不放行**——↑/↓/Enter 归 PTY，
+        //    不许被 `Text.LineUp`/`Text.LineDown`/别的全局绑定抢走。
+        assert!(!dispatchable(egui::Key::Enter, plain, false, true));
+        assert!(!dispatchable(egui::Key::ArrowUp, plain, false, true));
+        assert!(!dispatchable(egui::Key::ArrowDown, plain, false, true));
+        // ⑥ 终端有焦点：组合键照旧放行（Alt+↑/↓ 切 tmux pane 是出厂键）。
+        assert!(dispatchable(egui::Key::W, alt, false, true));
+        assert!(dispatchable(egui::Key::P, cmd, false, true));
+        assert!(dispatchable(egui::Key::ArrowUp, alt, false, true));
+        assert!(dispatchable(egui::Key::ArrowDown, alt, false, true));
+        // ⑦ 终端有焦点且有浮层：单段导航键照旧不放行（浮层在吃键盘）。
+        assert!(!dispatchable(egui::Key::ArrowUp, plain, true, true));
+        assert!(!dispatchable(egui::Key::ArrowDown, plain, true, true));
     }
 
     /// 事件往返：被消费的 `Key` 与它带出来的 `Text` 删掉；同帧里浮层自己的

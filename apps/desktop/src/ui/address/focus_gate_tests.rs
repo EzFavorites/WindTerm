@@ -79,6 +79,66 @@ fn pointer_at(pos: egui::Pos2, pressed: bool) -> egui::Event {
     }
 }
 
+/// 跑 `frames` 帧 `draw_address_bar`，返回最后一帧的形状数。
+/// 原在 `address_tests.rs`；那处已顶着 500 代码行门禁，挪到这里共用。
+pub(super) fn frames_of_address_bar(
+    win: &mut crate::ui::TerminalWindow,
+    frames: usize,
+) -> usize {
+    let ctx = win.ctx.clone();
+    let mut shapes = 0;
+    for _ in 0..frames {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| win.draw_address_bar(ctx));
+        shapes = out.shapes.len();
+    }
+    shapes
+}
+
+/// owner 实拍回归：激活蓝框必须**从面板左缘起、方角、把 ⓘ 包进去**。
+/// 断言放在本文件（而不是 `mod.rs` / `address_tests.rs`）：那两处都顶着 500 代码行门禁。
+pub(super) fn assert_active_frame_covers_info(shapes: &[egui::epaint::Shape]) {
+    // 与 `shell/tool_bar_icons.rs` 里 ⓘ 的两个常量同值（那里只在 shell 内可见）。
+    const INFO_CX: f32 = 15.25;
+    const INFO_SIZE: f32 = 15.5;
+    let panel = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::epaint::Shape::Rect(r)
+                if r.fill == crate::theme::chrome(term_core::theme::CHROME_SCALE.tab) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("面板段底色没画出来，没法定位 ⓘ");
+    let (frame, rounding) = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::epaint::Shape::Rect(r)
+                if r.stroke.color == crate::theme::chrome(term_core::theme::CHROME_SCALE.focus) =>
+            {
+                Some((r.rect, r.rounding))
+            }
+            _ => None,
+        })
+        .expect("激活态必须有主题蓝焦点框");
+    let info = egui::Rect::from_center_size(
+        egui::pos2(panel.left() + INFO_CX, panel.center().y),
+        egui::vec2(INFO_SIZE, INFO_SIZE),
+    );
+    assert!(frame.contains_rect(info), "蓝框没把 ⓘ 包进去：{frame:?} / {info:?}");
+    assert_eq!(frame.left(), panel.left() + 1.0, "蓝框左缘必须从面板最左缘起");
+    assert!(frame.left() < panel.left() + 31.0, "蓝框不能从竖线右侧起");
+    assert_eq!(rounding, egui::Rounding::ZERO, "原版蓝框是方角，不许圆角");
+}
+
 /// 文字行盒的中心 y，与浅蓝全选矩形（galley mesh 里那片 #D6E8F9）的中心 y。
 /// 折进既有用例而不是新开一条：facts 门禁钉着用例条数，注释里也别写字面属性。
 fn active_text_centers(shapes: &[egui::epaint::Shape], text: &str) -> (f32, f32) {
@@ -184,6 +244,7 @@ fn a_focused_window_paints_no_address_bar() {
         .expect("激活态必须有主题蓝焦点框");
     assert!(frame.width() > 900.0, "蓝框必须铺满整条地址区，实测 {frame:?}");
     assert!(frame.height() >= 12.0, "蓝框必须包住整条文字行，实测 {frame:?}");
+    assert_active_frame_covers_info(&shapes);
     let selected = shapes.iter().any(|shape| match shape {
         egui::epaint::Shape::Text(t) => t.galley.rows.iter().any(|row| {
             row.visuals

@@ -121,6 +121,11 @@ mod tests {
         "No vault yet — set a master password, or cancel to leave.",
         "Master password", "Wrong master password", "Unlock",
         "Create vault & unlock", "Cancel",
+        // ── 2026-12-01 OneKeys 新建方案模态框（`settings_live_onekeys_modal.rs`）。
+        // 解锁框已随「页脚铜锁不再弹主密码」删除；`Master password:` 仍被
+        // `vault.rs` 的 Authentication 页使用，保留。
+        "Master password:",
+        "Enter a name for the new OneKey.", "Name:", "Create",
         // ── 2026-11-08 视觉基线：Log 子菜单 + Session Settings ▸ Logging ──
         // 菜单三项另由 visit() 自动扫；这里补的是配置页与左树里散落的文案。
         // SSH / Telnet / Tcp 三种协议名中英同形，zh() 返回原文，列进来会假红，
@@ -173,6 +178,8 @@ mod tests {
         // 就在地址栏里露一句英文。
         "Host, user@host, or pick a session", "connect", "Session Properties",
         "Clear Recent", "Enter a host, or an address like ssh://user@host:22.",
+        "Show current session property", "Url", "Connect Time", "Elapsed Time",
+        "Buffer Lines", "Buffer Characters", "Bytes",
         // 工具栏面包屑右端 `>` / `▾` 两颗方形按钮的 hover 文案。
         "Show candidates", "Recent connections",
         "This address has no host name.", "'{raw}' is not a port number (0-65535).",

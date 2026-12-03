@@ -19,6 +19,10 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: C
             draw_detached(ctx, comp);
             return;
         }
+        CompId::SessionPropertyPopover => {
+            draw_session_property(ctx);
+            return;
+        }
         _ => {}
     }
     // 蓝块是截图那一瞬鼠标划过的指向指示（与 hover 同色），夹具定格它以便
@@ -49,6 +53,30 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: C
                     draw_context_rows(win, lang, ui, rows, &mut sink, highlighted);
                 });
         });
+}
+
+/// `ⓘ` 会话属性浮层的夹具：钉死一份数据，走与生产同一个
+/// `shell::draw_session_property`，所以这张图不可能画出「夹具专属」的面板。
+/// 数值取自原版那张照片（14:45:41 / 28 行 / 159 字节），连接时刻取一个固定
+/// Unix 秒——出图因此不随时间漂。
+fn draw_session_property(ctx: &egui::Context) {
+    harness::show_canvas(ctx, |_ui| {});
+    let props = shell::SessionPropertyProps {
+        url: "ssh://windtermer@10.0.0.242:22".to_string(),
+        connected_at: Some(1_700_000_000),
+        elapsed_secs: Some(53_141),
+        buffer_lines: 28,
+        buffer_bytes: 159,
+        anchor: egui::Rect::from_center_size(
+            egui::pos2(60.0, 40.0),
+            egui::vec2(15.5, 15.5),
+        ),
+        lang: term_app::i18n::Lang::En,
+        // 夹具里没有第二次点击：`false` 会让开那一帧的点击算成「点到别处」。
+        just_opened: true,
+    };
+    let mut close = false;
+    shell::draw_session_property(ctx, &props, &mut close);
 }
 
 /// 三个未挂接弹层的夹具：只出图，不进生产路径。

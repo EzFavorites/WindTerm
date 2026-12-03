@@ -487,7 +487,8 @@ impl ScriptSession {
     ///
     /// 与 [`write`](Self::write) 的分工是语义而不是风格：`write("ls\n")` 送的是
     /// 一串字节，`keys(["ls", "enter"])` 送的是「按下这几个键」——后者要知道
-    /// `enter` 是 CR、`F5` 是 `ESC[15~`、方向键要不要按 `DECSET 1` 发 `ESC OA`。
+    /// `enter` 是 CR、`F5` 是 `ESC[15~`、方向键要不要按 `DECSET 1` 发 `ESC OA`、
+    /// 退格与删除按本会话的 `Terminal ▾ Keyboard` 配置发哪一档。
     /// 映射表在 [`term_core::keys`]（与界面那条路是同一份）。
     ///
     /// **整批翻译完才写**：半个按键列表发出去之后才报「第 3 个键不认识」，
@@ -504,9 +505,12 @@ impl ScriptSession {
         } else {
             false
         };
+        // 退格 / 删除的编码来自这条会话的键盘配置（`Terminal ▾ Keyboard`），
+        // 与界面那条路同一个判据：读 `SessionStatus` 里的那份，而不是写死 0 档。
+        let key_policy = self.guard().status().key_policy;
         let mut bytes = String::new();
         for name in names {
-            match term_core::keys::key_bytes(name, app_cursor) {
+            match key_policy.bytes_for(name, app_cursor) {
                 Some(text) => bytes.push_str(&text),
                 None => return Err(PrimitiveError::UnknownKey((*name).to_string())),
             }
@@ -801,7 +805,7 @@ impl ScriptSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::fake_session;
+    use crate::testutil::{fake_session, fake_session_with_key_policy};
     use term_core::grid::GridSnapshot;
 use term_core::session_runtime::{FacetKind, SessionId, WaitError, WaitRegistration};
 
@@ -1164,6 +1168,20 @@ use term_core::session_runtime::{FacetKind, SessionId, WaitError, WaitRegistrati
     }
 
     #[test]
+    fn keys_sends_the_function_keys_the_session_type_prescribes() {
+        // F5 在 xterm 预设里是 `ESC [ 15 ~`（vt220 没有 `kf5`）：脚本侧不持有
+        // 终端类型，按默认档位发。这里钉住的是**功能键也走同一条翻译表**。
+        let (session, manip) = fake_session(2);
+        let s = ScriptSession::new(session);
+        assert_eq!(s.keys(&["f5"]).unwrap(), 5, "F5 是 5 字节序列");
+        assert_eq!(manip.written(), b"\x1b[15~".to_vec());
+        // 整批一次写出：F5 与退格同批，顺序与字节都不许错位。
+        // `written()` 是**累计**的，所以断言的是两段拼接起来的那串。
+        s.keys(&["f5", "backspace"]).unwrap();
+        assert_eq!(manip.written(), b"\x1b[15~\x1b[15~\x7f".to_vec());
+    }
+
+    #[test]
     fn keys_refuses_the_whole_batch_when_one_name_is_unknown() {
         // 半个按键列表发出去之后才报错，会让程序收到一串缺了尾巴的键——
         // 比整批不发更糟，所以先全部翻译再写。
@@ -1182,6 +1200,40 @@ use term_core::session_runtime::{FacetKind, SessionId, WaitError, WaitRegistrati
         let s = ScriptSession::new(session);
         manip.finish();
         assert_eq!(s.keys(&["enter"]).unwrap_err(), PrimitiveError::Closed);
+    }
+    #[test]
+    fn keys_encodes_backspace_and_delete_by_the_session_config() {
+        // 退格 / 删除的编码来自**这条会话**的键盘配置（`Terminal ▾ Keyboard`），
+        // 不是写死的出厂值：同一个键名在三档下发不同的字节。
+        let (session, manip) =
+            fake_session_with_key_policy(1, term_core::keys::KeyPolicy::new(1, 2));
+        let s = ScriptSession::new(session);
+        assert_eq!(s.keys(&["backspace"]).unwrap(), 1, "退格 1 档是单个字节");
+        assert_eq!(manip.written(), vec![0x08]);
+        // `written()` 累计：两枚键发完是 `0x08` 后接 `0x7f`。
+        assert_eq!(s.keys(&["delete"]).unwrap(), 1, "删除 2 档是单个字节");
+        assert_eq!(manip.written(), vec![0x08, 0x7f], "退格 0x08 + 删除 0x7f");
+
+        // 出厂配置与升级前逐字一致：退格 0x7f、删除 `ESC [ 3 ~`。
+        let (session, manip) = fake_session(2);
+        let s = ScriptSession::new(session);
+        s.keys(&["backspace", "delete"]).unwrap();
+        assert_eq!(manip.written(), b"\x7f\x1b[3~".to_vec());
+    }
+
+    #[test]
+    fn keys_ignores_the_config_for_every_other_key() {
+        // 配置只管退格与删除：方向键、功能键、控制字符的字节与档位无关，
+        // 否则每条按键都得先读一遍配置。
+        let (session, manip) =
+            fake_session_with_key_policy(3, term_core::keys::KeyPolicy::new(1, 2));
+        let s = ScriptSession::new(session);
+        s.keys(&["enter", "up", "f5", "ctrl+c"]).unwrap();
+        assert_eq!(
+            manip.written(),
+            b"\r\x1b[A\x1b[15~\x03".to_vec(),
+            "退格 / 删除以外的一切与配置无关"
+        );
     }
 
     // ── wait_idle：等「安静」而不是等一个事实 ───────────────────────────

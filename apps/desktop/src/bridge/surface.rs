@@ -178,9 +178,12 @@ impl DeskSurface {
             }
             "keys" => {
                 let names = required_string_array(params, "keys")?;
-                key_bytes(&names, false)?;
+                // 校验键名用出厂配置：退格 / 删除在任何一档都在键名表里，
+                // 认不认得出与配置无关；这次校验时还**没有**会话可查。
+                key_bytes(&names, term_core::keys::KeyPolicy::default(), false)?;
                 let (session, tab) = self.resolve(params)?;
-                let bytes = key_bytes(&names, self.app_cursor_keys(tab, &names))?;
+                let bytes =
+                    key_bytes(&names, self.key_policy(tab), self.app_cursor_keys(tab, &names))?;
                 self.send_granted(tab, &session, &bytes, grant, true)
             }
             // 非写动词本来就不进仲裁器，直接落到唯一的动词实现。
@@ -407,12 +410,14 @@ impl DeskSurface {
         let names = required_string_array(params, "keys")?;
         // 先用「非 application cursor」翻一遍，只为了**校验键名**：认不出的键名
         // 是客户端 bug，与「会话在不在」无关，不该被 not_found 挡住。方向键在
-        // 两种模式下都在键名表里，所以这一遍不会误判。
-        key_bytes(&names, false)?;
+        // 两种模式下都在键名表里，退格 / 删除在任何一档也在，所以这一遍用出厂
+        // 配置也不会误判。
+        key_bytes(&names, term_core::keys::KeyPolicy::default(), false)?;
         let (session, tab) = self.resolve(params)?;
         // 方向键的编码取决于会话当前的 `DECSET 1`；其余键名与终端状态无关。
         // 只在真的出现方向键时问一次屏幕，避免每次按键都多一次往返。
-        let bytes = key_bytes(&names, self.app_cursor_keys(tab, &names))?;
+        let bytes =
+            key_bytes(&names, self.key_policy(tab), self.app_cursor_keys(tab, &names))?;
         let exclusive = optional_bool(params, "exclusive")?.unwrap_or(false);
         let source = "api:keys";
         let grant = self.arbitrate_write(tab, source, exclusive)?;
@@ -420,6 +425,18 @@ impl DeskSurface {
         let key = arbiter_session(&self.pool, tab);
         self.arbiter.lock().unwrap_or_else(|e| e.into_inner()).release(key, source);
         result
+    }
+
+    /// 这条会话的键盘配置（退格 / 删除发哪一档）。
+    ///
+    /// 配置在会话**开起来时**从 `SessionConfig` 抄进 `SessionStatus`，所以这里
+    /// 现读就是会话页那两项的值。池里查不到状态只可能是会话不在册，退回出厂
+    /// 配置（退格 0x7f / 删除 `ESC [ 3 ~`）。
+    fn key_policy(&self, tab: SessionId) -> term_core::keys::KeyPolicy {
+        self.pool
+            .status(tab)
+            .map(|status| status.key_policy)
+            .unwrap_or_default()
     }
 
     /// 这条会话是否处于 `DECSET 1`（application cursor keys）模式。

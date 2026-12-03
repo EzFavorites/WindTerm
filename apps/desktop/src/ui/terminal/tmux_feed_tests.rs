@@ -28,6 +28,7 @@ fn bare_tab() -> Tab {
         // 两条标签同为 1 会撞号（都解析到 0 号），「切到第 2 条」就验不出来了。
         identity: super::setup::mint_tab_identity(),
         config: term_core::session::SessionConfig::new(term_core::session::Protocol::Shell),
+        term_type: term_core::term_type::TerminalType::Xterm256,
         snapshot: term_core::grid::GridSnapshot::empty(80, 24),
         screen: None,
         view: term_core::grid::ScreenImage::blank(80, 0, 0..24),
@@ -59,6 +60,7 @@ fn bare_tab() -> Tab {
         triggers: term_core::automation::Evaluator::new(),
         pending_intents: Vec::new(),
         last_output_secs: None,
+        connected_at: None,
         was_live: false,
         just_connected: false,
         auto_reconnect_at: None,

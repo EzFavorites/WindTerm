@@ -143,8 +143,8 @@ use super::*;
     fn cache_hit_does_not_rebuild() {
         let mut cache = LineCache::default();
         let cells = row("hello world");
-        let first = cache.line(0, &cells).clone();
-        let second = cache.line(0, &cells).clone();
+        let first = cache.line(0, 0, &cells).clone();
+        let second = cache.line(0, 0, &cells).clone();
         assert_eq!(first.key, second.key);
         assert_eq!(first.spans, second.spans);
     }
@@ -152,8 +152,8 @@ use super::*;
     #[test]
     fn cache_invalidates_when_the_row_changes() {
         let mut cache = LineCache::default();
-        let a = cache.line(0, &row("hello")).clone();
-        let b = cache.line(0, &row("world")).clone();
+        let a = cache.line(0, 0, &row("hello")).clone();
+        let b = cache.line(0, 0, &row("world")).clone();
         assert_ne!(a.key, b.key);
         assert_eq!(b.spans[0].text, "world");
     }
@@ -165,13 +165,117 @@ use super::*;
         let mut calls = 0usize;
         for r in 0..24 {
             let cells = row(&"hello world ".repeat(6));
-            let line = cache.line(r, &cells);
+            let line = cache.line(r as i64, 0, &cells);
             calls += line.spans.len() + line.bg_runs.len();
         }
         // 12 个单词/行 × 24 行 = 288 次文字调用，背景 0 次。
         assert_eq!(calls, 288);
         assert!(calls < 1920 / 4, "合批后调用数应显著低于逐 cell 绘制");
     }
+
+    /// 探针（Fix 2 版本）：键是**内容行 + 段起点**。静止帧后滚动一档（视口上移
+    /// 一行），重叠的 23 行内容行号不变 → 全命中；只有新滚进来的那一行是
+    /// 全新键 → 恰 1 次 miss。这正是「改后滚动帧 miss ≈ 0（而非改前的 ≈ rows）」
+    /// 的验收判据：整屏不再重排，只有真正新出现的行重建。
+    #[test]
+    fn probe_scroll_misses_are_only_the_newly_revealed_row() {
+        let mut cache = LineCache::default();
+        // 内容行 0..24 各一行内容（绝对行号 = 内容行号）。
+        let mut screen: Vec<Vec<Cell>> = Vec::new();
+        for r in 0..24 {
+            screen.push(row(&format!("line {r} content here")));
+        }
+        // 帧 1（静止）：视口 [0,24)，屏幕位置 i 显示内容行 i。
+        cache.begin_frame();
+        for i in 0..24 {
+            let _ = cache.line(i as i64, 0, &screen[i]);
+        }
+        let (_, base_misses) = cache.probe_stats();
+        // 帧 2（上滚一行）：视口 [-1,23)，屏幕位置 i 显示内容行 i-1。
+        // 重叠行 i>=1：内容行 i-1，内容 = screen[i-1]（与帧 1 同键同内容 → 命中）。
+        cache.begin_frame();
+        for i in 1..24 {
+            let _ = cache.line(i as i64 - 1, 0, &screen[i - 1]);
+        }
+        // 新滚进来的行：内容行 -1，全新键（此前从未渲染过）。
+        let _ = cache.line(-1, 0, &row("newer older line"));
+        let (_, after_misses) = cache.probe_stats();
+        let scroll_misses = after_misses - base_misses;
+        // 改后：23 行重叠全命中，只有 1 行新进 → miss 恰为 1。
+        assert_eq!(scroll_misses, 1, "滚动一帧只重建新滚进的那一行");
+    }
+    /// 不退化已有行为：**静止帧**（内容不变、行号不变）跨 `begin_frame` 不重排
+    /// ——每一行都命中缓存，miss 恒 0。
+    #[test]
+    fn static_frame_does_not_rebuild() {
+        let mut cache = LineCache::default();
+        cache.begin_frame();
+        for r in 0..24 {
+            let _ = cache.line(r as i64, 0, &row(&format!("static {r}")));
+        }
+        let (_, base_misses) = cache.probe_stats();
+        // 第二帧：完全相同的键与内容。
+        cache.begin_frame();
+        for r in 0..24 {
+            let _ = cache.line(r as i64, 0, &row(&format!("static {r}")));
+        }
+        let (_, after_misses) = cache.probe_stats();
+        assert_eq!(after_misses, base_misses, "静止帧不许重建任何一行");
+    }
+
+    /// 软折续段：同一逻辑行折成两段（start_col 0 / 40），两段各自缓存、
+    /// 互不串键——第 2 段不能命中第 1 段的 spans。
+    #[test]
+    fn segments_with_distinct_start_col_are_cached_separately() {
+        let mut cache = LineCache::default();
+        cache.begin_frame();
+        let line_cells = row(&"a".repeat(80));
+        let first = cache.line(7, 0, &line_cells[0..40]).clone();
+        let second = cache.line(7, 40, &line_cells[40..80]).clone();
+        assert_eq!(first.spans[0].col, 0);
+        assert_eq!(second.spans[0].col, 0, "段内列从 0 起");
+        // 同键同段再读命中。
+        let (before_hits, _) = cache.probe_stats();
+        let _ = cache.line(7, 40, &line_cells[40..80]);
+        let (after_hits, _) = cache.probe_stats();
+        assert_eq!(after_hits, before_hits + 1, "同段同内容命中");
+    }
+
+    #[test]
+    fn begin_frame_evicts_stale_rows_after_scroll() {
+        let mut cache = LineCache::default();
+        cache.begin_frame();
+        for r in 0..3 {
+            let _ = cache.line(r as i64, 0, &row(&format!("row {r}")));
+        }
+        // 下一帧：窗口滚走一行（行 0 不再可见）。begin_frame 后行 0 被淘汰。
+        cache.begin_frame();
+        for r in 1..4 {
+            let _ = cache.line(r as i64, 0, &row(&format!("row {r}")));
+        }
+        // 再下一帧：行 0 在上一帧没被触摸，begin_frame 必须把它从缓存里淘汰。
+        cache.begin_frame();
+        let (before_hits, before_misses) = cache.probe_stats();
+        let _ = cache.line(0, 0, &row("row 0"));
+        let (_, after_misses) = cache.probe_stats();
+        assert_eq!(after_misses, before_misses + 1, "滚走的行必须被淘汰、重读即 miss");
+        let _ = before_hits;
+    }
+
+    #[test]
+    fn clear_wipes_everything() {
+        let mut cache = LineCache::default();
+        cache.begin_frame();
+        let _ = cache.line(3, 0, &row("hello"));
+        cache.clear();
+        cache.begin_frame();
+        let (before_hits, before_misses) = cache.probe_stats();
+        let _ = cache.line(3, 0, &row("hello"));
+        let (_, after_misses) = cache.probe_stats();
+        assert_eq!(after_misses, before_misses + 1, "clear 后同内容同键也重新构建");
+        let _ = before_hits;
+    }
+
 
     #[test]
     fn alternate_row_background_shades_odd_absolute_rows_only() {
@@ -213,3 +317,4 @@ use super::*;
             assert!(c.r() <= c.a() && c.g() <= c.a() && c.b() <= c.a());
         }
     }
+

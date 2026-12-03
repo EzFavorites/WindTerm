@@ -185,18 +185,21 @@ pub(super) fn paint(
     let history = history as usize;
     let tr = track_rect(layout);
     let st = viewport.scroll_top(history as u64);
+    // 轨道先铺一层**不透明**底色（匹配终端深色背景）：这条竖带压在正文之上，
+    // 不铺底就会透出底下的 `a`/空格，看起来轨道里深浅不一、内容被切断。
+    painter.rect_filled(tr, 0.0, egui::Color32::from_gray(30));
     let thumb = thumb_rect(tr, rows, history, st);
     // 常态中灰；hover 时提亮（指向指示色，真实 hover 才出现）。
     let hovered = painter
         .ctx()
         .pointer_interact_pos()
         .is_some_and(|p| tr.contains(p));
-    let color = if hovered {
+    let thumb_color = if hovered {
         egui::Color32::from_gray(200)
     } else {
         egui::Color32::from_gray(140)
     };
-    painter.rect_filled(thumb, 0.0, color);
+    painter.rect_filled(thumb, 0.0, thumb_color);
 }
 
 #[cfg(test)]

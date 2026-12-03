@@ -279,6 +279,67 @@ fn a_bridge_session_flows_from_open_to_close_over_jsonrpc() {
     assert_eq!(after["sessions"], json!([]));
 }
 
+
+#[test]
+fn the_bridge_encodes_backspace_by_the_session_config() {
+    // 桥接 `keys` 的退格 / 删除按**这条会话**的键盘配置编码，与界面 / 脚本
+    // 两条路同一判据（配置开会话时进 `SessionStatus`，动词现读）。
+    let pool = Arc::new(SessionPool::new());
+    let surface = PoolSurface::new(Arc::clone(&pool));
+    let opened = ok(call(
+        &surface,
+        1,
+        "session_open",
+        json!({
+            "name": "keys-config",
+            "backspace_sends": 1,
+            "delete_sends": 2,
+        }),
+    ));
+    let session = opened["name"].as_str().expect("name 是字符串").to_string();
+    let id = pool.resolve(&session).expect("刚开的会话必须能按名字寻址");
+
+    // 配置确实进了会话状态——脚本与桥接都从这里读，这里钉住读取点。
+    let status = pool.status(id).expect("会话在册就有状态");
+    assert_eq!(status.key_policy.backspace_sends, 1);
+    assert_eq!(status.key_policy.delete_sends, 2);
+
+    // 退格 1 档与删除 2 档都是**单个字节**：出厂配置里删除是 4 字节的
+    // `ESC [ 3 ~`，所以这个字节数只可能是配置生效的结果。
+    let pressed = ok(call(
+        &surface,
+        2,
+        "keys",
+        json!({ "session": session, "keys": ["backspace", "delete"] }),
+    ));
+    assert_eq!(pressed["written"], true);
+    assert_eq!(pressed["bytes"], 2, "退格 0x08 + 删除 0x7f，各 1 字节：{pressed}");
+    assert!(pool.close(id), "清理会话");
+}
+
+#[test]
+fn a_bridge_session_uses_the_factory_key_config_by_default() {
+    // 没配键盘配置的会话走出厂档位（退格 0x7f + 删除 `ESC [ 3 ~` = 5 字节），
+    // 与升级前逐字一致。
+    let pool = Arc::new(SessionPool::new());
+    let surface = PoolSurface::new(Arc::clone(&pool));
+    let opened = ok(call(
+        &surface,
+        1,
+        "session_open",
+        json!({ "name": "keys-default" }),
+    ));
+    let session = opened["name"].as_str().expect("name 是字符串").to_string();
+    let pressed = ok(call(
+        &surface,
+        2,
+        "keys",
+        json!({ "session": session, "keys": ["backspace", "delete"] }),
+    ));
+    assert_eq!(pressed["bytes"], 5, "出厂档位：1 + 4 字节：{pressed}");
+    let id = pool.resolve(&session).expect("刚开的会话必须能按名字寻址");
+    assert!(pool.close(id), "清理会话");
+}
 #[test]
 fn an_external_python_script_completes_the_same_flow_over_stdio() {
     let dir = std::env::temp_dir().join(format!("term-bridge-e2e-{}", std::process::id()));

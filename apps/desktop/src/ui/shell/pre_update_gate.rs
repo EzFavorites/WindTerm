@@ -105,12 +105,17 @@ fn should_eat(modal: bool, whitelisted: bool) -> bool {
 /// 所以清单按「有 TextEdit 或自定义键盘契约」逐项列全，而不是按 `DialogId` 猜。
 fn keyboard_whitelist(win: &TerminalWindow) -> bool {
     let v = &win.view;
+    // 与 `dialogs/shortcuts.rs` 的 `overlay_open` **同源**：`show_shortcuts` /
+    // `show_tmux` 这两个浮层既吃键盘（在 `overlay_open` 里），又带自己的
+    // `TextEdit`（快捷键重绑 / tmux 改名与发送），所以必须同时留在白名单——
+    // 否则它们的 ↑/↓/打字会在事件层被 `eat_modal_keys` 吞掉，pane 无从感知。
     v.show_settings
         || v.show_new_session
         || v.show_triggers
         || v.show_onekeys
         || v.show_quick_commands
         || v.show_shortcuts
+        || v.show_tmux
         || v.show_log_settings
         || v.show_preview
         || v.show_profile_choice
@@ -124,6 +129,10 @@ fn keyboard_whitelist(win: &TerminalWindow) -> bool {
         || win.script_editor.is_some()
         || win.onekeys_edit.as_ref().is_some_and(|e| e.new_scheme_modal)
 }
+
+#[cfg(test)]
+#[path = "pre_update_gate_focus_tests.rs"]
+mod pre_update_gate_focus_tests;
 
 #[cfg(test)]
 mod tests {

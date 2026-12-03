@@ -115,8 +115,13 @@ fn view_check_rows_are_wired_and_read_live_state() {
             "{} 的派发与勾选必须是同一条命令",
             r.label
         );
-        // 夹具字面量只描述基线那一瞬，真值必须来自 live（此处是无标签出厂态）。
-        assert!(!live_check(&win, id), "{id} 出厂态应是空框");
+        // 夹具字面量只描述基线那一瞬，真值必须来自 live。折返钩子（软换行符号）
+        // 原版**默认可见**，出厂即勾选；另两项出厂空框。
+        if format!("{id:?}").contains("WrapSymbols") {
+            assert!(live_check(&win, id), "{id} 折返钩子原版默认可见（出厂勾选）");
+        } else {
+            assert!(!live_check(&win, id), "{id} 出厂态应是空框");
+        }
         let (state, why) = crate::ui::shell::action_state(&win, id);
         assert_eq!(state, MenuRowState::Enabled);
         assert_ne!(why, "Not wired (placeholder)", "{id} 已接线，不能再这么骗人");

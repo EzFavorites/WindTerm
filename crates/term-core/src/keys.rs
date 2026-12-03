@@ -24,13 +24,12 @@
 //! `pgup`/`pageup`…），不做「猜你想按哪个键」——认不出来就报错，由调用方
 //! 改键名。静默丢弃一个键名会让脚本在后面某一步等一个永远不会来的提示。
 
-use crate::vt::{arrow_bytes_for, Arrow};
-
+use crate::term_type::TerminalType;
 /// 这个键名是不是方向键（决定要不要问 `DECSET 1`）。
 ///
 /// 调用方（桥接、脚本）据此决定「一次按键要不要多取一次屏幕」。
 pub fn is_arrow(name: &str) -> bool {
-    matches!(normalize(name).as_str(), "up" | "down" | "left" | "right")
+    matches!(normalize_name(name).as_str(), "up" | "down" | "left" | "right")
 }
 
 /// `Session ▾ Keyboard ▸ Backspace sends:` 的三种编码。
@@ -55,6 +54,37 @@ pub fn delete_bytes(mode: usize) -> &'static str {
         1 => "\x08",
         2 => "\x7f",
         _ => "\x1b[3~",
+    }
+}
+
+/// 一条会话的键盘配置：`Terminal ▾ Keyboard` 上 Backspace / Delete 两项的下标。
+///
+/// 会话**开起来时**就固定下来（监管者线程从 `SessionConfig` 抄一份放进
+/// `SessionStatus`），脚本与桥接的按键路径靠它取到这两项——它们手里只有
+/// `dyn Session`，拿不到 `SessionConfig` 本体。下标越界照旧回落 0 档，
+/// 与设置页存的下标口径一致（见 [`backspace_bytes`]）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyPolicy {
+    pub backspace_sends: usize,
+    pub delete_sends: usize,
+}
+
+impl KeyPolicy {
+    pub fn new(backspace_sends: usize, delete_sends: usize) -> Self {
+        Self {
+            backspace_sends,
+            delete_sends,
+        }
+    }
+
+    /// 按本会话的配置编码一个键名。见 [`key_bytes_with_config`]。
+    pub fn bytes_for(self, name: &str, application_cursor_keys: bool) -> Option<String> {
+        key_bytes_with_config(
+            name,
+            application_cursor_keys,
+            self.backspace_sends,
+            self.delete_sends,
+        )
     }
 }
 
@@ -168,18 +198,56 @@ pub fn text_bytes_for_modifiers(
     }
 }
 
-/// 键名 → 字节。认不出来返回 `None`（调用方报参数错，不要静默发空串）。
+/// 键名 → 字节（**默认键盘配置**档）。认不出来返回 `None`（调用方报参数错，
+/// 不要静默发空串）。
 ///
 /// `application_cursor_keys` 只影响方向键，其余键名照旧。
+///
+/// 本函数是**默认类型**（`Xterm256`，与 `config::DEFAULT_TERM` 一致）的档位：
+/// `keymap::key_bytes_for` 按类型给出同一枚键的字节，这里固定取 xterm 那一档。
+/// 脚本 / 桥接不持有终端类型，所以走 xterm 这档；界面按真实类型走 `keymap`。
+///
+/// 修饰键组合（`ctrl+x` / `alt+x`）留在本函数：它不属于任何一个终端类型的
+/// 预设，`TerminalType` 不改变控制字符的编码。
+///
+/// backspace / delete 不读会话键盘配置（`backspace_sends` / `delete_sends`），
+/// 两档都按 0 档（Automatic）编码。要按配置编码走
+/// [`key_bytes_with_config`]——界面 / 脚本 / 桥接三条按键路径的共同入口。
 pub fn key_bytes(name: &str, application_cursor_keys: bool) -> Option<String> {
-    let name = normalize(name);
-    if let Some(fixed) = fixed(&name) {
-        return Some(fixed.to_string());
+    key_bytes_with_config(name, application_cursor_keys, 0, 0)
+}
+
+/// 键名 → 字节，**带会话键盘配置**。
+///
+/// `backspace_sends` / `delete_sends` 是 `Terminal ▾ Keyboard` 上那两项的下标，
+/// 覆盖 `keymap` 表里 backspace / delete 的预设字节——那是「用户想让它发什么」，
+/// 与会话的终端类型无关。界面（`pane_keys::key_bytes`）走的正是这一层；
+/// 脚本 / 桥接过去各自写死 0 档，同一个会话里「界面按退格发 0x08、脚本按退格发
+/// 0x7f」，程序侧收到的是两个不同的键。
+///
+/// 其余参数与 [`key_bytes`](Self::key_bytes) 相同：类型档位固定 xterm，
+/// 修饰键组合照旧在本层解决。
+pub fn key_bytes_with_config(
+    name: &str,
+    application_cursor_keys: bool,
+    backspace_sends: usize,
+    delete_sends: usize,
+) -> Option<String> {
+    let normalized = normalize_name(name);
+    match normalized.as_str() {
+        "backspace" | "bs" => return Some(backspace_bytes(backspace_sends).to_string()),
+        "delete" | "del" => return Some(delete_bytes(delete_sends).to_string()),
+        _ => {}
     }
-    if let Some(arrow) = arrow_of(&name) {
-        return Some(arrow_bytes_for(arrow, application_cursor_keys).to_string());
+    if let Some(bytes) = crate::keymap::key_bytes_for(
+        TerminalType::Xterm256,
+        &normalized,
+        application_cursor_keys,
+        false,
+    ) {
+        return Some(bytes);
     }
-    control(&name).or_else(|| alt(&name))
+    control(&normalized).or_else(|| alt(&normalized))
 }
 
 /// 全部可用的键名（报错文案用）。刻意写成一行可读的清单，不是机器清单：
@@ -187,7 +255,9 @@ pub fn key_bytes(name: &str, application_cursor_keys: bool) -> Option<String> {
 pub fn known_names() -> &'static str {
     "enter / tab / space / esc / backspace / delete / insert / home / end / \
      pageup / pagedown / up / down / left / right / f1..f12 / shift+tab / \
-     ctrl+a..ctrl+z（含 ctrl+space ctrl+[ ctrl+\\ ctrl+] ctrl+^ ctrl+_）/ alt+<单字符>"
+     keypad 0..9 / keypad+ / keypad- / keypad* / keypad/ / keypad. / keypad, / \
+     keypadenter / ctrl+a..ctrl+z（含 ctrl+space ctrl+[ ctrl+\\ ctrl+] ctrl+^ ctrl+_）/ \
+     alt+<单字符>"
 }
 
 /// 小写 + 分隔符归一（`-`/`_`/`+` → `+`）+ 去空白。
@@ -195,7 +265,7 @@ pub fn known_names() -> &'static str {
 /// 只归一**分隔符**，不动别的字符：`ctrl++` 这种写不出来，`alt++` 要按 `+` 键
 /// 本身——归一之后剩 `alt+` 再加一个 `+`，所以 `alt++` 里的第二个 `+` 会被
 /// 当成键值本身（见 [`alt`]），不会变成一个空键名。
-fn normalize(name: &str) -> String {
+pub(crate) fn normalize_name(name: &str) -> String {
     let lowered = name.trim().to_ascii_lowercase();
     let mut out = String::with_capacity(lowered.len());
     for ch in lowered.chars() {
@@ -207,50 +277,6 @@ fn normalize(name: &str) -> String {
     out
 }
 
-/// 与终端状态无关的固定键。
-fn fixed(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "enter" | "return" | "cr" => "\r",
-        "tab" => "\t",
-        "shift+tab" | "backtab" => "\x1b[Z",
-        "space" => " ",
-        "esc" | "escape" => "\x1b",
-        // 退格键发 DEL 而不是 BS：xterm / Linux 控制台 / 所有 readline 用法
-        // 都按 0x7f 理解 `Backspace`；发 0x08 会变成 ^H 插入。
-        "backspace" | "bs" => "\x7f",
-        "delete" | "del" => "\x1b[3~",
-        "insert" | "ins" => "\x1b[2~",
-        "home" => "\x1b[H",
-        "end" => "\x1b[F",
-        "pageup" | "pgup" | "prior" => "\x1b[5~",
-        "pagedown" | "pgdn" | "next" => "\x1b[6~",
-        // F1..F4 走 SS3（`ESC O x`），F5 起走 CSI（`ESC [ nn ~`）——
-        // 这是 xterm 的既有约定，不是随意分配。
-        "f1" => "\x1bOP",
-        "f2" => "\x1bOQ",
-        "f3" => "\x1bOR",
-        "f4" => "\x1bOS",
-        "f5" => "\x1b[15~",
-        "f6" => "\x1b[17~",
-        "f7" => "\x1b[18~",
-        "f8" => "\x1b[19~",
-        "f9" => "\x1b[20~",
-        "f10" => "\x1b[21~",
-        "f11" => "\x1b[23~",
-        "f12" => "\x1b[24~",
-        _ => return None,
-    })
-}
-
-fn arrow_of(name: &str) -> Option<Arrow> {
-    Some(match name {
-        "up" => Arrow::Up,
-        "down" => Arrow::Down,
-        "left" => Arrow::Left,
-        "right" => Arrow::Right,
-        _ => return None,
-    })
-}
 
 /// `ctrl+<键>` → C0 控制字符（`ctrl+a` = 0x01 … `ctrl+z` = 0x1a）。
 ///
@@ -350,6 +376,76 @@ mod tests {
         // 手改配置写了越界值：与 0 档同，不猜、不 panic。
         assert_eq!(backspace_bytes(9), "\x7f");
         assert_eq!(delete_bytes(9), "\x1b[3~");
+    }
+
+    #[test]
+    fn backspace_and_delete_follow_the_session_config() {
+        // 三档逐字钉死：0 档 = 出厂（退格 0x7f / 删除 `ESC [ 3 ~`），
+        // 1 档都是 0x08，2 档互相交换。
+        for (backspace, delete, bs, del) in [
+            (0usize, 0usize, "\x7f", "\x1b[3~"),
+            (0usize, 1usize, "\x7f", "\x08"),
+            (0usize, 2usize, "\x7f", "\x7f"),
+            (1usize, 0usize, "\x08", "\x1b[3~"),
+            (2usize, 0usize, "\x1b[3~", "\x1b[3~"),
+        ] {
+            assert_eq!(
+                key_bytes_with_config("backspace", false, backspace, delete).as_deref(),
+                Some(bs),
+                "退格 {backspace} 档 / 删除 {delete} 档"
+            );
+            assert_eq!(
+                key_bytes_with_config("delete", false, backspace, delete).as_deref(),
+                Some(del),
+                "删除 {backspace} 档 / 删除 {delete} 档"
+            );
+        }
+        // 别名与大小写分隔符口径一致：`BS` / `Del` 也吃配置。
+        assert_eq!(
+            key_bytes_with_config("BS", false, 1, 0).as_deref(),
+            Some("\x08")
+        );
+        assert_eq!(
+            key_bytes_with_config("DEL", false, 0, 2).as_deref(),
+            Some("\x7f")
+        );
+        // 旧入口仍按出厂配置：不读配置，行为与升级前逐字一致。
+        assert_eq!(key_bytes("backspace", false).as_deref(), Some("\x7f"));
+        assert_eq!(key_bytes("delete", false).as_deref(), Some("\x1b[3~"));
+        // 越界值回落 0 档，与设置页口径一致。
+        assert_eq!(
+            key_bytes_with_config("backspace", false, 9, 9).as_deref(),
+            Some("\x7f")
+        );
+        // 配置只管退格与删除：方向键照旧受 DECSET 1 管，其余键名两档无关。
+        assert_eq!(
+            key_bytes_with_config("up", true, 1, 2).as_deref(),
+            Some("\x1bOA")
+        );
+        for name in ["enter", "tab", "esc", "f5", "ctrl+c"] {
+            assert_eq!(
+                key_bytes_with_config(name, false, 2, 2),
+                key_bytes_with_config(name, false, 0, 0),
+                "{name} 不该受键盘配置影响"
+            );
+        }
+    }
+
+    #[test]
+    fn the_key_policy_covers_a_single_session() {
+        let policy = KeyPolicy::new(1, 2);
+        assert_eq!(policy.bytes_for("backspace", false).as_deref(), Some("\x08"));
+        assert_eq!(policy.bytes_for("delete", false).as_deref(), Some("\x7f"));
+        // 出厂配置 = 升级前的行为。
+        let factory = KeyPolicy::default();
+        assert_eq!(
+            factory.bytes_for("backspace", false).as_deref(),
+            Some("\x7f")
+        );
+        assert_eq!(factory.bytes_for("delete", false).as_deref(), Some("\x1b[3~"));
+        // 认不出的键名照旧 `None`（调用方报参数错）。
+        assert_eq!(policy.bytes_for("f13", false), None);
+        assert_eq!(policy.bytes_for("ctrl+enter", false), None);
     }
 
     #[test]

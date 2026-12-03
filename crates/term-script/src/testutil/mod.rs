@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use term_core::grid::{Cell, GridSnapshot};
 use term_core::session::OpenRequest;
 use term_core::session_runtime::{
-    FacetKind, OutputReader, Session, SessionId, SessionState, WaitError, WaitMatch,
-    WaitRegistration,
+    FacetKind, OutputReader, Session, SessionId, SessionState, SessionStatus, WaitError,
+    WaitMatch, WaitRegistration,
 };
 
 use crate::human::{Answer, Ask, AskError, HumanChannel, MessageButton, PickFile};
@@ -68,6 +68,11 @@ impl FakeCore {
 struct FakeSession {
     core: Arc<FakeCore>,
     id: SessionId,
+    /// 这条会话的键盘配置（退格 / 删除发哪一档）。
+    ///
+    /// 真会话里这一份是监管者线程从 `SessionConfig` 抄进 `SessionStatus` 的；
+    /// 假会话由夹具直接给，于是 `keys()` 的按键路径能按配置验字节。
+    key_policy: term_core::keys::KeyPolicy,
 }
 
 /// 测试操纵器：推输出、读写字节、置屏幕、结束会话。
@@ -122,11 +127,22 @@ impl Manip {
 }
 
 /// 造一对「假会话 + 操纵器」：句柄喂给 [`crate::session::ScriptSession`]。
+/// 键盘配置取出厂值（退格 0x7f / 删除 `ESC [ 3 ~`）。
 pub fn fake_session(id: SessionId) -> (Arc<Mutex<dyn Session>>, Manip) {
+    fake_session_with_key_policy(id, term_core::keys::KeyPolicy::default())
+}
+
+/// [`fake_session`] 的键盘配置版：按配置编码按键的按键路径用例需要它
+/// （真会话里这一份来自监管者线程抄进 `SessionStatus` 的 `SessionConfig`）。
+pub fn fake_session_with_key_policy(
+    id: SessionId,
+    key_policy: term_core::keys::KeyPolicy,
+) -> (Arc<Mutex<dyn Session>>, Manip) {
     let core = FakeCore::new();
     let session: Arc<Mutex<dyn Session>> = Arc::new(Mutex::new(FakeSession {
         core: core.clone(),
         id,
+        key_policy,
     }));
     (session, Manip { core })
 }
@@ -167,6 +183,14 @@ impl Session for FakeSession {
         } else {
             SessionState::Alive
         }
+    }
+
+    /// 键盘配置随状态走：脚本侧 `keys()` 按本会话的配置编码退格 / 删除。
+    fn status(&self) -> SessionStatus {
+        let mut status = SessionStatus::default();
+        status.alive = matches!(self.state(), SessionState::Alive);
+        status.key_policy = self.key_policy;
+        status
     }
 
     fn facets(&self) -> Vec<FacetKind> {

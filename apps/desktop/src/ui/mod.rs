@@ -104,7 +104,7 @@ use term_app::action::{reduce, Action}; use term_app::capability;
 use term_app::dock::{DockZone, PanelId}; use term_app::find::{self, current_index}; use term_app::log::LogAction;
 use term_app::menu::{menus, BarGlyph, DockItem, Item, BAR_TOOLS, DOCK_ITEMS}; use term_app::selection::{line_span_at, word_at_with, Cmd, Op, Pos, Selection, Selections}; use term_app::viewport::Viewport; use term_core::grid::{Rgb, GridSnapshot, ScreenImage};
 use term_core::session::{AuthMethod, Protocol, SessionConfig}; use term_core::session_runtime::SessionId;
-use term_core::theme::Palette; use term_core::vt::{arrow_bytes_for, paste_bytes_for, Arrow};
+use term_core::theme::Palette; use term_core::vt::paste_bytes_for;
 
 /// Cell padding around the grid, in points.
 const GRID_PAD: f32 = 4.0;
@@ -386,6 +386,14 @@ pub struct TerminalWindow {
     /// 混成一份的下场：在面板里中键粘贴一次，主区那一帧就把旗子取走并抢走焦点，
     /// 下一次敲键盘进的是主区而不是面板——而粘贴的文字属于面板。
     restore_focus_shell: bool,
+    /// 终端 pane 上一帧画出的 focusable 控件 id。`handle_global_shortcuts`
+    /// 在帧首（`pre_update_gate`）判断「终端此刻有没有键盘焦点」用的就是它：
+    /// egui 的方向键焦点跳转与 `Text.LineUp`/`Text.LineDown` 这两条出厂绑定
+    /// 都不许在终端有焦点时抢走方向键——按 ↑ 的那一帧，全局快捷键先跑
+    /// （`pane.rs` 的键盘块在后），若它把 `Up` 匹配成 `Text.LineUp` 并 eat 掉，
+    /// 方向键就到不了 PTY。存 id 而不是 bool：同一窗口里有分屏与 Shell 面板
+    /// 多个 surface，只有**正持有焦点**的那一个才算「终端有焦点」。
+    pane_focus_id: Option<egui::Id>,
     /// R4：Find 输入框的编辑缓冲（控件状态，不是领域状态）。
     ///
     /// 为什么不能每帧用临时 `String` 喂 `TextEdit`：输入法的预编辑文本是写进
@@ -698,6 +706,9 @@ pub struct TerminalWindow {
     /// （`recent`）与一条待显示的报错文案——`ViewState` 只装领域语义，装不下
     /// 矩形与文案（同 `find_input` / `palette_input` 的分界）。
     address: address::AddressBar,
+    /// 工具栏 `ⓘ` 的会话属性浮层。与 `address` 同类投影态：只记会话身份与
+    /// 图标锚点，内容每帧从 tab 现算；整窗一份，点别的 `ⓘ` 即切换过去。
+    session_property: Option<shell::SessionPropertyState>,
     /// D6：首次启动引导的状态（页号 / 探测到的主机 / 勾选位 / 提示语）。
     ///
     /// 同样不进 `ViewState`：它带着一串 `DetectedHost`（会话名 + 目标 + 来源
@@ -743,6 +754,13 @@ pub use tab::Tab;
 
 impl TerminalWindow {
     pub fn draw(&mut self, ctx: &egui::Context) {
+        // 字形缓存世代淘汰：一帧一次，在画任何 pane 之前。两分缓存
+        // （主区 / Shell 面板）各清上一帧没被触摸的键——滚动一档后不再见的
+        // 旧行被回收，缓存不无限增长；本帧要画的键随后由 `paint_rows` 标
+        // `touched`。放在帧首而不是 `draw_tab` 里：分屏时一块缓存被多个 pane
+        // 共用，每 pane 清一次会把其它 pane 本帧已见的键误清。
+        self.term_view.begin_frame();
+        self.term_view_shell.begin_frame();
         // L1/L3：提示条**第一个画**。`main.rs` 用 `catch_unwind` 包着整个 `draw`，
         // panic 之后本帧剩下的一半不会执行——画在最后就等于「崩了永远看不到为什么」。
         // 它是前景浮层，先画也压在上面。
@@ -1027,6 +1045,12 @@ impl TerminalWindow {
         self.flush_pending_dock_cmds();
         self.finish_dock_drag(ctx, bounds);
 
+        // ：传输进度行。声明在 `CentralPanel` **之前**：它切走终端底部一行，
+        // 而不是覆盖——PTY 上报的 `rows` 与屏幕上真能看见的行数一致，终端
+        // 底部一行不再被进度条盖住。过去声明在之后，进度条压住终端末行而
+        // 该行仍算进 `rows`，程序输出最后一行永远看不见。
+        self.draw_xfer_status(ctx);
+
         egui::CentralPanel::default().show(ctx, |ui| {
             // R14-d：只有真的分了屏才进递归切分；单窗格保持原路径。
             if self.layout.is_single() {
@@ -1043,10 +1067,6 @@ impl TerminalWindow {
             self.draw_bottom_dock_overlay(ctx, bottom_overlay_rect);
         }
 
-        // ：传输进度行。与 `find_bar` 同一条位置逻辑——声明在
-        // `CentralPanel` **之后**，覆盖终端底部一行而非切走它。**没有句柄时
-        // 整段不执行**（连 panel 都不创建），空闲布局零变化。
-        self.draw_xfer_status(ctx);
 
         // P4：浮动面板画在中央区之后、对话框之前——它们盖在终端上，但不能
         // 盖住对话框（对话框是模态的，浮在它上面就没法操作了）。

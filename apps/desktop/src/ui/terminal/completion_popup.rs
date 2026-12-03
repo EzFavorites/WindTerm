@@ -19,6 +19,14 @@
 //! 调用方直接把这串字节写进 PTY。绝不发退格：shell 的行编辑状态本仓看不到，
 //! 用户按过 `←` 之后退格会删掉别人的内容。方向键一旦按下就关闭弹层，
 //! 正是为了让「光标可能不在行尾」的那一刻不再建议插入。
+//!
+//! # 可见性是键盘与绘制的**同一个判据**
+//!
+//! `is_visible` 只判「候选非空」，而绘制在键盘块**之后**。调用方
+//! （`pane.rs`）在键盘块之前把 `completion_on && is_visible(owner)` 结算成
+//! `popup_visible` 一个值，键归谁、画不画都用它：候选为空时 `popup_visible`
+//! 为假，`action_for_key` 对 ↑↓ 返回 `None`（键进 PTY），绝不会出现
+//! 「弹层没画却吞 ↑」的错位。
 
 use egui::{Align2, Pos2, Rect, Rounding, Stroke, Ui, Vec2};
 use term_core::completion::{Candidate, Preselect, Source};
@@ -52,6 +60,9 @@ pub(in crate::ui) fn prepare_sources(
 
 /// 一个按键在补全上下文里的归属：`(意图, 是否阻止重算, 是否消费事件)`。
 /// 消费 = 不写进 PTY；阻止重算 = 这一帧别把刚 dismiss 的候选弹回来。
+///
+/// `popup_visible` 必须与绘制用**同一个**判据（`pane.rs` 的 `popup_visible`）：
+/// 弹层没画时 ↑↓ 返回 `None`（键进 PTY），不会「没画却吞 ↑」。
 pub(in crate::ui) fn action_for_key(
     key: &egui::Key,
     popup_visible: bool,
@@ -207,20 +218,6 @@ const POPUP_W: f32 = 300.0;
 const ROW_H: f32 = 18.0;
 const PAD: f32 = 6.0;
 const ANCHOR_PAD: f32 = 12.0;
-
-/// 只在真正可见时画的入口，让终端面板只留一行调用。
-pub(in crate::ui) fn paint_if_visible(
-    ui: &Ui,
-    area: Rect,
-    state: &CompletionState,
-    enabled: bool,
-    owner: egui::Id,
-    list_height: usize,
-) {
-    if enabled && state.is_visible(owner) {
-        paint(ui, area, state, list_height);
-    }
-}
 
 /// 在终端区右下角画候选列表。`state` 必须是本标签的那一份。
 pub(in crate::ui) fn paint(ui: &Ui, area: Rect, state: &CompletionState, list_height: usize) {
@@ -383,6 +380,20 @@ mod tests {
         );
         assert_eq!(action_for_key(&egui::Key::Tab, false, true), None);
         assert_eq!(action_for_key(&egui::Key::Tab, true, false), None);
+    }
+
+    /// 弹层没画（候选为空）时，↑↓ 必须**不**被补全吞掉——键归 PTY。
+    /// 这是「可见性 = 键盘与绘制同判据」的可证伪断言：若 `action_for_key`
+    /// 只看候选非空而忘了绘制判据，这一格会红。
+    #[test]
+    fn arrows_reach_the_shell_when_no_popup_is_painted() {
+        for key in [egui::Key::ArrowUp, egui::Key::ArrowDown] {
+            assert_eq!(
+                action_for_key(&key, false, true),
+                None,
+                "弹层没画时 ↑↓ 不许被补全吞掉"
+            );
+        }
     }
 
     #[test]

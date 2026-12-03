@@ -22,7 +22,6 @@ use term_core::grid::{GridSnapshot, ScreenImage};
 // 六段的几何（列宽 / x / 留白）唯一权威在 `terminal_layout.rs`；
 // 本文件只保留纯文本与折叠判定，列宽一律从那份布局读，不再自算。
 /// 折叠列鼠标修饰键 → 折叠命令（纯函数，可单测）。
-///
 /// - Ctrl/Cmd：全部块的开关（无折 → FoldAll，已有折 → UnfoldAll）。
 /// - Alt（递归）/ Shift（同类型）：本仓块平坦无嵌套、无类型概念，上游语义没有
 ///   对应物——不假装支持，退回单块 ToggleAt。
@@ -40,6 +39,7 @@ pub(super) fn fold_cmd_for_modifiers(
 }
 
 /// 一次算好、逐行复用：每帧只构造一次，行循环里不再做几何判断。
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::ui) struct MarginMetrics {
     /// 整个边栏占多宽（像素）。0 = 一列都没开，投影层连预留都不留。
     pub width: f32,
@@ -146,6 +146,23 @@ fn is_wrapped(snap: &GridSnapshot, abs: i64) -> bool {
     term_core::grid::is_continued(&snap.wraps, abs)
 }
 
+/// 这一行是不是**逻辑行的续行**——边栏的行号 / 符号列都看这一根轴。
+///
+/// 两根轴在两态下都必须盖住，否则同一条长行在开关两侧会各画一套标记：
+///
+/// - **软折开**：段表把一条逻辑行折成多段，第 2+ 段由 [`VisualRow::soft_continued`]
+///   标出（段表口径）。
+/// - **软折关**：段表恒等，每条**物理**行恰好一段、`soft_continued` 恒 false；
+///   此时一条内核硬折长行的每个折段都是独立段。改用内核续行表
+///   （[`is_wrapped`]，`GridSnapshot.wraps`）判——表由内核在延迟 autowrap 落到
+///   下一行时记，一条长行只有首行不在表里，续行全在。
+///
+/// 硬折续行在两态下语义一致：它没有真换行、不属于新逻辑行，行号画 `-`、
+/// 符号列留空（owner 原版实拍口径）。
+fn is_soft_cont(seg: &term_app::wrap::VisualRow, snap: &GridSnapshot, abs: i64) -> bool {
+    seg.soft_continued || is_wrapped(snap, abs)
+}
+
 /// 这一行是不是某个折叠区间的**首行**（也就是折叠头，用户点开它的那一行）。
 ///
 /// 判据只有一条：`Folds::regions()` 里存在 `start() == abs`。刻意**不**写成
@@ -215,15 +232,16 @@ pub(in crate::ui) fn paint(
     // 按段循环而非按逻辑行：软折时一条逻辑行占多段，正文按段序号算 y，边栏
     // 必须同口径（否则行号 / 提示符 / 当前行条带与正文错行）。
     // 原版实拍口径（owner 多次裁定后定稿）：时间戳每行都画；真换行行号递增、
-    // 行尾空白；软折续段时间戳照常、行号画 `-`、符号列全空，`~` 不再画。
-    // 本逻辑行后面还有段 = 软折未结束，行尾画青色折返箭头；末段即真换行结尾。
-    // `┐`/`┘` 是可折叠标记，归 folds，这里不动。软折关时 seg 恒等。
+    // 行尾空白；逻辑行续行（软折续段与内核硬折续行，见 `is_soft_cont`）时间戳
+    // 照常、行号画 `-`、符号列全空，`~` 不再画。
+    // 本逻辑行后面还有段 = 未结束，行尾画青色折返箭头；末段即真换行结尾。
+    // `┐`/`┘` 是可折叠标记，归 folds，这里不动。软折关时段表恒等，续行判据
+    // 落到内核 `wraps` 表。
     for (seg_idx, seg) in segments.iter().enumerate() {
         let Some(line) = image.lines.get(seg.line) else {
             continue;
         };
         let i = seg_idx;
-        let soft_cont = seg.soft_continued;
         // 行号取内核给的那一行（`line.row`），不再做「窗口起点 + 下标」的减法。
         //
         // 理由与 `view.rs` 隔行底色那一条相同：折叠把行收起来之后，事实窗口里的
@@ -236,6 +254,7 @@ pub(in crate::ui) fn paint(
         // 溢出与负历史处与旧式不等价，那是行为修正，不在「零行为变化」这一刀里。
         // 两列共用这一次换算（见 `row_identity`）。
         let (abs, stamped) = row_identity(image, snap, line);
+        let soft_cont = is_soft_cont(seg, snap, abs);
         // 两列共用的「已写到哪」判据：绝对行号在上界以内才算真有输出。
         // 未来 / 空行（上界之外）两列一起留空，行号不再超前显示。
         let written = written_through.is_some_and(|through| abs <= through);
@@ -305,8 +324,10 @@ pub(in crate::ui) fn paint(
         if m.symbol {
             let cx = area.min.x + met.sym_center;
             let cy = y + cell_h * 0.5;
-            // 行尾折返箭头（↵）：本逻辑行后面还有段 = 软折未结束，画在行尾；
-            // 真换行（末段）行尾空白。青色 wrap 色、纯手绘线段，不依赖字形。
+            // 行尾折返箭头（↵）：本逻辑行后面还有段 = 未结束（软折续段口径），
+            // 画在行尾；末段 / 真换行行尾空白。青色 wrap 色、纯手绘线段，不依赖字形。
+            // 注：硬折续行（软折关）的钩子是 `marks.rs` 的 `WrapSymbol`（正文末列
+            // 右下 L 形勾，受 `view_wrap_symbols` 控制），不是这里的符号列箭头。
             if segments.get(i + 1).is_some_and(|next| next.line == seg.line) {
                 let x = soft_wrap_x + cell_h * 0.5;
                 let (top, bot, w) = (cy - cell_h * 0.28, cy + cell_h * 0.28, cell_h * 0.18);
@@ -320,7 +341,7 @@ pub(in crate::ui) fn paint(
                     stroke,
                 ));
             }
-            // 软折续段符号列留空；提示符 `›` 与硬折 `~` 只画在真正的逻辑行上。
+            // 逻辑行续行（软折续段 / 硬折续行，见 `is_soft_cont`）符号列留空；提示符 `›` 只画在真正的逻辑行上。
             if !soft_cont && is_prompt(snap, abs) {
                 // `›`：两条线段，不依赖字体有没有这个字形（同会话树的做法）。
                 let h = cell_h * 0.26;
@@ -333,20 +354,14 @@ pub(in crate::ui) fn paint(
                     ],
                     egui::Stroke::new((cell_h * 0.07).max(1.0), prompt_col),
                 ));
-            } else if !soft_cont && !wrap_cfg.enabled && is_wrapped(snap, abs) {
-                // `~`：内核硬折续行（自己的行号+时间戳），不是软折续段。
-                painter.text(
-                    egui::pos2(cx, cy),
-                    Align2::CENTER_CENTER,
-                    "~",
-                    font.clone(),
-                    wrap_col,
-                );
             }
         }
     }
 }
 
+// 边栏单测单独一个文件：软折续行 `-` 修复加测试后逼近门禁 4j 的 500 代码行
+// 上限，测试塞在本文件就只能删注释或删行。按仓库 `#[path]` 惯例外挂，
+// 与 `context_rows_tests.rs` 同一处理。
 #[cfg(test)]
 mod tests {
     use super::*;
