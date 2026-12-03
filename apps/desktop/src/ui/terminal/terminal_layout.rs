@@ -33,23 +33,23 @@ use term_app::margin::MarginState;
 use term_core::config::{MAX_COLS, MAX_ROWS};
 
 /// 左边距（单元格）。`Margin Blank` 关掉时归零。
-const PAD_L: f32 = 0.5;
+pub(super) const PAD_L: f32 = 0.5;
 /// 右边距：边栏与正文之间的呼吸位。
-const PAD_R: f32 = 1.0;
+pub(super) const PAD_R: f32 = 1.0;
 /// `[HH:MM:SS]` 正好 10 个字符。
-const STAMP_COLS: f32 = 10.0;
+pub(super) const STAMP_COLS: f32 = 10.0;
 /// 列与列之间的固定间隔。
-const GAP: f32 = 1.0;
+pub(super) const GAP: f32 = 1.0;
 /// 行号与符号之间的间隔（比 `GAP` 宽一档，见 margin.rs 原注释）。
-const SYMBOL_GAP: f32 = 2.0;
+pub(super) const SYMBOL_GAP: f32 = 2.0;
 /// 符号列（`›` / `~`）占一格。
-const SYMBOL_COLS: f32 = 1.0;
+pub(super) const SYMBOL_COLS: f32 = 1.0;
 /// 折叠标记列（`▸`）占一格。
-const FOLD_COLS: f32 = 1.0;
+pub(super) const FOLD_COLS: f32 = 1.0;
 /// 行号列最窄 3 格：否则每进一位整列会跳。
-const MIN_NUMBER_COLS: usize = 3;
+pub(super) const MIN_NUMBER_COLS: usize = 3;
 /// 行号列最宽 6 格（99 万行以后截断，不再把正文挤没）。
-const MAX_NUMBER_COLS: usize = 6;
+pub(super) const MAX_NUMBER_COLS: usize = 6;
 
 /// 滚动条 / 轨道宽（兼容终端 GIF 观测约 15pt）。滚动条段、边栏药丸让位复用同一个值。
 pub(super) const SB_W: f32 = 15.0;

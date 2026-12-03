@@ -19,28 +19,8 @@ use term_app::margin::MarginState;
 use term_core::coords::HistoryRow;
 use term_core::grid::{GridSnapshot, ScreenImage};
 
-/// 左边距（单元格）。`Margin Blank` 关掉时归零。
-const PAD_L: f32 = 0.5;
-/// 右边距：边栏与终端正文之间的呼吸位。
-const PAD_R: f32 = 1.0;
-/// `[HH:MM:SS]` 正好 10 个字符。
-const STAMP_COLS: f32 = 10.0;
-/// 列与列之间的固定间隔。
-const GAP: f32 = 1.0;
-/// 行号与符号之间的间隔。
-///
-/// 比 `GAP` 宽一档：参考截图里这一段是 2.5 格左右，行号紧贴符号会让人以为
-/// `›` 是行号的一部分（3 位数以上的行号尤其明显）。
-const SYMBOL_GAP: f32 = 2.0;
-/// 符号列（`›` / `~`）占一格。
-const SYMBOL_COLS: f32 = 1.0;
-/// 折叠标记列（`▸`）占一格。与符号列同宽，开一列就是多一格。
-const FOLD_COLS: f32 = 1.0;
-/// 行号列最窄 3 格：`9` 后面还要留出 `10`、`100` 的位置，否则每进一位整列都会跳。
-const MIN_NUMBER_COLS: usize = 3;
-/// 行号列最宽 6 格（99 万行以后就让它自己截断，不再把正文挤没）。
-const MAX_NUMBER_COLS: usize = 6;
-
+// 六段的几何（列宽 / x / 留白）唯一权威在 `terminal_layout.rs`；
+// 本文件只保留纯文本与折叠判定，列宽一律从那份布局读，不再自算。
 /// 折叠列鼠标修饰键 → 折叠命令（纯函数，可单测）。
 ///
 /// - Ctrl/Cmd：全部块的开关（无折 → FoldAll，已有折 → UnfoldAll）。
@@ -70,54 +50,25 @@ pub(in crate::ui) struct MarginMetrics {
     sym_center: f32,
 }
 
-fn number_cols(last_line: i64) -> usize {
-    let n = last_line.max(0) as u64 + 1;
-    let digits = n.to_string().len();
-    digits.clamp(MIN_NUMBER_COLS, MAX_NUMBER_COLS)
-}
-
 impl MarginMetrics {
-    /// `last_line` 是窗口里最后一个**绝对行号**，用来定行号列宽度。
+    /// 从唯一权威布局读。`last_line` 是窗口里最后一个**绝对行号**，用来定行号列宽度。
     pub(in crate::ui) fn new(m: &MarginState, cell_w: f32, last_line: i64) -> Self {
-        if !m.any_column() {
-            return Self {
-                width: 0.0,
-                stamp_x: 0.0,
-                num_right: 0.0,
-                fold_center: 0.0,
-                fold_on: false,
-                sym_center: 0.0,
-            };
-        }
-        let mut x = if m.blank { PAD_L * cell_w } else { 0.0 };
-        let stamp_x = x;
-        if m.timestamp {
-            x += (STAMP_COLS + GAP) * cell_w;
-        }
-        let digits = if m.number { number_cols(last_line) } else { 0 };
-        let num_right = x + digits as f32 * cell_w;
-        if m.number {
-            x += digits as f32 * cell_w + SYMBOL_GAP * cell_w;
-        }
-        // 折叠列夹在行号与符号之间：它标的是「这一行是折叠头」，
-        // 与行号同属「这一行是谁」的列，而符号列讲的是「这一行怎么来的」
-        // （提示符 / 续行）。顺序换了会让两列语义混在一起看。
-        let fold_center = x + FOLD_COLS * cell_w * 0.5;
-        if m.fold {
-            x += (FOLD_COLS + GAP) * cell_w;
-        }
-        let sym_center = x + SYMBOL_COLS * cell_w * 0.5;
-        if m.symbol {
-            x += SYMBOL_COLS * cell_w;
-        }
-        let pad = if m.blank { PAD_R } else { 0.0 };
+        Self::from_geom(super::terminal_layout::margin_geometry(m, cell_w, last_line))
+    }
+
+    /// 从一帧的 [`TerminalLayout`] 读边栏几何（生产路径：pane.rs 只算一次布局）。
+    pub(in crate::ui) fn from_layout(layout: &super::terminal_layout::TerminalLayout) -> Self {
+        Self::from_geom(layout.margin)
+    }
+
+    fn from_geom(g: super::terminal_layout::MarginGeom) -> Self {
         Self {
-            width: x + pad * cell_w,
-            stamp_x,
-            num_right,
-            fold_center,
-            fold_on: m.fold,
-            sym_center,
+            width: g.content_width,
+            stamp_x: g.stamp_x,
+            num_right: g.num_right,
+            fold_center: g.fold_center,
+            fold_on: g.fold_on,
+            sym_center: g.sym_center,
         }
     }
 
@@ -397,6 +348,7 @@ pub(in crate::ui) fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::terminal_layout::{number_cols, FOLD_COLS, GAP, MAX_NUMBER_COLS, STAMP_COLS};
 
     #[test]
     fn timestamp_is_ten_cells_and_zero_padded() {
