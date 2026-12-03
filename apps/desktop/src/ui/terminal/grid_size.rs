@@ -102,11 +102,7 @@ pub(super) fn rows_for(rect_h: f32, cell_h: f32, overlay_h: f32) -> usize {
 /// 只算列数（依赖边栏宽与滚动条宽）。
 pub(super) fn cols_for(rect_w: f32, cell_w: f32, margin_w: f32, scrollbar_w: f32) -> usize {
     let cell_w = cell_w.max(MIN_CELL_W);
-    // 正文与滚动条之间留一格间隙：硬折续行的折返钩子画在正文**末列**右下
-    // （`marks_paint::wrap_hook_strokes`，占末列 0.58–0.88），不预留的话末列
-    // 紧贴滚动条左缘，钩子被轨道盖住（owner 截图实证）。原版正文右端也留空隙。
-    let gutter = body_scrollbar_gutter(cell_w, scrollbar_w);
-    let avail_w = (rect_w - GRID_PAD * 2.0 - margin_w.max(0.0) - scrollbar_w.max(0.0) - gutter)
+    let avail_w = (rect_w - GRID_PAD * 2.0 - margin_w.max(0.0) - scrollbar_w.max(0.0))
         .max(cell_w * MIN_COLS as f32);
     ((avail_w / cell_w).floor() as usize).clamp(MIN_COLS, MAX_COLS)
 }
@@ -125,13 +121,6 @@ pub(super) const MIN_ROWS: usize = 2;
 /// 列数里扣掉，**不盖住最后一列**。过去滚动条浮动叠加在正文之上，最右一列
 /// 被轨道盖住但仍算进 `cols` 上报给 PTY——那一列的内容用户永远看不见。
 pub(super) const SCROLLBAR_W: f32 = 15.0;
-
-/// 正文与滚动条之间的间隙（点）。硬折续行的折返钩子画在正文**末列**右下，
-/// 不留这条间隙末列会紧贴滚动条左缘、钩子被轨道盖住（owner 截图实证；原版
-/// 正文右端也留空隙）。有滚动条时留一格宽，无滚动条（bin）时为零。
-pub(super) fn body_scrollbar_gutter(cell_w: f32, scrollbar_w: f32) -> f32 {
-    if scrollbar_w > 0.0 { cell_w.max(MIN_CELL_W) } else { 0.0 }
-}
 
 #[cfg(test)]
 #[path = "grid_size_tests.rs"]
