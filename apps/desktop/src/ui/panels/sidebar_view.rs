@@ -187,47 +187,47 @@ impl TerminalWindow {
                     let _ = resp.context_menu(|ui| {
                         if ui.button(lbl_open).clicked() {
                             connect_idx = Some(i);
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui.button(lbl_duplicate).clicked() {
                             duplicate_idx = Some(i);
-                            ui.close_menu();
+                            ui.close();
                         }
                         ui.menu_button(lbl_move, |ui| {
                             for g in &groups {
                                 if ui.button(g).clicked() {
                                     move_to = Some((i, g.clone()));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             }
                         });
                         if ui.button(lbl_remove).clicked() {
                             delete_idx = Some(i);
-                            ui.close_menu();
+                            ui.close();
                         }
                         ui.separator();
                         if ui.button(lbl_new_session).clicked() {
                             self.open_new_session(Some(group.clone()));
-                            ui.close_menu();
+                            ui.close();
                         }
                         ui.menu_button(lbl_import, |ui| {
                             if ui.button("OpenSSH").clicked() {
                                 import_idx = Some(0);
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("PuTTY").clicked() {
                                 import_idx = Some(1);
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button(lbl_shell_sessions).clicked() {
                                 import_idx = Some(2);
-                                ui.close_menu();
+                                ui.close();
                             }
                             // WindTerm profiles/ 是迁移路径的主入口
                             //（00-summary 判断五：缺它冷启动就断）。
                             if ui.button(lbl_windterm_sessions).clicked() {
                                 import_idx = Some(3);
-                                ui.close_menu();
+                                ui.close();
                             }
                         });
                         // `Properties` 从「就地改名」升级成
@@ -235,18 +235,18 @@ impl TerminalWindow {
                         // 内置 SSH 客户端（改名只是它的一个字段）。
                         if ui.button(lbl_properties).clicked() {
                             edit_idx = Some(i);
-                            ui.close_menu();
+                            ui.close();
                         }
                         // 会话表单那条同名字段刻意不在 1:1 表单里（基线不能动），
                         // 所以登录脚本从这里进专用小编辑框。右键的 `i` 就是存储会话。
                         if ui.button(lbl_logon_script).clicked() {
                             logon_script_idx = Some(i);
-                            ui.close_menu();
+                            ui.close();
                         }
                         ui.separator();
                         if ui.button(lbl_new_group).clicked() {
                             new_group = Some(format!("Group {}", next_group_no));
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
                 }

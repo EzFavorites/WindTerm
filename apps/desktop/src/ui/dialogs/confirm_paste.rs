@@ -202,11 +202,11 @@ impl TerminalWindow {
                 // 标题条 + 红绿灯（与确认弹窗同一族，用户不会觉得是两个程序）。
                 p.rect_filled(
                     egui::Rect::from_min_size(o, egui::vec2(WIN_W, TITLE_H)),
-                    egui::Rounding {
-                        nw: 8.0,
-                        ne: 8.0,
-                        sw: 0.0,
-                        se: 0.0,
+                    egui::CornerRadius {
+                        nw: 8,
+                        ne: 8,
+                        sw: 0,
+                        se: 0,
                     },
                     col(TITLE_BAR),
                 );
@@ -234,7 +234,7 @@ impl TerminalWindow {
                 p.rect_stroke(
                     box_rect,
                     4.0,
-                    egui::Stroke::new(1.0, col(PREVIEW_BORDER)),
+                    egui::Stroke::new(1.0, col(PREVIEW_BORDER)), egui::StrokeKind::Outside
                 );
                 let inner = box_rect.shrink2(egui::vec2(8.0, 6.0));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
@@ -247,7 +247,7 @@ impl TerminalWindow {
                                     .desired_width(f32::INFINITY)
                                     .font(egui::TextStyle::Monospace)
                                     .text_color(col(TEXT))
-                                    .frame(false),
+                                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
                             );
                             if let Some(more) = &more {
                                 ui.add(

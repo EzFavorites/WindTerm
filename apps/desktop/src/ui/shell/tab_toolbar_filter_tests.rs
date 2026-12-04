@@ -138,7 +138,7 @@
         let self_src = include_str!("tab_toolbar_filter.rs");
         let bottom_line = ["bar.bottom()", " - 0.5"].concat();
         assert!(!self_src.contains(bottom_line.as_str()), "无常驻底部分隔线");
-        assert!(self_src.contains(".frame(false)"), "TextEdit 自身无框");
+        assert!(self_src.contains(".frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))"), "TextEdit 自身无框");
         assert!(
             self_src.contains("let h = bar.height()"),
             "不再拿文字行高限框"

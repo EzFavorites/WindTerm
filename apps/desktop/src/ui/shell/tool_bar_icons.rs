@@ -292,7 +292,7 @@ pub(super) fn square_button(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect) -
     p.rect_stroke(
         rect.shrink(1.0),
         2.0,
-        egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)),
+        egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)), egui::StrokeKind::Outside
     );
     resp
 }

@@ -466,7 +466,7 @@ pub(in crate::ui) fn draw_context_rows(
         if response.clicked() {
             if let Some(w) = r.work {
                 work.push(w);
-                ui.close_menu();
+                ui.close();
             }
         }
     }

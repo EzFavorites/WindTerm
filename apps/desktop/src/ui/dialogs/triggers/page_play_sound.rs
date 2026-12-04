@@ -23,7 +23,7 @@ pub(in crate::ui) fn page(win: &mut TerminalWindow, ui: &mut egui::Ui, o: egui::
     let head_h = spec::rules::HEAD_H;
 
     let head = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), head_h));
-    p.rect_filled(head, egui::Rounding::ZERO, rgb(c::HEAD));
+    p.rect_filled(head, egui::CornerRadius::ZERO, rgb(c::HEAD));
     // 外框由 `panels::pane_outline` 统一画（视觉基线 `28` 的框底边在工具条之下）。
     let mut x0 = 0.0;
     for (i, name) in ps::play_sound::HEADERS.iter().enumerate() {
@@ -75,7 +75,7 @@ pub(in crate::ui) fn page(win: &mut TerminalWindow, ui: &mut egui::Ui, o: egui::
             let row = egui::Rect::from_min_size(egui::pos2(r.left(), top), egui::vec2(r.width(), row_h));
             let resp = ui.allocate_rect(row, egui::Sense::click());
             if view.sel == Some(i) {
-                p.rect_filled(row, egui::Rounding::ZERO, rgb(0x242424));
+                p.rect_filled(row, egui::CornerRadius::ZERO, rgb(0x242424));
             }
             let cell = |n: usize, text: &str| {
                 let l = if n == 0 { 0.0 } else { spec::rules::COL_X[n - 1] };

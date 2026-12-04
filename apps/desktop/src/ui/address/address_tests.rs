@@ -328,7 +328,7 @@ fn an_open_address_bar_paints_input_and_rows() {
         let len = prefilled.chars().count();
         egui::TextEdit::load_state(ctx, input_id)
             .and_then(|s| s.cursor.char_range())
-            .map(|r| r.primary.index == len && r.secondary.index == 0
+            .map(|r| r.primary.index.0 == len && r.secondary.index.0 == 0
                 && r.primary.index != r.secondary.index).unwrap_or(false)
     };
     let layers_before = ctx.memory(|m| m.areas().visible_layer_ids().len());
@@ -420,13 +420,24 @@ fn frame_of_tool_row(
     // 用真实的 `TopBottomPanel`（而不是整屏 `CentralPanel`）跑工具行：否则
     // `ui.max_rect()` 会高 784 点，面包屑右端那两颗方形按钮落到屏幕中部，
     // 测试点到的就只是面板热区，永远点不到按钮。
-    ctx.run(input, |ctx| {
-        egui::TopBottomPanel::top("test_tool_row").show(ctx, |ui| win.draw_pane_tools(ui));
+    ctx.run_ui(input,|ui| { egui::Panel::top("test_tool_row").show(ui, |ui| win.draw_pane_tools(ui));
     })
     .shapes
     .into_iter()
     .map(|clipped| clipped.shape)
     .collect()
+}
+
+/// 点弹层（`○` 菜单）里的一行：先让弹层落地一帧再按。
+///
+/// egui 0.35 的 `Area` **首帧是 sizing pass**：那一帧里弹层内容不参与命中测试
+/// （`Response::contains_pointer()` 为 false），紧接着按下会被整个吞掉，行的
+/// `clicked()` 永远不为真。0.29 没有 sizing pass，所以旧写法「开菜单 → 下一帧
+/// 就按」能过。真实点击不会隔一帧就按（人要移动、要看），这里补一帧 hover
+/// 把顺序还原成「弹出 → 看到 → 点」。
+fn click_popup_row(ctx: &egui::Context, win: &mut crate::ui::TerminalWindow, pos: egui::Pos2) {
+    frame_of_tool_row(ctx, win, vec![pointer(pos, None)]);
+    click_tool(ctx, win, pos);
 }
 
 /// 在地址栏浮层上按一下再松开（两帧）。
@@ -448,7 +459,7 @@ fn click_at(ctx: &egui::Context, win: &mut crate::ui::TerminalWindow, pos: egui:
             }],
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| win.draw_address_bar(ctx));
+        let _ = ctx.run_ui(input,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; win.draw_address_bar(ctx) });
     }
 }
 
@@ -585,14 +596,17 @@ fn the_ring_button_opens_the_recent_list_and_its_rows_act() {
     'jump: for y in (26..220).step_by(4) {
         for x in (90..360).step_by(20) {
             let pos = egui::pos2(x as f32, y as f32);
-            click_tool(&ctx, &mut win, pos);
+            // 点在菜单外面会把它关掉（`CloseOnClick`），所以**每次点击前**先确认
+            // 菜单开着。旧写法只在一整行扫完才重开，能不能点到行里全靠第一枪就
+            // 落在菜单内——那是几何巧合，不是判据。
+            if ctx.memory(|m| m.areas().visible_layer_ids().len()) <= base_layers {
+                click_tool(&ctx, &mut win, ring);
+            }
+            click_popup_row(&ctx, &mut win, pos);
             if win.tabs.iter().any(|t| t.config.name == "/shell sessions/zsh") {
                 jumped = true;
                 break 'jump;
             }
-        }
-        if ctx.memory(|m| m.areas().visible_layer_ids().len()) <= base_layers {
-            click_tool(&ctx, &mut win, ring);
         }
     }
     assert!(jumped, "○ 菜单里的最近 URL 点了没跳到那条会话");
@@ -610,14 +624,14 @@ fn the_ring_button_opens_the_recent_list_and_its_rows_act() {
     'reopen: for y in (26..220).step_by(4) {
         for x in (90..360).step_by(20) {
             let pos = egui::pos2(x as f32, y as f32);
-            click_tool(&ctx, &mut win, pos);
+            if ctx.memory(|m| m.areas().visible_layer_ids().len()) <= base_layers {
+                click_tool(&ctx, &mut win, ring);
+            }
+            click_popup_row(&ctx, &mut win, pos);
             if win.tabs.iter().any(|t| t.config.name == "db") {
                 reopened = true;
                 break 'reopen;
             }
-        }
-        if ctx.memory(|m| m.areas().visible_layer_ids().len()) <= base_layers {
-            click_tool(&ctx, &mut win, ring);
         }
     }
     assert!(reopened, "○ 菜单第一行 Reopen Closed View 点了没重开视图");

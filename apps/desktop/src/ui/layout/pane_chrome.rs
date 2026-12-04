@@ -270,7 +270,7 @@ fn draw_pane_tab_strip(
         if *tool == TabTool::TabList {
             let mut picked: Option<SessionId> = None;
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                egui::menu::menu_custom_button(
+                crate::ui::menu_compat::menu_custom_button(
                     ui,
                     egui::Button::new("").frame(false).min_size(rect.size()),
                     |ui| {
@@ -280,7 +280,7 @@ fn draw_pane_tab_strip(
                                 .clicked()
                             {
                                 picked = Some(*sid);
-                                ui.close_menu();
+                                ui.close();
                             }
                         }
                     },
@@ -389,8 +389,7 @@ mod tests {
                 screen_rect: Some(leaf_rect()),
                 ..Default::default()
             };
-            let out = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let out = ctx.run_ui(input,|ui| { egui::CentralPanel::default().show(ui, |ui| {
                     draw_pane_leaf(&mut win, ui, pane, &group, ui.available_rect_before_wrap());
                 });
             });
@@ -431,8 +430,7 @@ mod tests {
                 screen_rect: Some(leaf_rect()),
                 ..Default::default()
             };
-            let out = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let out = ctx.run_ui(input,|ui| { egui::CentralPanel::default().show(ui, |ui| {
                     draw_pane_leaf(&mut win, ui, pane, &group, ui.available_rect_before_wrap());
                 });
             });

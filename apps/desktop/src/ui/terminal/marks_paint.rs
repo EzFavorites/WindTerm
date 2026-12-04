@@ -620,10 +620,8 @@ mod tests {
         let origin = egui::pos2(20.0, 20.0);
         let size = cell(10.0, 20.0);
         let font = FontId::new(12.0, egui::FontFamily::Monospace);
-        let out = ctx.run(
-            egui::RawInput { screen_rect: Some(screen), ..Default::default() },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+        let out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(screen), ..Default::default() },|ui| { egui::CentralPanel::default().show(ui, |ui| {
                     paint(ui.painter(), &image, origin, size, &params, &[], &selections,
                         &test_palette(), &font, &segments, 12, 120.0);
                 });
@@ -674,10 +672,8 @@ mod tests {
         let mut params = MarksParams::default();
         params.whitespace = WhitespaceMode::InSelection;
         let font = FontId::new(12.0, egui::FontFamily::Monospace);
-        let out = ctx.run(
-            egui::RawInput { screen_rect: Some(screen), ..Default::default() },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+        let out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(screen), ..Default::default() },|ui| { egui::CentralPanel::default().show(ui, |ui| {
                     paint(
                         ui.painter(), &image, egui::pos2(20.0, 20.0), cell(10.0, 20.0),
                         &params, &[], &selections, &test_palette(), &font, &segments, 12, 120.0,

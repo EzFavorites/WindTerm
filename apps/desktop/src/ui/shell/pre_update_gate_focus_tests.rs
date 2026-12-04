@@ -94,7 +94,7 @@ fn byte_window(ctx: &egui::Context, rec: &std::sync::Arc<ByteRec>) -> TerminalWi
 
 /// 一帧真 `draw`（含前置门控），方向键字节可读。
 fn frame(win: &mut TerminalWindow, ctx: &egui::Context, events: Vec<egui::Event>) {
-    let _ = ctx.run(
+    let _ = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -102,9 +102,7 @@ fn frame(win: &mut TerminalWindow, ctx: &egui::Context, events: Vec<egui::Event>
             )),
             events,
             ..Default::default()
-        },
-        |ctx| win.draw(ctx),
-    );
+        },|ui| { win.draw(ui) });
 }
 
 /// 点击终端区（与既有 `click_terminal` 同一条路径），再按方向键，断言 PTY 收到字节。

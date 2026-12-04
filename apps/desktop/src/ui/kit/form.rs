@@ -212,7 +212,7 @@ pub(in crate::ui) fn dead_value(ui: &mut egui::Ui, value: &str, deco: Deco) {
 /// 真字段 22 点、旁边那个 20 点，并排就是两条不一样高的横条。
 pub(in crate::ui) fn field_height(ui: &egui::Ui) -> f32 {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let line_h = ui.fonts(|f| f.row_height(&font));
+    let line_h = ui.ctx().fonts_mut(|f| f.row_height(&font));
     (line_h + 2.0 * ui.spacing().button_padding.y)
         .max(ui.spacing().interact_size.y)
         .max(FIELD_H)
@@ -331,11 +331,11 @@ pub(in crate::ui) fn field_stroke() -> egui::Stroke {
 /// 这个框之后它们各自的底色与描边都被清空，留下的只有这一层——于是同一页
 /// 里三种控件是同一个盒子，不会再出现「下拉框比文本框亮一档」。
 pub(in crate::ui) fn field_box(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
-    let frame = egui::Frame::none()
+    let frame = egui::Frame::NONE
         .fill(ui.visuals().extreme_bg_color)
         .stroke(field_stroke())
-        .rounding(egui::Rounding::same(FIELD_ROUNDING))
-        .inner_margin(egui::Margin::symmetric(FIELD_PAD_X, FIELD_PAD_Y))
+        .corner_radius(egui::CornerRadius::same(FIELD_ROUNDING as u8))
+        .inner_margin(egui::Margin::symmetric(FIELD_PAD_X as i8, FIELD_PAD_Y as i8))
         .show(ui, |ui| {
             // 框里的控件不能再画一层自己的框：`DragValue` / `ComboBox` 都会给
             // 自己那个矩形填底描边，通栏字段里就出现「框中框」，而且**填的是
@@ -367,7 +367,7 @@ pub(in crate::ui) fn label_col(ui: &egui::Ui, labels: &[&str]) -> f32 {
     let widest = labels
         .iter()
         .map(|t| {
-            ui.fonts(|f| {
+            ui.ctx().fonts_mut(|f| {
                 f.layout_no_wrap((*t).to_owned(), font.clone(), egui::Color32::WHITE)
                     .size()
                     .x
@@ -403,7 +403,7 @@ pub(in crate::ui) fn underlined_label(ui: &mut egui::Ui, text: &str) {
         egui::Sense::hover(),
     );
     job.wrap.max_width = rect.width();
-    let galley = ui.fonts(|f| f.layout_job(job));
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
     let pos = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(pos, galley, color);
 }
@@ -431,7 +431,7 @@ pub(in crate::ui) fn label_right_acc(
 ) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let color = ui.visuals().text_color();
-    let height = ui.fonts(|f| f.row_height(&font));
+    let height = ui.ctx().fonts_mut(|f| f.row_height(&font));
     // **必须截断**：裸 `ui.label` 的 galley 不受分配宽度约束，长标签会把
     // 整条右栏撑大（对话框是钉死尺寸的，最后被裁掉的是页脚按钮）。这里按
     // 像素宽度裁并补 `…`，与 `underlined_label` 保持同一套截断口径。
@@ -458,7 +458,7 @@ pub(in crate::ui) fn label_right_acc(
     job.append(&shown[start..start + acc_len], 0.0, underlined);
     job.append(&shown[start + acc_len..], 0.0, egui::TextFormat::simple(font, color));
     job.wrap.max_width = rect.width();
-    let galley = ui.fonts(|f| f.layout_job(job));
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
     let pos = egui::pos2(
         rect.right() - 2.0 - galley.size().x,
         rect.center().y - galley.size().y / 2.0,
@@ -501,7 +501,7 @@ fn truncate_to_width(
 /// （实测：框底到字形 1 点、字形到本行框 19 点，正好反了）。
 /// 自己分配高度之后，两头分别是 [`FIELD_TO_ROW`] 与 [`LABEL_TO_FIELD`]。
 fn label_h(ui: &egui::Ui) -> f32 {
-    ui.fonts(|f| f.row_height(&egui::TextStyle::Body.resolve(ui.style())))
+    ui.ctx().fonts_mut(|f| f.row_height(&egui::TextStyle::Body.resolve(ui.style())))
 }
 
 
@@ -536,7 +536,7 @@ mod tests {
         // `max(行高 + 2×button_padding, interact_size)`；只读值必须同高，
         // 否则真行与灰行并排是两条不等高的横条（实测差 2 点）。
         egui::__run_test_ui(|ui| {
-            let line_h = ui.fonts(|f| f.row_height(&egui::TextStyle::Button.resolve(ui.style())));
+            let line_h = ui.ctx().fonts_mut(|f| f.row_height(&egui::TextStyle::Button.resolve(ui.style())));
             let want = (line_h + 2.0 * ui.spacing().button_padding.y)
                 .max(ui.spacing().interact_size.y)
                 .max(FIELD_H);

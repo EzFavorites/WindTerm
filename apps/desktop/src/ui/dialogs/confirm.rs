@@ -331,11 +331,11 @@ impl TerminalWindow {
                 // 标题条 + 红绿灯（红 + 两颗灰，量自视觉基线）。
                 p.rect_filled(
                     egui::Rect::from_min_size(o, egui::vec2(WIN_W, TITLE_H)),
-                    egui::Rounding {
-                        nw: 8.0,
-                        ne: 8.0,
-                        sw: 0.0,
-                        se: 0.0,
+                    egui::CornerRadius {
+                        nw: 8,
+                        ne: 8,
+                        sw: 0,
+                        se: 0,
                     },
                     col(TITLE_BAR),
                 );
@@ -411,7 +411,7 @@ impl TerminalWindow {
                 p.rect_stroke(
                     box_rect,
                     3.0,
-                    egui::Stroke::new(1.2, col(CHECK_BORDER)),
+                    egui::Stroke::new(1.2, col(CHECK_BORDER)), egui::StrokeKind::Outside
                 );
                 if self.confirm.check {
                     let a = box_rect.left_top() + egui::vec2(2.5, 8.0);

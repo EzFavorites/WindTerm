@@ -26,7 +26,7 @@ use eframe::egui;
 
 /// egui 0.29 的 `Context` 没有 `visuals()` 取值器，得从 `style()` 上取。
 fn visuals(ctx: &egui::Context) -> egui::Visuals {
-    ctx.style().visuals.clone()
+    ctx.style_of(egui::Theme::Dark).visuals.clone()
 }
 
 /// 一条标签的真窗口（菜单命令要活动标签才走得通）。

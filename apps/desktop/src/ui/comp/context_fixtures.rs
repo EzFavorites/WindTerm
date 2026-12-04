@@ -12,15 +12,17 @@ use crate::ui::shell;
 use crate::ui::terminal::context_rows::{draw_context_rows, TERMINAL_ROWS, VIEW_ROWS};
 use crate::ui::TerminalWindow;
 
-pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: CompId) {
+pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, comp: CompId) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
     // 三个尚未挂接的弹层：只在夹具里画，不接生产入口（用户后续提供挂载点）。
     match comp {
         CompId::ShellListPopup | CompId::OutlineMoreMenu | CompId::AddressBarDropdown => {
-            draw_detached(ctx, comp);
+            draw_detached(ui, comp);
             return;
         }
         CompId::SessionPropertyPopover => {
-            draw_session_property(ctx);
+            draw_session_property(ui);
             return;
         }
         _ => {}
@@ -34,7 +36,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: C
             CompId::ViewContext => (VIEW_ROWS, Some("Copy")),
             _ => return,
         };
-    harness::show_canvas(ctx, |_ui| {});
+    harness::show_canvas(ui, |_ui| {});
     egui::Area::new(egui::Id::new("comp_context_menu"))
         .fixed_pos(egui::pos2(20.0, 26.0))
         // 夹具时钟 t=0，默认淡入会把 #333333 合成成深色；与菜单夹具一致。
@@ -43,10 +45,10 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: C
         .show(ctx, |ui| {
             // 宽度不再由夹具写死：`draw_context_rows` 自己按内容
             // `set_width`（与菜单栏同一条公式），夹具与生产因此同宽。
-            egui::Frame::none()
+            egui::Frame::NONE
                 .fill(shell::popup_bg())
-                .inner_margin(egui::Margin::symmetric(4.0, 6.0))
-                .rounding(4.0)
+                .inner_margin(egui::Margin::symmetric(4, 6))
+                .corner_radius(4.0)
                 .show(ui, |ui| {
                     let mut sink = Vec::new();
                     let lang = win.lang();
@@ -59,8 +61,10 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: C
 /// `shell::draw_session_property`，所以这张图不可能画出「夹具专属」的面板。
 /// 数值取自原版那张照片（14:45:41 / 28 行 / 159 字节），连接时刻取一个固定
 /// Unix 秒——出图因此不随时间漂。
-fn draw_session_property(ctx: &egui::Context) {
-    harness::show_canvas(ctx, |_ui| {});
+fn draw_session_property(ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let ctx = &ctx;
+    harness::show_canvas(ui, |_ui| {});
     let props = shell::SessionPropertyProps {
         url: "ssh://windtermer@10.0.0.242:22".to_string(),
         connected_at: Some(1_700_000_000),
@@ -83,8 +87,10 @@ fn draw_session_property(ctx: &egui::Context) {
 ///
 /// shell 下拉 / Outline ⋮ 菜单用菜单弹层的 Frame（#333 + 4/6 内边距），
 /// 地址栏下拉是整宽行列表，宽度按视觉基线整窗地址栏量取。
-fn draw_detached(ctx: &egui::Context, comp: CompId) {
-    harness::show_canvas(ctx, |_ui| {});
+fn draw_detached(ui: &mut egui::Ui, comp: CompId) {
+    let ctx = ui.ctx().clone();
+    let ctx = &ctx;
+    harness::show_canvas(ui, |_ui| {});
     let title = match comp {
         CompId::ShellListPopup => "shell list",
         CompId::OutlineMoreMenu => "outline more",
@@ -103,10 +109,10 @@ fn draw_detached(ctx: &egui::Context, comp: CompId) {
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             ui.set_width(width);
-            egui::Frame::none()
+            egui::Frame::NONE
                 .fill(shell::popup_bg())
-                .inner_margin(egui::Margin::symmetric(6.0, 6.0))
-                .rounding(3.0)
+                .inner_margin(egui::Margin::symmetric(6, 6))
+                .corner_radius(3.0)
                 .show(ui, |ui| match comp {
                     // 02-scheme-list-popup-open.png：cmd 既勾选又蓝块高亮。
                     CompId::ShellListPopup => shell::draw_shell_list(ui, 0, Some("cmd")),

@@ -181,17 +181,26 @@ pub(in crate::ui) fn draw_active_input(
     // 不能强行 `.max(4.0)`：框比行高+8 矮时 outer rect 会顶出框、中心反偏。
     // `vertical_align(Center)` 再保证 galley 落在 inner rect 中线——浅蓝全选
     // 底色画进 galley 的 mesh，所以文字居中时它必然跟着居中。
-    let row_h = ui.fonts(|f| f.row_height(&font));
+    let row_h = ui.ctx().fonts_mut(|f| f.row_height(&font));
     let v_margin = ((field.height() - row_h) * 0.5).max(0.0);
     ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| {
         ui.set_width(field.width());
         ui.visuals_mut().selection.bg_fill = ACTIVE_SELECTION_BG;
+        // egui 0.35 的 `TextEdit` 一旦给了 `frame` 就**不再读 `margin`**
+        // （builder.rs：`frame.unwrap_or_else(|| Frame::new().inner_margin(margin))`）。
+        // 0.29 里是两件事：`margin` 决定正文内边距、`frame` 只管背景。所以升级后
+        // 只留 `.margin(..)` 会被静默丢弃——文字水平内缩少了 10pt、又因为正文行高
+        // （15）比框高（14）大，AtomLayout 把 galley 顶到上缘（不再像 0.29 那样
+        // 溢出居中），整行就低了 2.5pt。这里把旧 `margin(10, v_margin)` 合进
+        // frame 的 `inner_margin`，正文位置才回到 0.29 的样子。
         let mut out = egui::TextEdit::singleline(text)
             .id(id)
-            .frame(false)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(
+                10,
+                v_margin as i8,
+            )))
             .font(font.clone())
             .text_color(FG)
-            .margin(egui::Margin::symmetric(10.0, v_margin))
             .vertical_align(egui::Align::Center)
             .min_size(field.size())
             .show(ui);
@@ -221,7 +230,7 @@ pub(in crate::ui) fn draw_active_input(
         ui.painter().rect_stroke(
             frame_rect,
             0.0,
-            egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.focus)),
+            egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.focus)), egui::StrokeKind::Outside
         );
     });
 }
@@ -245,7 +254,7 @@ pub(in crate::ui) fn draw_recent_menu(
         true,
     ) {
         *out = Some(RecentPick::ReopenClosed);
-        ui.close_menu();
+        ui.close();
     }
     // ②③ 最近会话 URL 是**数据**（`prefs.recent_targets`），一条也不造假。
     if !recent.is_empty() {
@@ -253,7 +262,7 @@ pub(in crate::ui) fn draw_recent_menu(
         for (index, url) in recent.iter().enumerate() {
             if menu_row(ui, url, None, "", true) {
                 *out = Some(RecentPick::Recent(index));
-                ui.close_menu();
+                ui.close();
             }
         }
         menu_separator(ui);
@@ -261,7 +270,7 @@ pub(in crate::ui) fn draw_recent_menu(
     // ④ 清空最近地址，与菜单栏那条命令落地到同一个函数。
     if menu_row(ui, t(lang, "Clear Recent Urls"), None, "", has_recent) {
         *out = Some(RecentPick::ClearRecent);
-        ui.close_menu();
+        ui.close();
     }
 }
 
@@ -446,7 +455,7 @@ impl TerminalWindow {
         // 锚点左下角；没有锚点就用中央区左上角（工具行被关掉时的兜底）。
         let pos = match self.address.anchor {
             Some(rect) => rect.left_bottom(),
-            None => ctx.available_rect().left_top(),
+            None => ctx.content_rect().left_top(),
         };
         let mut outcome = Outcome::default();
         draw_popup(

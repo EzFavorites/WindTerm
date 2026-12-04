@@ -161,7 +161,7 @@ mod tests {
             }
         }
         fn frame(win: &mut TerminalWindow, ctx: &egui::Context, events: Vec<egui::Event>) {
-            let _ = ctx.run(
+            let _ = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -169,9 +169,7 @@ mod tests {
                     )),
                     events,
                     ..Default::default()
-                },
-                |ctx| win.draw(ctx),
-            );
+                },|ui| { win.draw(ui) });
         }
         /// 点一下终端区：真实用户打字前都会先点窗格，这里照同样的路径让
         /// `pane.rs::resp.request_focus()` 生效，下一帧终端才真的持有焦点。

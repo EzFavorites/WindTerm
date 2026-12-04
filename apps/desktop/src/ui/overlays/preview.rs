@@ -551,7 +551,7 @@ fn placeholder(
     painter.rect_stroke(
         rect,
         2.0,
-        egui::Stroke::new(1.0, crate::theme::chrome(term_core::theme::CHROME_SCALE.line)),
+        egui::Stroke::new(1.0, crate::theme::chrome(term_core::theme::CHROME_SCALE.line)), egui::StrokeKind::Outside
     );
     painter.text(
         rect.center() - egui::vec2(0.0, 7.0),

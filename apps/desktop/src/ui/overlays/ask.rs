@@ -487,15 +487,13 @@ mod tests {
     fn esc_frame(m: &mut AskModal) -> Option<AskOutcome> {
         let ctx = egui::Context::default();
         let mut result = None;
-        let _ = ctx.run(raw(), |ctx| {
-            result = draw(ctx, m, Lang::En);
+        let _ = ctx.run_ui(raw(),|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; result = draw(ctx, m, Lang::En);
         });
         assert!(result.is_none(), "首帧只是立窗，不该有结论");
 
         let mut input = raw();
         input.events.push(esc_event());
-        let _ = ctx.run(input, |ctx| {
-            result = draw(ctx, m, Lang::En);
+        let _ = ctx.run_ui(input,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; result = draw(ctx, m, Lang::En);
         });
         result
     }
@@ -519,11 +517,9 @@ mod tests {
 
     /// 量出第二颗按钮（Confirm 的 No）的位置；先跑一帧让布局稳定。
     fn no_button_center(ctx: &egui::Context, m: &mut AskModal) -> egui::Pos2 {
-        let _ = ctx.run(raw(), |ctx| {
-            let _ = draw(ctx, m, Lang::En);
+        let _ = ctx.run_ui(raw(),|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; let _ = draw(ctx, m, Lang::En);
         });
-        let out = ctx.run(raw(), |ctx| {
-            let _ = draw(ctx, m, Lang::En);
+        let out = ctx.run_ui(raw(),|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; let _ = draw(ctx, m, Lang::En);
         });
         let rects = button_rects(&out);
         assert!(
@@ -601,8 +597,7 @@ mod tests {
         let mut input = raw();
         input.events.extend(click_events(at));
         let mut result = None;
-        let _ = ctx.run(input, |ctx| {
-            result = draw(ctx, &mut m, Lang::En);
+        let _ = ctx.run_ui(input,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; result = draw(ctx, &mut m, Lang::En);
         });
         let outcome = result.expect("点了 No 就该有结论");
         assert!(
@@ -628,8 +623,7 @@ mod tests {
         input.events.extend(click_events(at));
         input.events.push(esc_event());
         let mut result = None;
-        let _ = ctx.run(input, |ctx| {
-            result = draw(ctx, &mut m, Lang::En);
+        let _ = ctx.run_ui(input,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; result = draw(ctx, &mut m, Lang::En);
         });
         assert!(
             matches!(result, Some(AskOutcome::Answer(Answer::Bool(false)))),

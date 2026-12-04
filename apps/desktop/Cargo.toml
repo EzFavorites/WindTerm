@@ -26,9 +26,19 @@ term-import = { path = "../../crates/term-import" }
 # `planned` 已不需要显式开：`trigger` / `trigger_regex` 都因真读者回到默认编译面，
 # 那个 feature 现在只挂零读者的 `structure`，桌面端不引用它。
 term-app = { path = "../../crates/term-app" }
-eframe = "0.29"
-egui = "0.29"
-epaint = "0.29"
+eframe = { version = "0.35", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    # **渲染后端仍是 glow**：0.29 的默认集合就是 glow，0.35 把默认改成了 wgpu。
+    # 这里显式保留 glow，与「升级只换 API、不换光栅路径」的边界一致；换 wgpu
+    # 是另一件事（sRGB、透明窗口混合、字形光栅都会动），不该混进这次提交。
+    "glow",
+    "wayland",
+    "web_screen_reader",
+    "x11",
+] }
+egui = "0.35"
+epaint = "0.35"
 # 文件/目录选择一律唤起系统对话框（NSOpenPanel / Win32 公共对话框 / XDG portal），
 # 不再自己列目录做「假文件管理器」。rfd 只用同步 API；调用放在后台线程，
 # 回执经共享槽取（ui/ 里因此没有任何 channel 端）。截图运行不会开它。

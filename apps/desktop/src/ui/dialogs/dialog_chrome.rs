@@ -21,7 +21,7 @@ pub(in crate::ui) fn fill_field(ui: &egui::Ui, rect: egui::Rect, hex: u32) {
     ui.ctx()
         .layer_painter(ui.layer_id())
         .with_clip_rect(rect)
-        .rect_filled(rect, egui::Rounding::ZERO, rgb(hex));
+        .rect_filled(rect, egui::CornerRadius::ZERO, rgb(hex));
 }
 
 /// 把 `add` 画进**指定的矩形**里，而不是跟着光标流式排。
@@ -62,8 +62,8 @@ pub(in crate::ui) fn tiny_button(ui: &mut egui::Ui, label: &str) -> egui::Respon
     } else {
         rgb(0x2A2A2A)
     };
-    p.rect_filled(rect, egui::Rounding::ZERO, bg);
-    p.rect_stroke(rect, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x4A4A4A)));
+    p.rect_filled(rect, egui::CornerRadius::ZERO, bg);
+    p.rect_stroke(rect, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(0x4A4A4A)), egui::StrokeKind::Outside);
     p.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -158,9 +158,9 @@ pub(in crate::ui) fn table_frame(
     mut row: impl FnMut(&mut egui::Ui, egui::Rect, usize),
 ) -> Option<egui::Rect> {
     let p = ui.painter().clone();
-    p.rect_stroke(rect, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x444444)));
+    p.rect_stroke(rect, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(0x444444)), egui::StrokeKind::Outside);
     let head = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), THEAD_H));
-    p.rect_filled(head, egui::Rounding::ZERO, rgb(0x222222));
+    p.rect_filled(head, egui::CornerRadius::ZERO, rgb(0x222222));
     p.line_segment(
         [head.left_bottom(), head.right_bottom()],
         egui::Stroke::new(1.0, rgb(0x3A3A3A)),
@@ -253,7 +253,7 @@ pub(in crate::ui) fn labeled_field(
         ui.add(
             egui::TextEdit::singleline(value)
                 .desired_width(f32::INFINITY)
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         );
     });
 }
@@ -278,7 +278,7 @@ pub(in crate::ui) fn dark_field(
         ui.add(
             egui::TextEdit::singleline(value)
                 .desired_width(f32::INFINITY)
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         )
     })
 }
@@ -320,13 +320,13 @@ pub(in crate::ui) fn toggle(
     let r = size.y / 2.0;
     p.rect_filled(
         rect,
-        egui::Rounding::same(r),
+        egui::CornerRadius::same(r as u8),
         if *on { rgb(0x003E69) } else { rgb(0x3A3A3A) },
     );
     // 兼容终端没有额外的亮描边（放大 7 倍看只有抗锯齿过渡），画上去反而显得厚。
     // 关态留一圈浅边是为了在深底上能分出边界。
     if !*on {
-        p.rect_stroke(rect, egui::Rounding::same(r), egui::Stroke::new(1.0, rgb(0x4A4A4A)));
+        p.rect_stroke(rect, egui::CornerRadius::same(r as u8), egui::Stroke::new(1.0, rgb(0x4A4A4A)), egui::StrokeKind::Outside);
     }
     // 滑块四周各留 2 点（实测：胶囊 15.5 高 / 滑块 11.5 直径）。
     let knob = size.y - 4.0;
@@ -357,7 +357,7 @@ pub(in crate::ui) fn password_field(
                 egui::TextEdit::singleline(value)
                     .password(!visible)
                     .desired_width(f32::INFINITY)
-                    .frame(false),
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
             )
             .changed();
     });

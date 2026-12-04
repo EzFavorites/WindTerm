@@ -35,7 +35,7 @@ pub(super) fn targets_popup(
     current: Target,
     lang: Lang,
 ) -> Option<Target> {
-    if !ui.memory(|m| m.is_popup_open(targets_menu_id())) {
+    if !egui::Popup::is_id_open(ui.ctx(), targets_menu_id()) {
         return None;
     }
     let mut picked = None;
@@ -74,7 +74,7 @@ pub(super) fn targets_popup(
                 .is_some_and(|p| rect.contains(p) || anchor.contains(p))
     });
     if out {
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_all(ui.ctx());
     }
     None
 }
@@ -101,7 +101,7 @@ pub(super) fn picked_popup(
     rows: &[PickRow],
     empty: &str,
 ) -> Option<usize> {
-    if !ui.memory(|m| m.is_popup_open(picked_menu_id())) {
+    if !egui::Popup::is_id_open(ui.ctx(), picked_menu_id()) {
         return None;
     }
     let mut toggled = None;
@@ -156,7 +156,7 @@ pub(super) fn picked_popup(
                 .is_some_and(|p| rect.contains(p) || anchor.contains(p))
     });
     if out {
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_all(ui.ctx());
     }
     None
 }
@@ -178,7 +178,7 @@ fn pick_row(ui: &mut egui::Ui, text: &str, on: bool) -> bool {
     p.rect_stroke(
         k,
         0.0,
-        egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)),
+        egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)), egui::StrokeKind::Outside
     );
     if on {
         // 勾用两段线画，不排字：与工具行同一理由——不赌字体。

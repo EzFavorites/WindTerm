@@ -13,18 +13,18 @@ pub(in crate::ui) fn new_scheme_dialog(ui: &mut egui::Ui, origin: egui::Pos2, ed
     let dialog = egui::Rect::from_min_size(origin, egui::vec2(DIALOG_W, DIALOG_H));
     ui.painter().rect_filled(
         dialog,
-        egui::Rounding::ZERO,
+        egui::CornerRadius::ZERO,
         egui::Color32::from_black_alpha(128),
     );
     ui.allocate_rect(dialog, egui::Sense::click());
 
     let r = egui::Rect::from_center_size(dialog.center(), egui::vec2(448.0, 98.5));
     let p = ui.painter_at(r);
-    p.rect_filled(r, egui::Rounding::same(4.0), rgb(0x1C1C1C));
+    p.rect_filled(r, egui::CornerRadius::same(4), rgb(0x1C1C1C));
     p.rect_stroke(
         r,
-        egui::Rounding::same(4.0),
-        egui::Stroke::new(0.8, rgb(0x333333)),
+        egui::CornerRadius::same(4),
+        egui::Stroke::new(0.8, rgb(0x333333)), egui::StrokeKind::Outside
     );
     let font = egui::TextStyle::Button.resolve(ui.style());
     p.text(
@@ -45,8 +45,8 @@ pub(in crate::ui) fn new_scheme_dialog(ui: &mut egui::Ui, origin: egui::Pos2, ed
         r.min + egui::vec2(53.0, 34.0),
         egui::vec2(383.5, 23.5),
     );
-    p.rect_filled(fr, egui::Rounding::ZERO, rgb(0x1C1C1C));
-    p.rect_stroke(fr, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x007CD2)));
+    p.rect_filled(fr, egui::CornerRadius::ZERO, rgb(0x1C1C1C));
+    p.rect_stroke(fr, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(0x007CD2)), egui::StrokeKind::Outside);
     let mut create = false;
     let mut cancel = false;
     let mut buf = std::mem::take(&mut edit.new_scheme_buf);
@@ -54,7 +54,7 @@ pub(in crate::ui) fn new_scheme_dialog(ui: &mut egui::Ui, origin: egui::Pos2, ed
         ui.add(
             egui::TextEdit::singleline(&mut buf)
                 .font(font.clone())
-                .frame(false)
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                 .desired_width(f32::INFINITY),
         );
     });

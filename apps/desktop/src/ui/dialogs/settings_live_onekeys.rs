@@ -165,7 +165,7 @@ fn onekeys_tab(
     } else {
         (0x333333, 0xBBBBBB)
     };
-    p.rect_filled(rect, egui::Rounding::ZERO, rgb(bg));
+    p.rect_filled(rect, egui::CornerRadius::ZERO, rgb(bg));
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = p.layout_no_wrap(label.to_owned(), font.clone(), rgb(fg));
     let w = galley.size().x;
@@ -555,7 +555,7 @@ fn lock_hint(ui: &mut egui::Ui, edit_unlocked: bool, vault_unlocked: bool) -> bo
             egui::TextFormat::simple(font, rgb(0x777777)),
         );
     }
-    let galley = ui.fonts(|f| f.layout_job(job));
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
     let rect = egui::Rect::from_min_size(
         ui.cursor().min,
         egui::vec2(28.0 + galley.size().x, FOOT_H - 8.0),
@@ -578,7 +578,7 @@ fn lock_hint(ui: &mut egui::Ui, edit_unlocked: bool, vault_unlocked: bool) -> bo
         // 锁身：实心圆角方块；锁梁：开口朝右的圆环。
         p.rect_filled(
             egui::Rect::from_center_size(center + egui::vec2(0.0, 2.5), egui::vec2(11.0, 8.0)),
-            egui::Rounding::same(1.0),
+            egui::CornerRadius::same(1),
             color,
         );
         p.circle_stroke(center + egui::vec2(0.0, -3.0), 3.5, egui::Stroke::new(1.0, color));

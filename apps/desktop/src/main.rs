@@ -315,7 +315,14 @@ impl WindTermApp {
 }
 
 impl eframe::App for WindTermApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    // egui 0.32 起 `eframe::App` 的入口从 `update(ctx, frame)` 换成
+    // `ui(ui, frame)`：面板不再挂在 `Context` 上，而是挂在一棵**根 `Ui`** 上。
+    // 这里把根 `ui` 原样往下传（`TerminalWindow::draw` 现在收 `&mut Ui`），
+    // 只有确实需要 `Context` 的调用点才取一份克隆——`Context` 内部是 Arc，
+    // 克隆不复制状态。
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        let ctx = &ctx;
         // 持久化层的坏文件 / 保全副本 / 保存冲突诊断上屏。取走即清空，同一句
         // 只抬一次（record_diagnostic 已去重）；完整文本同时留在 stderr。
         // 放在 draw 之前：提示条画在帧首，这一帧就能看见。
@@ -342,7 +349,7 @@ impl eframe::App for WindTermApp {
         // 而进程死了用户的会话是真的没了。提示条会把次数与原因说清楚，用户点 ×
         // 或重启都有据可依。
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.ui.draw(ctx)
+            self.ui.draw(root)
         }));
         match outcome {
             Ok(()) => self.ui.note_frame_ok(),

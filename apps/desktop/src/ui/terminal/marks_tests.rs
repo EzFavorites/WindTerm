@@ -536,8 +536,7 @@ fn drawn(ctx: &egui::Context, win: &mut crate::ui::TerminalWindow) -> Drawn {
     };
     // ADR-0025 阶段 3：绘制按身份；这条夹具只有一条标签，取它的身份。
     let tab_id = win.tabs.first().map(|t| t.identity).unwrap_or(0);
-    let out = ctx.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let out = ctx.run_ui(input,|ui| { egui::CentralPanel::default().show(ui, |ui| {
             win.draw_terminal_area_for(ui, tab_id);
         });
     });

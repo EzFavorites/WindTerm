@@ -58,15 +58,13 @@ fn run_click(at: Pos2) -> Frame {
     ];
     for (pass, events) in frames.into_iter().enumerate() {
         let click_pass = pass == 1;
-        let _ = ctx.run(
-            RawInput { screen_rect: Some(screen), events, ..Default::default() },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.memory_mut(|m| m.open_popup(config_menu_id()));
+        let _ = ctx.run_ui(
+            RawInput { screen_rect: Some(screen), events, ..Default::default() },|ui| { egui::CentralPanel::default().show(ui, |ui| {
+                    egui::Popup::open_id(ui.ctx(), config_menu_id());
                     close_on_click_outside(ui, popup(), anchor());
                     let later = ui.interact(later_rect, egui::Id::new("later_widget"), egui::Sense::click());
                     if click_pass {
-                        out.open = ui.memory(|m| m.is_popup_open(config_menu_id()));
+                        out.open = egui::Popup::is_id_open(ui.ctx(), config_menu_id());
                         out.hover_after = ui.input(|i| i.pointer.hover_pos());
                         out.any_released = ui.input(|i| i.pointer.any_released());
                         out.raw_clicked = later.clicked();

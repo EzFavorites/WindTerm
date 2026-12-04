@@ -200,11 +200,11 @@ pub(in crate::ui) fn strip(
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if i == active {
             // 选中格 = 正文色（不铺 #333），格与正文连成一片。
-            p.rect_filled(r, egui::Rounding::ZERO, body);
+            p.rect_filled(r, egui::CornerRadius::ZERO, body);
         } else if resp.hovered() {
-            p.rect_filled(r, egui::Rounding::ZERO, crate::theme::chrome(CHROME_SCALE.hover));
+            p.rect_filled(r, egui::CornerRadius::ZERO, crate::theme::chrome(CHROME_SCALE.hover));
         } else {
-            p.rect_filled(r, egui::Rounding::ZERO, crate::theme::chrome(CHROME_SCALE.tab));
+            p.rect_filled(r, egui::CornerRadius::ZERO, crate::theme::chrome(CHROME_SCALE.tab));
         }
         let c = if i == active {
             crate::theme::chrome(CHROME_SCALE.text_strong)
@@ -224,7 +224,7 @@ pub(in crate::ui) fn strip(
                     egui::pos2(r.right(), rect.top()),
                     egui::vec2(SEP_W, rect.height()),
                 ),
-                egui::Rounding::ZERO,
+                egui::CornerRadius::ZERO,
                 body,
             );
         }

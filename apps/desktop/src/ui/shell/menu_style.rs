@@ -106,7 +106,7 @@ pub(in crate::ui) fn paint_switch(p: &egui::Painter, rect: egui::Rect, on: bool)
     } else {
         egui::Color32::from_rgb(0x44, 0x44, 0x44)
     };
-    p.rect_filled(rect, egui::Rounding::same(r), bg);
+    p.rect_filled(rect, egui::CornerRadius::same(r as u8), bg);
     let knob = rect.height() - 4.0;
     let cx = if on {
         rect.right() - 2.0 - knob / 2.0
@@ -340,7 +340,7 @@ pub(in crate::ui) fn draw_menu_row(
     if state != MenuRowState::Disabled
         && (state == MenuRowState::Selected || resp.hovered())
     {
-        painter.rect_filled(row_rect, egui::Rounding::ZERO, col(MENU_HIGHLIGHT));
+        painter.rect_filled(row_rect, egui::CornerRadius::ZERO, col(MENU_HIGHLIGHT));
     }
 
     // 栏 1：勾选栏。仅 `Box` 时画框，其余行留白以保持文本竖线对齐。
@@ -357,12 +357,12 @@ pub(in crate::ui) fn draw_menu_row(
     let text_x = inner_left + pad_x;
     // 栏 2：文本（左对齐，访问字母带下划线）。
     let tjob = text_job(text, underline, text_color, &font);
-    let tgalley = ui.fonts(|f| f.layout_job(tjob));
+    let tgalley = ui.ctx().fonts_mut(|f| f.layout_job(tjob));
     let text_end = text_x + tgalley.size().x;
     let text_y = row_rect.center().y - tgalley.size().y / 2.0;
     painter.galley(egui::pos2(text_x, text_y), tgalley, text_color);
 
-    let char_w = ui.fonts(|f| f.glyph_width(&font, 'M'));
+    let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
     let column_x = inner_left + pad_x + (SHORTCUT_COL as f32) * char_w;
     // 栏 3：快捷键（固定列；文本更长时退到文本之后，不重叠）。
     if !shortcut.is_empty() {
@@ -371,14 +371,14 @@ pub(in crate::ui) fn draw_menu_row(
         let sc_x = column_x.max(text_end + SHORTCUT_GAP);
         let sjob =
             egui::text::LayoutJob::simple(shortcut.to_string(), font.clone(), sc_color, f32::INFINITY);
-        let sgalley = ui.fonts(|f| f.layout_job(sjob));
+        let sgalley = ui.ctx().fonts_mut(|f| f.layout_job(sjob));
         let sc_y = row_rect.center().y - sgalley.size().y / 2.0;
         painter.galley(egui::pos2(sc_x, sc_y), sgalley, sc_color);
     }
     // 栏 4：展开箭头贴右缘。
     if submenu {
         let ajob = egui::text::LayoutJob::simple("▸".to_string(), font.clone(), sc_color, f32::INFINITY);
-        let agalley = ui.fonts(|f| f.layout_job(ajob));
+        let agalley = ui.ctx().fonts_mut(|f| f.layout_job(ajob));
         let a_x = row_rect.right() - pad_x - agalley.size().x;
         let a_y = row_rect.center().y - agalley.size().y / 2.0;
         painter.galley(egui::pos2(a_x, a_y), agalley, sc_color);
@@ -392,7 +392,7 @@ pub(in crate::ui) fn menu_separator(ui: &mut egui::Ui) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), egui::Sense::hover());
     ui.painter_at(rect)
-        .rect_filled(rect, egui::Rounding::ZERO, col(MENU_SEPARATOR));
+        .rect_filled(rect, egui::CornerRadius::ZERO, col(MENU_SEPARATOR));
 }
 
 /// 弹层内的公共样式：普通项无边框无底，悬停 / 展开整行蓝块。
@@ -432,14 +432,14 @@ pub(in crate::ui) fn apply_popup_style(ui: &mut egui::Ui) {
 /// [`popup_width`] = 给 `Frame` **外面**的 `Area::set_width`。
 pub(in crate::ui) fn rows_width(ui: &egui::Ui, cells: usize, gutter: f32) -> f32 {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let char_w = ui.fonts(|f| f.glyph_width(&font, 'M'));
+    let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
     cells as f32 * char_w + gutter + 2.0 * MENU_ROW_PAD_X
 }
 
 /// 弹层**总宽** ＝ [`rows_width`] + 两侧 `Frame` 内边距。
 ///
 /// `margin_x` 必须传真实值：生产菜单是 `spacing.menu_margin.x`（11），
-/// 组件夹具的 `Frame::none().inner_margin(4, 6)` 是 [`POPUP_INNER_X`]。
+/// 组件夹具的 `Frame::NONE.inner_margin(4, 6)` 是 [`POPUP_INNER_X`]。
 pub(in crate::ui) fn popup_width(ui: &egui::Ui, cells: usize, gutter: f32, margin_x: f32) -> f32 {
     rows_width(ui, cells, gutter) + 2.0 * margin_x
 }
@@ -553,9 +553,8 @@ mod tests {
         let mut avail_in_area = 0.0;
         let mut want = 0.0;
         let mut pinned = 0.0;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::Area::new(egui::Id::new("popup_width_probe"))
-                .default_width(ctx.style().spacing.menu_width)
+        let _ = ctx.run_ui(egui::RawInput::default(),|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; egui::Area::new(egui::Id::new("popup_width_probe"))
+                .default_width(ctx.style_of(egui::Theme::Dark).spacing.menu_width)
                 .show(ctx, |ui| {
                     avail_in_area = ui.available_width();
                     want = rows_width(ui, 12, CHECK_GUTTER);
@@ -572,7 +571,14 @@ mod tests {
             "Area 里的可用宽本来就比内容宽得多（egui 默认 menu_width=400），\
              实际 {avail_in_area} vs {want}——不显式设宽就会变成一堵灰墙"
         );
-        assert_eq!(pinned, want, "设宽之后可用宽必须等于内容宽");
+        // egui 0.35 起 widget 坐标在 `Layout::align_size_within_rect` 里按
+        // `emath::GUI_ROUNDING`（**1/32 点**，0.29 是 1 点）量化，所以
+        // `set_width(168.94)` 之后读回来是 168.9375——差半个量化格，不是没设进去。
+        // 判据取「半个量化格」：既钉住「可用宽必须等于内容宽」，又不跟这一点点量化较劲。
+        assert!(
+            (pinned - want).abs() <= egui::emath::GUI_ROUNDING / 2.0,
+            "设宽之后可用宽必须等于内容宽：{pinned} vs {want}"
+        );
     }
 
     /// 「行宽」和「总宽」只差两侧 `Frame` 内边距。两个数混用就会出现
@@ -583,8 +589,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut row = 0.0;
         let mut total = 0.0;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::Area::new(egui::Id::new("width_algebra_probe")).show(ctx, |ui| {
+        let _ = ctx.run_ui(egui::RawInput::default(),|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; egui::Area::new(egui::Id::new("width_algebra_probe")).show(ctx, |ui| {
                 row = rows_width(ui, 8, CHECK_GUTTER);
                 total = popup_width(ui, 8, CHECK_GUTTER, 11.0);
             });

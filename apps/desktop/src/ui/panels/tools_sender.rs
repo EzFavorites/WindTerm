@@ -347,14 +347,14 @@ impl TerminalWindow {
             .font(egui::TextStyle::Monospace)
             .text_color(crate::theme::chrome(CHROME_SCALE.text))
             // 用户点名的就是这一条：文字不许被框住。
-            .frame(false)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
             .desired_width((rect.width() - GUTTER_W).max(0.0))
             .desired_rows(rows)
             .margin(egui::Margin {
-                left: GUTTER_W,
-                right: 0.0,
-                top: 0.0,
-                bottom: 0.0,
+                left: GUTTER_W as i8,
+                right: 0,
+                top: 0,
+                bottom: 0,
             })
             .show(&mut child);
 
@@ -370,7 +370,7 @@ impl TerminalWindow {
                 p.galley(
                     egui::pos2(
                         rect.left() + GUTTER_W - 6.0 - g.size().x,
-                        out.galley_pos.y + r.rect.center().y - g.size().y / 2.0,
+                        out.galley_pos.y + r.rect().center().y - g.size().y / 2.0,
                     ),
                     g,
                     c,
@@ -436,10 +436,10 @@ impl TerminalWindow {
                         s.picked.push(id);
                     }
                 }
-                ui.memory_mut(|m| m.close_popup());
+                egui::Popup::close_all(ui.ctx());
             }
-            Cmd::OpenTargets => ui.memory_mut(|m| m.toggle_popup(targets_menu_id())),
-            Cmd::OpenPicked => ui.memory_mut(|m| m.toggle_popup(picked_menu_id())),
+            Cmd::OpenTargets => egui::Popup::toggle_id(ui.ctx(), targets_menu_id()),
+            Cmd::OpenPicked => egui::Popup::toggle_id(ui.ctx(), picked_menu_id()),
             Cmd::PickToggle(i) => {
                 // 弹层给的是**本帧的标签序号**，只在这一刻有效：换算成恒在身份
                 // （`identity`）再存，标签关掉/重排都不会把勾选挪到别人头上。

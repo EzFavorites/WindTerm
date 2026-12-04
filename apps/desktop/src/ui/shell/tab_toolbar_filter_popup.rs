@@ -20,7 +20,7 @@ pub(super) fn history_popup(
     items: &[String],
     selected: Option<usize>,
 ) -> Option<usize> {
-    let screen = ui.ctx().screen_rect();
+    let screen = ui.ctx().content_rect();
     let width = anchor.width().clamp(120.0, screen.width() - 8.0);
     // 上方空间不够时把锚点往下推，至少留 MAX_H + 8，浮层不会跑出窗口顶。
     let top = anchor.top().max(screen.top() + MAX_H + 8.0);
@@ -90,7 +90,7 @@ pub(super) fn history_popup(
             })
     });
     if outside {
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_all(ui.ctx());
     }
     picked
 }

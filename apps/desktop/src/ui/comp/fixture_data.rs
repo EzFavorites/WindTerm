@@ -41,7 +41,7 @@ pub(in crate::ui) fn draw_session_tree_title(ui: &mut egui::Ui) {
             egui::pos2(top.x + 12.0, bar.center().y),
             egui::vec2(8.0, 8.0),
         ),
-        egui::Rounding::ZERO,
+        egui::CornerRadius::ZERO,
         egui::Color32::from_rgb(0x00, 0x78, 0xD7),
     );
     p.text(

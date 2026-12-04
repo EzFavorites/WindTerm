@@ -167,7 +167,7 @@ mod tests {
                 ..Default::default()
             };
             let mut outcome = KeyOutcome::default();
-            let _ = ctx.run(input, |ctx| outcome = id.keys().poll(ctx));
+            let _ = ctx.run_ui(input,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; outcome = id.keys().poll(ctx) });
             outcome
         }
         for id in [crate::ui::kit::spec::DialogId::Settings, crate::ui::kit::spec::DialogId::Shortcuts] {

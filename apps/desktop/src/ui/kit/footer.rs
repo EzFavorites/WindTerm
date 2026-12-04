@@ -53,7 +53,7 @@ pub(in crate::ui) fn draw(
     p.rect_stroke(
         rect.shrink(spec.stroke_inset),
         spec.rounding,
-        egui::Stroke::new(spec.border_width, crate::theme::chrome(border)),
+        egui::Stroke::new(spec.border_width, crate::theme::chrome(border)), egui::StrokeKind::Outside
     );
     let color = if enabled { spec.text } else { DISABLED_TEXT };
     match spec.glyph {
@@ -125,11 +125,11 @@ pub(in crate::ui) fn widget_button(
 pub(in crate::ui) fn text_button_size(ui: &egui::Ui, label: &str) -> egui::Vec2 {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let w = ui
-        .fonts(|f| f.layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::WHITE))
+        .fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::WHITE))
         .size()
         .x
         + ui.spacing().button_padding.x * 2.0;
-    let h = ui.fonts(|f| f.row_height(&font)) + ui.spacing().button_padding.y * 2.0;
+    let h = ui.ctx().fonts_mut(|f| f.row_height(&font)) + ui.spacing().button_padding.y * 2.0;
     egui::vec2(w, h)
 }
 

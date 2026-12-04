@@ -342,7 +342,7 @@ fn opening_a_real_png_decodes_a_texture_and_draws_one_frame() {
         "4×4 的真 PNG 必须解得开并上纹理"
     );
     // 一帧真绘制：API 用错会在这里炸，而不是等到用户打开预览窗。
-    let _ = ctx.run(Default::default(), |ctx| window.draw_preview(ctx));
+    let _ = ctx.run_ui(Default::default(),|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; window.draw_preview(ctx) });
     window.close_preview();
     assert!(
         !window.view.show_preview && !window.preview.open,

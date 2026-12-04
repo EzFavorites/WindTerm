@@ -37,7 +37,7 @@ pub(in crate::ui) fn tab_with_rect(
     } else {
         (0x333333, 0xBFBFBF)
     };
-    p.rect_filled(rect, egui::Rounding::ZERO, rgb(bg));
+    p.rect_filled(rect, egui::CornerRadius::ZERO, rgb(bg));
     let color = rgb(fg);
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = p.layout_no_wrap(label.to_owned(), font.clone(), color);
@@ -72,7 +72,7 @@ pub(in crate::ui) fn strip(
     let widths: Vec<f32> = labels
         .iter()
         .map(|s| {
-            ui.fonts(|f| f.layout_no_wrap((*s).to_owned(), font.clone(), egui::Color32::WHITE))
+            ui.ctx().fonts_mut(|f| f.layout_no_wrap((*s).to_owned(), font.clone(), egui::Color32::WHITE))
                 .size()
                 .x
                 + pad * 2.0
@@ -122,10 +122,10 @@ pub(in crate::ui) fn panel(
         egui::pos2(left, top),
         egui::pos2(right, top + 4000.0),
     );
-    let resp = ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area), |ui| {
-        egui::Frame::none()
+    let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        egui::Frame::NONE
             .stroke(egui::Stroke::new(1.0, rgb(0x333333)))
-            .inner_margin(egui::Margin::symmetric(10.0, 10.0))
+            .inner_margin(egui::Margin::symmetric(10, 10))
             .show(ui, |ui| {
                 ui.set_width(right - left - 2.0);
                 // 内容区是固定身高的 tab view：金标准里它一直铺到页脚上方，
@@ -141,7 +141,7 @@ pub(in crate::ui) fn panel(
             egui::pos2(merge.right(), outer.top() + 1.5),
         );
         ui.painter_at(cap.expand(1.0))
-            .rect_filled(cap, egui::Rounding::ZERO, rgb(0x1C1C1C));
+            .rect_filled(cap, egui::CornerRadius::ZERO, rgb(0x1C1C1C));
     }
 }
 

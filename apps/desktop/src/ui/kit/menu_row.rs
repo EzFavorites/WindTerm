@@ -25,7 +25,7 @@ pub(in crate::ui) fn paint(
     let bg = if pointed { spec.hover } else { spec.bg };
     let color = crate::theme::chrome(spec.text);
     let p = ui.painter();
-    p.rect_filled(rect, egui::Rounding::ZERO, crate::theme::chrome(bg));
+    p.rect_filled(rect, egui::CornerRadius::ZERO, crate::theme::chrome(bg));
     let font = match spec.font {
         MenuRowFont::Widget => egui::TextStyle::Button.resolve(ui.style()),
         MenuRowFont::Proportional(size) => {

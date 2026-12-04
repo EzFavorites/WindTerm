@@ -28,7 +28,7 @@
 //! 为假，`action_for_key` 对 ↑↓ 返回 `None`（键进 PTY），绝不会出现
 //! 「弹层没画却吞 ↑」的错位。
 
-use egui::{Align2, Pos2, Rect, Rounding, Stroke, Ui, Vec2};
+use egui::{Align2, Pos2, Rect, CornerRadius, Stroke, Ui, Vec2};
 use term_core::completion::{Candidate, Preselect, Source};
 use term_core::theme::CHROME_SCALE;
 
@@ -234,8 +234,8 @@ pub(in crate::ui) fn paint(ui: &Ui, area: Rect, state: &CompletionState, list_he
     let rect = Rect::from_min_size(min, Vec2::new(w, h));
     let p = ui.painter_at(rect.expand(2.0));
 
-    p.rect_filled(rect, Rounding::same(4.0), chrome(CHROME_SCALE.dialog));
-    p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0, chrome(CHROME_SCALE.border)));
+    p.rect_filled(rect, CornerRadius::same(4), chrome(CHROME_SCALE.dialog));
+    p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, chrome(CHROME_SCALE.border)), egui::StrokeKind::Outside);
 
     let font = egui::TextStyle::Body.resolve(ui.style());
     for (i, c) in state.candidates.iter().take(n).enumerate() {
@@ -244,7 +244,7 @@ pub(in crate::ui) fn paint(ui: &Ui, area: Rect, state: &CompletionState, list_he
             Vec2::new(rect.width() - PAD * 2.0, ROW_H),
         );
         if Some(i) == state.selected {
-            p.rect_filled(row, Rounding::ZERO, chrome(CHROME_SCALE.selected));
+            p.rect_filled(row, CornerRadius::ZERO, chrome(CHROME_SCALE.selected));
         }
         let label = format!("{}  {}", source_tag(c.source), c.display);
         p.text(

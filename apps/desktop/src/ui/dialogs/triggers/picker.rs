@@ -35,11 +35,11 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, o: egui::Pos2, view: &mut View) {
     // 遮罩。
     ui.painter().rect_filled(
         egui::Rect::from_min_size(o, egui::vec2(spec::DIALOG_W, spec::DIALOG_H)),
-        egui::Rounding::ZERO,
+        egui::CornerRadius::ZERO,
         egui::Color32::from_black_alpha(120),
     );
-    p.rect_filled(r, egui::Rounding::ZERO, rgb(0x1c1c1c));
-    p.rect_stroke(r, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x333333)));
+    p.rect_filled(r, egui::CornerRadius::ZERO, rgb(0x1c1c1c));
+    p.rect_stroke(r, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(0x333333)), egui::StrokeKind::Outside);
 
     title(&p, r);
     let mut pk = view.picker.clone().unwrap_or_default();
@@ -72,7 +72,7 @@ fn title(p: &egui::Painter, r: egui::Rect) {
         r.min,
         egui::vec2(r.width(), spec::color_picker::TITLE_H),
     );
-    p.rect_filled(bar, egui::Rounding::ZERO, rgb(0x393c3e));
+    p.rect_filled(bar, egui::CornerRadius::ZERO, rgb(0x393c3e));
     for (i, col) in [0xfe5f57u32, 0x5c6062, 0x5c6062].iter().enumerate() {
         p.circle_filled(
             egui::pos2(
@@ -147,14 +147,14 @@ fn palette(ui: &mut egui::Ui, p: &egui::Painter, r: egui::Rect, pk: &mut Picker)
 
 /// 一个色块（含选中环）。
 fn swatch(ui: &mut egui::Ui, p: &egui::Painter, cell: egui::Rect, hex: u32, sel: bool, pk: &mut Picker) {
-    p.rect_filled(cell, egui::Rounding::ZERO, rgb(hex));
-    p.rect_stroke(cell, egui::Rounding::ZERO, egui::Stroke::new(0.5, rgb(0x3a3a3a)));
+    p.rect_filled(cell, egui::CornerRadius::ZERO, rgb(hex));
+    p.rect_stroke(cell, egui::CornerRadius::ZERO, egui::Stroke::new(0.5, rgb(0x3a3a3a)), egui::StrokeKind::Outside);
     if sel {
         let pad = spec::color_picker::RING_PAD;
         p.rect_stroke(
             cell.expand(pad),
-            egui::Rounding::ZERO,
-            egui::Stroke::new(1.0, rgb(0x35526e)),
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(1.0, rgb(0x35526e)), egui::StrokeKind::Outside
         );
     }
     if ui.allocate_rect(cell, egui::Sense::click()).clicked() {
@@ -164,8 +164,8 @@ fn swatch(ui: &mut egui::Ui, p: &egui::Painter, cell: egui::Rect, hex: u32, sel:
 
 /// 扁平按钮：与背景同色，只靠 `#444444` 边线与文字区分。
 fn flat_button(ui: &mut egui::Ui, p: &egui::Painter, r: egui::Rect, label: &str) -> bool {
-    p.rect_filled(r, egui::Rounding::ZERO, rgb(0x1c1c1c));
-    p.rect_stroke(r, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x444444)));
+    p.rect_filled(r, egui::CornerRadius::ZERO, rgb(0x1c1c1c));
+    p.rect_stroke(r, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(0x444444)), egui::StrokeKind::Outside);
     ul_text(ui, p, r.left() + 2.0, r.center().y, label, rgb(c::TEXT_2), Some(0));
     ui.allocate_rect(r, egui::Sense::click()).clicked()
 }
@@ -230,7 +230,7 @@ fn value_bar(ui: &mut egui::Ui, p: &egui::Painter, r: egui::Rect, pk: &mut Picke
             egui::pos2(bar.left(), bar.top() + t * bh),
             egui::vec2(bar.width(), bh / N as f32 + 0.6),
         );
-        p.rect_filled(cell, egui::Rounding::ZERO, egui::Color32::from_gray((255.0 * (1.0 - t)) as u8));
+        p.rect_filled(cell, egui::CornerRadius::ZERO, egui::Color32::from_gray((255.0 * (1.0 - t)) as u8));
     }
     if let Some(pos) = ui
         .allocate_rect(bar, egui::Sense::click_and_drag())
@@ -260,8 +260,8 @@ fn value_bar(ui: &mut egui::Ui, p: &egui::Painter, r: egui::Rect, pk: &mut Picke
 fn readouts(ui: &mut egui::Ui, p: &egui::Painter, r: egui::Rect, pk: &mut Picker) {
     use spec::color_picker as s;
     let prev = rect(r, s::PREVIEW);
-    p.rect_filled(prev, egui::Rounding::ZERO, rgb(hex_of(pk)));
-    p.rect_stroke(prev, egui::Rounding::ZERO, egui::Stroke::new(0.5, rgb(0x6a6a6a)));
+    p.rect_filled(prev, egui::CornerRadius::ZERO, rgb(hex_of(pk)));
+    p.rect_stroke(prev, egui::CornerRadius::ZERO, egui::Stroke::new(0.5, rgb(0x6a6a6a)), egui::StrokeKind::Outside);
 
     for (k, label) in ["Hue:", "Sat:", "Val:"].iter().enumerate() {
         let top = r.top() + s::READOUT_TOP + k as f32 * s::READOUT_ROW_H;
@@ -329,13 +329,13 @@ fn spin_row(
 /// 一个数字输入框：`#1c1c1c` 底、`#444444` 边，数字靠左。
 fn numeric(ui: &mut egui::Ui, r: egui::Rect, value: &mut String) {
     let p = ui.painter().clone();
-    p.rect_filled(r, egui::Rounding::ZERO, rgb(0x1c1c1c));
-    p.rect_stroke(r, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x444444)));
+    p.rect_filled(r, egui::CornerRadius::ZERO, rgb(0x1c1c1c));
+    p.rect_stroke(r, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(0x444444)), egui::StrokeKind::Outside);
     place(ui, r.shrink2(egui::vec2(4.0, 3.0)), |ui| {
         ui.add(
             egui::TextEdit::singleline(value)
                 .font(mono(FS))
-                .frame(false)
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                 .desired_width(f32::INFINITY),
         );
     });

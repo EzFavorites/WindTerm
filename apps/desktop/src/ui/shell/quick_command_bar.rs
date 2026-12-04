@@ -158,7 +158,7 @@ fn group_views<'a>(config: &'a QuickBarConfig, lang: Lang, display: &QuickBarDis
 /// `right_edge` 是**这条栏的右沿**（屏幕坐标）。右端那对 `⚙ ×` 按它往回退
 /// `glyph::ICON_R_PAD`，所以必须由调用方给真值：
 ///
-/// * 生产路径（`ui/mod.rs`）传 `ctx.screen_rect().right()`——快捷栏是整窗宽的
+/// * 生产路径（`ui/mod.rs`）传 `ctx.content_rect().right()`——快捷栏是整窗宽的
 ///   `TopBottomPanel`，栏右沿就是窗口右沿；
 /// * 组件夹具（`ui/comp/mod.rs`）传画布自己的右沿——它的 `Frame` 内缩 8 点，
 ///   拿窗口右沿会把 `×` 甩到画布框外面去。
@@ -328,6 +328,8 @@ fn command_button(
         3.0 * m.scale,
         fill,
         egui::Stroke::new(1.0, chrome(CHROME_SCALE.border)),
+        // 与 0.29 的 `PathStroke::outside()` 同落位。
+        egui::StrokeKind::Outside,
     );
     quick_mark::paint(
         painter,
@@ -393,9 +395,9 @@ fn overflow_menu(
         .clicked()
         && click_not_consumed(ui)
     {
-        ui.memory_mut(|mem| mem.toggle_popup(id));
+        egui::Popup::toggle_id(ui.ctx(), id);
     }
-    if !ui.memory(|mem| mem.is_popup_open(id)) {
+    if !egui::Popup::is_id_open(ui.ctx(), id) {
         return;
     }
     let mut picked: Vec<Action> = Vec::new();
@@ -498,11 +500,11 @@ mod tests {
         let visible = [true; QUICK_GROUP_COUNT];
         let cfg = QuickBarConfig::default();
         let mut actions: Vec<Action> = Vec::new();
-        let draw = |ctx: &egui::Context, actions: &mut Vec<Action>| {
-            egui::TopBottomPanel::bottom("qc_popup_probe")
-                .exact_height(25.0)
-                .show(ctx, |ui| {
-                    let right_edge = ui.ctx().screen_rect().right();
+        let draw = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
+            egui::Panel::bottom("qc_popup_probe")
+                .exact_size(25.0)
+                .show(ui, |ui| {
+                    let right_edge = ui.ctx().content_rect().right();
                     super::draw_quick_command_bar(
                         ui,
                         &visible,
@@ -515,9 +517,9 @@ mod tests {
                 });
         };
 
-        ctx.memory_mut(|m| m.open_popup(quick_config_menu::config_menu_id()));
-        let _ = ctx.run(raw(), |ctx| draw(ctx, &mut actions));
-        let out = ctx.run(raw(), |ctx| draw(ctx, &mut actions));
+        egui::Popup::open_id(&ctx, quick_config_menu::config_menu_id());
+        let _ = ctx.run_ui(raw(),|ui| { draw(ui, &mut actions) });
+        let out = ctx.run_ui(raw(),|ui| { draw(ui, &mut actions) });
 
         let mut anchor_top = f32::MAX;
         let mut boxes: Vec<egui::Rect> = Vec::new();
@@ -564,10 +566,9 @@ mod tests {
             )),
             ..Default::default()
         };
-        let _ = ctx2.run(raw2, |ctx| {
-            egui::TopBottomPanel::bottom("qc_scale_probe")
-                .exact_height(25.0)
-                .show(ctx, |ui| {
+        let _ = ctx2.run_ui(raw2,|ui| { egui::Panel::bottom("qc_scale_probe")
+                .exact_size(25.0)
+                .show(ui, |ui| {
                     let en = Metrics::for_visible(ui, &cfg, &visible, Lang::En, &QuickBarDisplay::default());
                     let zh = Metrics::for_visible(ui, &cfg, &visible, Lang::Zh, &QuickBarDisplay::default());
                     assert!(
@@ -612,10 +613,8 @@ mod tests {
                 script_sha256: None,
             };
             for click in [false, true] {
-                let _ = ctx.run(
-                    egui::RawInput { screen_rect: Some(screen), events: events(click), ..Default::default() },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = ctx.run_ui(
+                    egui::RawInput { screen_rect: Some(screen), events: events(click), ..Default::default() },|ui| { egui::CentralPanel::default().show(ui, |ui| {
                             if consume && click {
                                 quick_config_menu::close_on_click_outside(
                                     ui,

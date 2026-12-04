@@ -357,7 +357,7 @@ impl TerminalWindow {
         let popup_id = hit("tab_toolbar_filter_history");
         let sel_id = popup_id.with("selection");
         let history = self.tabs[slot].filter_history.clone();
-        let mut popup_open = ui.memory(|m| m.is_popup_open(popup_id));
+        let mut popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         let input_focused = ui.memory(|m| m.has_focus(edit_id));
         let mut selected = ui.data(|d| d.get_temp::<usize>(sel_id));
         // ↑↓ 只把候选文本同步进输入缓冲，**不改 `filter.query`**：选「先同步、
@@ -374,7 +374,7 @@ impl TerminalWindow {
                 self.tabs[slot].filter_input = history[i].clone();
             }
             if !popup_open {
-                ui.memory_mut(|m| m.open_popup(popup_id));
+                egui::Popup::open_id(ui.ctx(), popup_id);
                 popup_open = true;
             }
         }
@@ -424,7 +424,7 @@ impl TerminalWindow {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut buf)
                         .id(edit_id)
-                        .frame(false)
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                         .margin(egui::Margin::ZERO)
                         // 右端给 `▾` 留位：文字不钻到按钮底下，按钮仍压在输入区内。
                         .desired_width((geom.edit.width() - HIST_BTN_W - 2.0).max(1.0))
@@ -443,7 +443,7 @@ impl TerminalWindow {
                 ui.painter().rect_stroke(
                     edit_rect.shrink(0.5),
                     0.0,
-                    egui::Stroke::new(1.0, filter_focus_frame_color(invalid)),
+                    egui::Stroke::new(1.0, filter_focus_frame_color(invalid)), egui::StrokeKind::Outside
                 );
             }
             let (enter, escape) = ui.input(|i| {
@@ -460,13 +460,13 @@ impl TerminalWindow {
             if enter && focused {
                 pending.push(term_app::vocab::FilterAction::Commit);
                 if popup_open {
-                    ui.memory_mut(|m| m.close_popup());
+                    egui::Popup::close_all(ui.ctx());
                     popup_open = false;
                 }
             }
             if escape && popup_open {
                 // Esc 只关浮层：未提交的候选退回已生效查询，历史不动。
-                ui.memory_mut(|m| m.close_popup());
+                egui::Popup::close_all(ui.ctx());
                 self.tabs[slot].filter_input = self.tabs[slot].filter.query.clone();
                 ui.data_mut(|d| d.remove_temp::<usize>(sel_id));
                 popup_open = false;
@@ -503,7 +503,7 @@ impl TerminalWindow {
             .on_hover_text("Filter history — ↑↓ browse · Enter apply · Esc close")
             .clicked()
         {
-            ui.memory_mut(|m| m.toggle_popup(popup_id));
+            egui::Popup::toggle_id(ui.ctx(), popup_id);
             popup_open = !popup_open;
             // 点完按钮把焦点还给输入，↑↓ 可以接着翻历史。
             ui.memory_mut(|m| m.request_focus(edit_id));
@@ -641,7 +641,7 @@ impl TerminalWindow {
                 self.tabs[slot].filter_input = q.clone();
                 pending.push(term_app::vocab::FilterAction::SetQuery(q));
                 pending.push(term_app::vocab::FilterAction::Commit);
-                ui.memory_mut(|m| m.close_popup());
+                egui::Popup::close_all(ui.ctx());
                 ui.data_mut(|d| d.insert_temp(sel_id, i));
             }
         }

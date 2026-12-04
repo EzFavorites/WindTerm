@@ -41,9 +41,12 @@ impl TerminalWindow {
         let mut submit = false;
         let mut cancel = false;
 
+        // 锁屏覆盖层只拿得到 `Context`（帧首前置阶段），这里按 `CentralPanel`
+        // 的内部做法临时造一层根 `Ui`。
+        let mut root = crate::ui::root_ui::root_ui(ctx, "lock_screen");
         egui::CentralPanel::default()
-            .frame(egui::Frame::none())
-            .show(ctx, |ui| {
+            .frame(egui::Frame::NONE)
+            .show(&mut root, |ui| {
                 let size = ui.available_size();
                 let field_width = (size.x * 0.32).clamp(240.0, 580.0);
                 // 标题 + 输入框是**一组**：整组在窗口正中，而不是标题吊在上三分之一、

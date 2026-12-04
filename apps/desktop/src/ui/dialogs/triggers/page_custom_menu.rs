@@ -64,10 +64,10 @@ fn table(
         base + egui::vec2(0.0, cm::TABLE_TOP),
         egui::vec2(spec::BODY.2, cm::TABLE_BOTTOM - cm::TABLE_TOP),
     );
-    p.rect_stroke(r, egui::Rounding::ZERO, egui::Stroke::new(0.6, rgb(c::FIELD_LINE)));
+    p.rect_stroke(r, egui::CornerRadius::ZERO, egui::Stroke::new(0.6, rgb(c::FIELD_LINE)), egui::StrokeKind::Outside);
 
     let head = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), cm::HEAD_H));
-    p.rect_filled(head, egui::Rounding::ZERO, rgb(0x222222));
+    p.rect_filled(head, egui::CornerRadius::ZERO, rgb(0x222222));
     p.line_segment(
         [head.left_bottom(), head.right_bottom()],
         egui::Stroke::new(0.6, rgb(0x3a3a3a)),
@@ -118,7 +118,7 @@ fn table(
         let row = egui::Rect::from_min_size(egui::pos2(body.left(), top), egui::vec2(body.width(), row_h));
         let resp = ui.allocate_rect(row, egui::Sense::click());
         if view.menu_sel == Some(i) {
-            p.rect_filled(row, egui::Rounding::ZERO, rgb(c::TAB));
+            p.rect_filled(row, egui::CornerRadius::ZERO, rgb(c::TAB));
         }
         let item = &rule.config.menu.items[i];
         if item.separator {

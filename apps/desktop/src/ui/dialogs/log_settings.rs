@@ -360,7 +360,7 @@ fn protocol_tab(ui: &mut egui::Ui, width: f32, label: &str, active: bool) -> egu
     let painter = ui.painter_at(rect);
     painter.rect_filled(
         rect,
-        egui::Rounding::ZERO,
+        egui::CornerRadius::ZERO,
         col(if active { TAB_ACTIVE } else { TAB_BG }),
     );
     let font = egui::TextStyle::Button.resolve(ui.style());

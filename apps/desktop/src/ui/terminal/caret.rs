@@ -36,7 +36,7 @@ pub(in crate::ui) fn draw_caret(
             painter.rect_filled(cell, 0.0, fg);
         }
         term_core::grid::CursorShape::HollowBlock => {
-            painter.rect_stroke(cell, 0.0, egui::Stroke::new(1.0, fg));
+            painter.rect_stroke(cell, 0.0, egui::Stroke::new(1.0, fg), egui::StrokeKind::Outside);
         }
         term_core::grid::CursorShape::Underline => {
             let h = width_px.clamp(0.5, cell_h * 0.9);

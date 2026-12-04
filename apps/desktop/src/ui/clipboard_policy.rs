@@ -45,7 +45,7 @@ fn apply(ctx: &egui::Context, win: &TerminalWindow, id: SessionId, req: Clipboar
     match req {
         ClipboardRequest::Write(text) => ctx.copy_text(text),
         ClipboardRequest::Read => {
-            let text = ctx.output(|o| o.copied_text.clone());
+            let text = ctx.output(|o| o.commands.iter().rev().find_map(|c| match c { egui::OutputCommand::CopyText(t) => Some(t.clone()), _ => None }).unwrap_or_default());
             win.pool.answer_clipboard(id, text);
         }
     }

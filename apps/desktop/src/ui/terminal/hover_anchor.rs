@@ -107,10 +107,8 @@ mod tests {
         let mut seen: Vec<(egui::Id, egui::Id, egui::Id)> = Vec::new();
         for extra_widgets in [0usize, 1] {
             let ctx = egui::Context::default();
-            let _ = ctx.run(
-                egui::RawInput { screen_rect: Some(screen), ..Default::default() },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(screen), ..Default::default() },|ui| { egui::CentralPanel::default().show(ui, |ui| {
                         // 模拟上游控件数变化（弹层 / 提示一帧多画一个）。
                         for _ in 0..extra_widgets {
                             let _ = ui.new_child(egui::UiBuilder::new());

@@ -95,7 +95,7 @@ impl Chrome {
 /// 对话框的**统一表面**：底色 + 圆角 + 1pt 描边 + 投影。
 ///
 /// 三个弹窗族（`DialogWindow` / `confirm` / `confirm_paste`）共用这一处。
-/// 此前三份 `Frame::none .fill(..).rounding(8).shadow(..)` 是各抄一遍的，
+/// 此前三份 `Frame::none .fill(..).corner_radius(8).shadow(..)` 是各抄一遍的，
 /// 于是「给弹窗加描边」这种改动只加到一处，另两处仍是同色无边界——正是
 /// 用户反复说的「弹窗和主体一个颜色，区分不出来」。
 ///
@@ -118,13 +118,15 @@ pub(in crate::ui) fn dialog_frame_plain() -> egui::Frame {
 }
 
 fn frame_with_border(border: bool) -> egui::Frame {
-    let frame = egui::Frame::none()
+    let frame = egui::Frame::NONE
         .fill(dialog_fill())
-        .rounding(ROUNDING)
+        .corner_radius(ROUNDING)
         .shadow(egui::Shadow {
-            offset: egui::vec2(0.0, 6.0),
-            blur: 18.0,
-            spread: 0.0,
+            // 0.35 起 `Shadow::offset` 是 `[i8; 2]`、`blur` / `spread` 是 `u8`：
+            // 阴影是按整数点光栅的，旧的小数在这里本来也被四舍五入。
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
             color: egui::Color32::from_black_alpha(110),
         });
     if border {
@@ -145,7 +147,7 @@ fn frame_with_border(border: bool) -> egui::Frame {
 /// 与 8pt 圆角就成了「窗里还有一扇窗」。底色必须是同一个，否则新建会话与
 /// 属性弹窗并排就是两种黑。
 pub(in crate::ui) fn dialog_surface() -> egui::Frame {
-    egui::Frame::none().fill(dialog_fill())
+    egui::Frame::NONE.fill(dialog_fill())
 }
 
 /// 弹窗底色。三处（自绘外框 / 系统外框正文 / 遮罩对比度测试）共用一个值。
@@ -201,7 +203,7 @@ fn unify_control_surface(ui: &mut egui::Ui) {
     // 而设置页的字段框由 `field_box` 画。两边若不是同一圈线、同一个圆角，
     // 同一张弹窗里就会出现「有的框圆有的框方」——用户说的「各不统一」。
     let stroke = super::form::field_stroke();
-    let rounding = egui::Rounding::same(super::form::FIELD_ROUNDING);
+    let rounding = egui::CornerRadius::same(super::form::FIELD_ROUNDING as u8);
     let v = ui.visuals_mut();
     for w in [
         &mut v.widgets.noninteractive,
@@ -211,13 +213,13 @@ fn unify_control_surface(ui: &mut egui::Ui) {
     ] {
         w.weak_bg_fill = field;
         w.bg_stroke = stroke;
-        w.rounding = rounding;
+        w.corner_radius = rounding;
     }
     // 「按下」与「展开」也只是同一个输入框的两个瞬间，不该跳成另一档按钮灰；
     // 悬停保留 `hover`（#2A2A2A）——那是指向反馈，用户认它。悬停面只补描边与
     // 圆角，填充色留着。
     v.widgets.hovered.bg_stroke = stroke;
-    v.widgets.hovered.rounding = rounding;
+    v.widgets.hovered.corner_radius = rounding;
 }
 
 /// 一个固定尺寸、居中、不可拖动的对话框。
@@ -372,12 +374,12 @@ impl<'a> DialogWindow<'a> {
                         } else {
                             PAD
                         };
-                        egui::Frame::none()
+                        egui::Frame::NONE
                             .inner_margin(egui::Margin {
-                                left: pad,
-                                right: pad,
-                                top: top_pad,
-                                bottom: pad,
+                                left: pad as i8,
+                                right: pad as i8,
+                                top: top_pad as i8,
+                                bottom: pad as i8,
                             })
                             .show(ui, |ui| {
                                 ui.set_width(size.x - pad * 2.0);
@@ -387,7 +389,7 @@ impl<'a> DialogWindow<'a> {
                                 // 长高（锚定中心会把多出来的高度平摊到上下），
                                 // 裁掉就成了「按钮行消失」。
                                 let top = if self.title_bar { TITLE_H } else { 0.0 };
-                                let bottom = ui.ctx().screen_rect().bottom();
+                                let bottom = ui.ctx().content_rect().bottom();
                                 ui.set_clip_rect(egui::Rect::from_min_max(
                                     egui::pos2(win.min.x + pad, win.min.y + top),
                                     egui::pos2(win.max.x - pad, bottom),
@@ -409,11 +411,11 @@ impl<'a> DialogWindow<'a> {
         // 标题条：只有上两角是圆的。
         painter.rect_filled(
             egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), TITLE_H)),
-            egui::Rounding {
-                nw: ROUNDING,
-                ne: ROUNDING,
-                sw: 0.0,
-                se: 0.0,
+            egui::CornerRadius {
+                nw: ROUNDING as u8,
+                ne: ROUNDING as u8,
+                sw: 0,
+                se: 0,
             },
             to_color32(term_core::theme::rgb(self.chrome.title_bar)),
         );
@@ -453,11 +455,11 @@ impl<'a> DialogWindow<'a> {
             if resp.hovered() {
                 painter.rect_filled(
                     close_rect,
-                    egui::Rounding {
-                        nw: 0.0,
-                        ne: ROUNDING,
-                        sw: 0.0,
-                        se: 0.0,
+                    egui::CornerRadius {
+                        nw: 0,
+                        ne: ROUNDING as u8,
+                        sw: 0,
+                        se: 0,
                     },
                     egui::Color32::from_black_alpha(20),
                 );

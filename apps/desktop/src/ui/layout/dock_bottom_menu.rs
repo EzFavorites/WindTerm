@@ -170,7 +170,7 @@ pub(in crate::ui) fn dock_menu(
     // 夹具入口（不入库）：`WINDTERM_GEAR_DEMO=<PanelId::name()>` 强制摆开那颗齿轮的
     // 菜单，供 `--demo dock --screenshot` 出图。静态图没有鼠标，否则永远拍不到。
     let forced = std::env::var("WINDTERM_GEAR_DEMO").is_ok_and(|v| v == menu.active.name());
-    if !forced && !ui.memory(|m| m.is_popup_open(menu_id(&menu))) {
+    if !forced && !egui::Popup::is_id_open(ui.ctx(), menu_id(&menu)) {
         return;
     }
     let entries = gear_entries(menu.zone, menu.band, menu.active, menu.band_floating, lang);
@@ -190,7 +190,7 @@ pub(in crate::ui) fn dock_menu(
     // 窗口底部（向上弹），展开时标签条被推到菜单栏下方、齿轮到了窗口顶部
     // （必须向下弹，否则菜单越过窗口顶沿、第一行和菜单栏叠在一起）。左右带
     // 的齿轮在面板标题栏（上半屏），仍是向下弹——与旧判据一致。
-    let pop_up = gear.rect.center().y > ui.ctx().screen_rect().center().y;
+    let pop_up = gear.rect.center().y > ui.ctx().content_rect().center().y;
     let (pos, pivot) = if pop_up {
         (gear.rect.right_top(), egui::Align2::RIGHT_BOTTOM)
     } else {
@@ -254,7 +254,7 @@ pub(in crate::ui) fn dock_menu(
 
     if let Some(cmd) = selected {
         cmds.push(cmd);
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_all(ui.ctx());
         return;
     }
     // 点在外面的任意位置 → 收起。点在菜单里或齿轮上不算。
@@ -267,7 +267,7 @@ pub(in crate::ui) fn dock_menu(
                 .is_some_and(|p| rect.contains(p) || gear.rect.contains(p))
     });
     if out {
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_all(ui.ctx());
     }
 }
 

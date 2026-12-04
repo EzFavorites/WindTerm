@@ -198,7 +198,9 @@ impl TerminalWindow {
     /// 组件本体此前仍挂在 `TerminalWindow` 上（`draw_new_session_dialog`
     /// 读的是 `self.new_session`）——这一层拆开放到以后处理，本阶段先把
     /// 「能单独出图、能逐字节比对」这条链打通。
-    pub(in crate::ui) fn draw_component_demo(&mut self, ctx: &egui::Context, comp: comp::CompId) {
+    pub(in crate::ui) fn draw_component_demo(&mut self, ui: &mut egui::Ui, comp: comp::CompId) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
         apply_ui_style(ctx, &self.palette);
         // 与 `ui/mod.rs::update` 同一条判据：换了定义的那一帧不量 cell 盒。
         let defs_changed = self.fonts.install(ctx);
@@ -206,13 +208,13 @@ impl TerminalWindow {
         harness::quiet_diagnostics(ctx);
         harness::freeze_clock(ctx);
 
-        harness::show_canvas(ctx, |_ui| {});
+        harness::show_canvas(ui, |_ui| {});
         // 视觉基线夹具（7 弹层 + 2 菜单展开态）走独立文件，避免超限。
         if comp.is_reference_popup() || matches!(comp, comp::CompId::MenuSession | comp::CompId::MenuLog) {
             if matches!(comp, comp::CompId::MenuSession | comp::CompId::MenuLog) {
-                menu_fixtures::draw(self, ctx, comp);
+                menu_fixtures::draw(self, ui, comp);
             } else {
-                reference_popup::draw(self, ctx, comp);
+                reference_popup::draw(self, ui, comp);
             }
             return;
         }
@@ -399,7 +401,7 @@ impl TerminalWindow {
                         egui::vec2(268.0, 600.0),
                     ))
                     .frame(
-                        egui::Frame::none()
+                        egui::Frame::NONE
                             .fill(crate::theme::chrome(term_core::theme::CHROME_SCALE.nav)),
                     )
                     .show(ctx, |ui| {
@@ -495,17 +497,17 @@ impl TerminalWindow {
                     .into_iter()
                     .find(|m| m.label == "Mode")
                     .expect("Mode 菜单必须存在");
-                harness::show_canvas(ctx, |_ui| {});
+                harness::show_canvas(ui, |_ui| {});
                 egui::Area::new(egui::Id::new("comp_menu_mode"))
                     .fixed_pos(egui::pos2(4.0, 26.0))
                     .fade_in(false)
                     .order(egui::Order::Foreground)
                     .show(ctx, |ui| {
                         ui.set_width(shell::menu_popup_width(self, &menu.items, ui));
-                        egui::Frame::none()
+                        egui::Frame::NONE
                             .fill(shell::popup_bg())
-                            .inner_margin(egui::Margin::symmetric(4.0, 6.0))
-                            .rounding(4.0)
+                            .inner_margin(egui::Margin::symmetric(4, 6))
+                            .corner_radius(4.0)
                             .show(ui, |ui| {
                                 let _ =
                                     shell::draw_menu_items_static(self, ui, &menu.items, &[]);
@@ -531,9 +533,9 @@ impl TerminalWindow {
                     comp::CompId::MenuHelp => "Help",
                     _ => unreachable!(),
                 };
-                self.draw_top_menu_demo(ctx, label);
+                self.draw_top_menu_demo(ui, label);
             }
-            comp::CompId::MenuSubmenu(i) => submenu_fixtures::draw(self, ctx, i),
+            comp::CompId::MenuSubmenu(i) => submenu_fixtures::draw(self, ui, i),
             _ => unreachable!("视觉基线夹具已提前返回"),
         }
     }
@@ -542,12 +544,14 @@ impl TerminalWindow {
     /// `draw_menu_items_static`（只不派发、不弹层）。弹层宽度按内容自适应
     /// （`menu_popup_width`：最宽行字符格数 × 等宽字宽 + 勾选栏），消除写死
     /// 宽度留下的右侧大段空白。出图即真实渲染路径，守的是菜单本身长相。
-    fn draw_top_menu_demo(&mut self, ctx: &egui::Context, label: &str) {
+    fn draw_top_menu_demo(&mut self, ui: &mut egui::Ui, label: &str) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
         let menu = term_app::menu::menus()
             .into_iter()
             .find(|m| m.label == label)
             .unwrap_or_else(|| panic!("菜单 {label} 必须存在于 menus()"));
-        harness::show_canvas(ctx, |_ui| {});
+        harness::show_canvas(ui, |_ui| {});
         egui::Area::new(egui::Id::new(format!("comp_top_menu_{label}")))
             .fixed_pos(egui::pos2(4.0, 26.0))
             .fade_in(false)
@@ -557,10 +561,10 @@ impl TerminalWindow {
                 // 消除「右侧大段空白」：真实 ui.menu_button 由 egui 自动收缩到
                 // 内容宽，这里手动算一遍等价行为，让组件图与真实弹层同宽。
                 ui.set_width(shell::menu_popup_width(self, &menu.items, ui));
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(shell::popup_bg())
-                    .inner_margin(egui::Margin::symmetric(4.0, 6.0))
-                    .rounding(4.0)
+                    .inner_margin(egui::Margin::symmetric(4, 6))
+                    .corner_radius(4.0)
                     .show(ui, |ui| {
                         let _ = shell::draw_menu_items_static(self, ui, &menu.items, &[]);
                     });

@@ -66,13 +66,13 @@ fn group_box(ui: &egui::Ui, o: egui::Pos2, y: f32, h: f32) {
     // 1px 描边不产生混色，直接按色号落。
     p.rect_stroke(
         rect,
-        egui::Rounding::same(3.0),
-        egui::Stroke::new(1.0, rgb(0x2E2E2E)),
+        egui::CornerRadius::same(3),
+        egui::Stroke::new(1.0, rgb(0x2E2E2E)), egui::StrokeKind::Outside
     );
     p.rect_stroke(
         rect.shrink(1.0),
-        egui::Rounding::same(2.0),
-        egui::Stroke::new(1.0, rgb(0x1B1B1B)),
+        egui::CornerRadius::same(2),
+        egui::Stroke::new(1.0, rgb(0x1B1B1B)), egui::StrokeKind::Outside
     );
 }
 
@@ -96,7 +96,7 @@ fn secret_field(ui: &mut egui::Ui, rect: egui::Rect, value: &mut String, visible
             egui::TextEdit::singleline(value)
                 .password(!visible)
                 .desired_width(f32::INFINITY)
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         );
     });
 }
@@ -224,7 +224,7 @@ fn session_glyph(p: &egui::Painter, center: egui::Pos2, name: &str, row: usize) 
     } else if name.contains("debug") {
         p.rect_filled(
             egui::Rect::from_center_size(center, egui::vec2(6.0, 6.0)),
-            egui::Rounding::ZERO,
+            egui::CornerRadius::ZERO,
             c,
         );
     } else {
@@ -259,14 +259,14 @@ pub(in crate::ui) fn sessions_editor(
     // Filter：整宽输入框，视觉基线 y 27..44（相对主体原点 0..18）。
     // 底色 #1C1C1C；聚焦时 #007CD2 描边（参考图 Sessions 图就是聚焦态）。
     let fr = egui::Rect::from_min_size(o, egui::vec2(PANEL_W + 264.0, FILTER_H));
-    p.rect_filled(fr, egui::Rounding::ZERO, rgb(0x1C1C1C));
+    p.rect_filled(fr, egui::CornerRadius::ZERO, rgb(0x1C1C1C));
     let focused = focus_filter;
     place(ui, fr.shrink2(egui::vec2(6.0, 1.0)), |ui| {
         let resp = ui.add(
             egui::TextEdit::singleline(filter)
                 .hint_text("Filter")
                 .desired_width(f32::INFINITY)
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         );
         if focused && !resp.has_focus() {
             resp.request_focus();
@@ -274,11 +274,11 @@ pub(in crate::ui) fn sessions_editor(
     });
     p.rect_stroke(
         fr,
-        egui::Rounding::ZERO,
+        egui::CornerRadius::ZERO,
         egui::Stroke::new(
             1.0,
             if focused { rgb(0x007CD2) } else { rgb(0x444444) },
-        ),
+        ), egui::StrokeKind::Outside
     );
 
     let table = egui::Rect::from_min_size(
@@ -286,8 +286,8 @@ pub(in crate::ui) fn sessions_editor(
         egui::vec2(PANEL_W + 264.0, 551.0),
     );
     let head = egui::Rect::from_min_size(table.min, egui::vec2(table.width(), HEAD_H));
-    p.rect_filled(head, egui::Rounding::ZERO, rgb(0x282828));
-    p.rect_stroke(table, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x444444)));
+    p.rect_filled(head, egui::CornerRadius::ZERO, rgb(0x282828));
+    p.rect_stroke(table, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(0x444444)), egui::StrokeKind::Outside);
     p.line_segment(
         [
             egui::pos2(table.left(), head.bottom()),
@@ -341,7 +341,7 @@ pub(in crate::ui) fn sessions_editor(
             egui::vec2(table.width() - 2.0, ROW_H),
         );
         if i == 0 {
-            p.rect_filled(row, egui::Rounding::ZERO, rgb(0x2E2E2E));
+            p.rect_filled(row, egui::CornerRadius::ZERO, rgb(0x2E2E2E));
         }
         let cy = row.center().y;
         session_glyph(&p, egui::pos2(row.left() + 20.0, cy), name, i);

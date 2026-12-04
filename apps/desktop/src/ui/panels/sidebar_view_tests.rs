@@ -107,12 +107,11 @@ fn sidebar_body_fill_leaves_the_docked_chrome_untouched() {
         ..Default::default()
     };
     let mut chrome_bottom = 0.0;
-    let out = ctx.run(input, |ctx| {
-        egui::SidePanel::left("sidebar-fill-regression")
-            .frame(egui::Frame::none())
-            .default_width(220.0)
+    let out = ctx.run_ui(input,|ui| { egui::Panel::left("sidebar-fill-regression")
+            .frame(egui::Frame::NONE)
+            .default_size(220.0)
             .resizable(false)
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let avail = ui.available_rect_before_wrap();
                 let chrome = egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), 21.0));
                 // 容器先画标题带（颜色任意，只为定位），再把光标推到正文。
@@ -157,10 +156,9 @@ fn floating_sidebar_still_fills_the_whole_panel() {
         )),
         ..Default::default()
     };
-    let out = ctx.run(input, |ctx| {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none())
-            .show(ctx, |ui| win.draw_sidebar(ui));
+    let out = ctx.run_ui(input,|ui| { egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| win.draw_sidebar(ui));
     });
     let bg = out
         .shapes

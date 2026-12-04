@@ -102,9 +102,9 @@ fn elapsed_text(secs: Option<u64>) -> String {
 /// 两枚叠放的圆角小方框：原版的「复制」图标就是这么画的。
 fn paint_copy(p: &egui::Painter, r: egui::Rect, ink: egui::Color32, bg: egui::Color32) {
     let st = egui::Stroke::new(1.0, ink);
-    p.rect_stroke(r.translate(egui::vec2(2.0, 2.0)), 1.5, st);
+    p.rect_stroke(r.translate(egui::vec2(2.0, 2.0)), 1.5, st, egui::StrokeKind::Outside);
     p.rect_filled(r, 1.5, bg);
-    p.rect_stroke(r, 1.5, st);
+    p.rect_stroke(r, 1.5, st, egui::StrokeKind::Outside);
 }
 
 /// 画浮层本体。`close` 由调用方在返回后写回窗口状态（Area 的借用里不能改窗口）。
@@ -141,11 +141,11 @@ pub(in crate::ui) fn draw(ctx: &egui::Context, props: &Props, close: &mut bool) 
         .fade_in(false)
         .show(ctx, |ui| {
             ui.set_width(W);
-            egui::Frame::none()
+            egui::Frame::NONE
                 .fill(bg)
                 .stroke(egui::Stroke::new(1.0, border))
-                .rounding(3.0)
-                .inner_margin(egui::Margin::symmetric(PAD_X, PAD_Y))
+                .corner_radius(3.0)
+                .inner_margin(egui::Margin::symmetric(PAD_X as i8, PAD_Y as i8))
                 .show(ui, |ui| {
                     let rows = [
                         (t(props.lang, "Url"), props.url.clone(), true),
@@ -164,7 +164,7 @@ pub(in crate::ui) fn draw(ctx: &egui::Context, props: &Props, close: &mut bool) 
                     let label_w = rows
                         .iter()
                         .map(|(label, ..)| {
-                            ui.fonts(|f| {
+                            ui.ctx().fonts_mut(|f| {
                                 f.layout_no_wrap(label.to_string(), font.clone(), ink)
                                     .size()
                                     .x

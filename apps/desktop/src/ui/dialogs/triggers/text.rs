@@ -33,7 +33,7 @@ pub(in crate::ui::dialogs) fn ul_text(
     col: egui::Color32,
     ul_at: Option<usize>,
 ) {
-    let galley = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), mono(FS), col));
+    let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap(text.to_owned(), mono(FS), col));
     let h = galley.rect.height();
     let y0 = center_y - h / 2.0;
     p.galley(egui::pos2(left, y0), galley, col);
@@ -53,12 +53,12 @@ pub(in crate::ui::dialogs) fn ul_text(
 fn underline(ui: &egui::Ui, p: &egui::Painter, ink: Ink<'_>, byte: usize) {
     let font = mono(FS);
     let w_pre = ui
-        .fonts(|f| f.layout_no_wrap(ink.text[..byte].to_owned(), font.clone(), ink.col))
+        .fonts_mut(|f| f.layout_no_wrap(ink.text[..byte].to_owned(), font.clone(), ink.col))
         .rect
         .width();
     let ch = ink.text[byte..].chars().next().unwrap_or(' ');
     let w_ch = ui
-        .fonts(|f| f.layout_no_wrap(ch.to_string(), font, ink.col))
+        .fonts_mut(|f| f.layout_no_wrap(ch.to_string(), font, ink.col))
         .rect
         .width();
     let uy = ink.y0 + ink.h - 1.0;

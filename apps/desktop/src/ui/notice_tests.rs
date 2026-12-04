@@ -260,9 +260,8 @@ fn the_two_notices_say_different_things_and_long_reasons_are_clipped() {
     let baseline = win.reconnect.next_gen();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0));
     let enter = || egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-    let frame = |ctx: &egui::Context, win: &mut TerminalWindow| { let _ = ctx.run(
-        egui::RawInput { screen_rect: Some(screen), events: vec![enter()], ..Default::default() },
-        |c| win.draw_disconnect_banner(c)); };
+    let frame = |ctx: &egui::Context, win: &mut TerminalWindow| { let _ = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(screen), events: vec![enter()], ..Default::default() },|ui| { win.draw_disconnect_banner(ui) }); };
     frame(&ctx, &mut win);
     assert!(take_reconnect_key(&ctx), "已连接时 Enter 必须原样送进 PTY（\\r）");
     assert!(!win.reconnect.stale(baseline), "已连接时按 Enter 绝不触发 reconnect");
@@ -285,8 +284,8 @@ fn the_two_notices_say_different_things_and_long_reasons_are_clipped() {
     // 渲染判据：背景=终端底色，外框=1px 灰细线，关闭 × 的图元落在最右区。
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
     let input = || egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-    let _ = ctx.run(input(), |c| { let _ = paint_disconnect_banner(c, &en); });
-    let out = ctx.run(input(), |c| { let _ = paint_disconnect_banner(c, &en); });
+    let _ = ctx.run_ui(input(),|ui| { let _ = paint_disconnect_banner(ui, &en); });
+    let out = ctx.run_ui(input(),|ui| { let _ = paint_disconnect_banner(ui, &en); });
     let frame = out
         .shapes
         .iter()

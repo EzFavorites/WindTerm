@@ -52,17 +52,15 @@ pub(super) fn check_popup_mutex_with_real_frames() {
     let mut claimed_in_frame = [false; 8];
     for (n, events) in frames.into_iter().enumerate() {
         let before = counter.with(|c| c.get());
-        let _ = ctx.run(
-            RawInput { screen_rect: Some(screen), events, ..Default::default() },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = ctx.run_ui(
+            RawInput { screen_rect: Some(screen), events, ..Default::default() },|ui| { egui::CentralPanel::default().show(ui, |ui| {
                     win.draw_tabs(ui);
                     claimed_in_frame[n] = super::super::popup_claims_tab(ui);
                 });
             },
         );
         painted[n] = counter.with(|c| c.get()) - before;
-        menu_after[n] = ctx.is_context_menu_open();
+        menu_after[n] = egui::Popup::is_any_open(&ctx);
     }
 
     // 帧 1：纯 hover → 缩略图出现，菜单没开。
@@ -78,11 +76,15 @@ pub(super) fn check_popup_mutex_with_real_frames() {
     // 帧 4：Escape 关菜单；关菜单那一帧也不残留浮层。
     assert!(!menu_after[4], "Escape 必须关掉菜单");
     assert_eq!(painted[4], 0, "关菜单当帧不许残留浮层");
-    // 帧 5：菜单已关，但 egui 命中测试还留着上一帧的菜单层、hover 尚未重新命中
-    // → 不抢着画（不留残影、不闪一下）。帧 6：hover 真恢复，浮层才重新出现。
-    assert!(!claimed_in_frame[5] && !claimed_in_frame[6]);
-    assert_eq!(painted[5], 0, "菜单刚关、hover 未恢复时不许抢画");
-    assert_eq!(painted[6], 1, "菜单关闭后 hover 恢复才重新画缩略图");
+    // 帧 5：菜单已关、hover 已经恢复 → 浮层允许重新出现。
+    //
+    // 0.29 的 `Area` 关掉之后，命中测试要晚一帧才追上（上一帧的弹层还压在上面），
+    // 所以那时帧 5 必须「什么都不画」。egui 0.35 把弹层换成 `Popup`：关掉的当帧
+    // 该层就从 `visible_layer_ids` 里消失，帧 5 的 hover 是真的恢复了，再压一帧
+    // 反而会闪。要钉的是**顺序**：菜单真关掉之后才准画。
+    assert!(!menu_after[5], "帧 5 菜单必须已经关掉（否则下一句就不是 hover 恢复）");
+    assert_eq!(painted[5], 1, "菜单关掉、hover 恢复后缩略图要回来");
+    assert_eq!(painted[6], 1, "hover 保持时持续画");
 }
 
 /// 证伪 hover 激活那条：菜单开着时把指针移到**另一条**标签，活动标签不许被切走。
@@ -104,14 +106,14 @@ pub(super) fn check_hover_activation_suppressed_while_menu_open() {
 
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
     // 字体要等第一次 run 之后才可用：先跑一帧空帧。
-    let _ = ctx.run(
+    let _ = ctx.run_ui(
         RawInput { screen_rect: Some(screen), ..Default::default() },
-        |_| {},
+        |_ui| {},
     );
     // 用与生产同一套常量 + 同一字体量出第 0 条宽度，才能把指针稳稳放进第 1 条。
-    let font = egui::TextStyle::Button.resolve(&ctx.style());
+    let font = egui::TextStyle::Button.resolve(&ctx.style_of(egui::Theme::Dark));
     let text_w = ctx
-        .fonts(|f| f.layout_no_wrap("Local Shell".to_string(), font, egui::Color32::WHITE))
+        .fonts_mut(|f| f.layout_no_wrap("Local Shell".to_string(), font, egui::Color32::WHITE))
         .size()
         .x;
     let tab_w = super::super::TAB_PAD * 2.0
@@ -140,13 +142,11 @@ pub(super) fn check_hover_activation_suppressed_while_menu_open() {
         if n == 2 {
             win.tab_hover = Some((hovered_session, -5.0));
         }
-        let _ = ctx.run(
-            RawInput { screen_rect: Some(screen), events, ..Default::default() },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| win.draw_tabs(ui));
+        let _ = ctx.run_ui(
+            RawInput { screen_rect: Some(screen), events, ..Default::default() },|ui| { egui::CentralPanel::default().show(ui, |ui| win.draw_tabs(ui));
             },
         );
-        menu_after[n] = ctx.is_context_menu_open();
+        menu_after[n] = egui::Popup::is_any_open(&ctx);
     }
 
     assert!(menu_after[1], "前提：第 1 条标签上右键必须弹出菜单");

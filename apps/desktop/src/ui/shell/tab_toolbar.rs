@@ -55,7 +55,7 @@ const HOVER_FONT_PT: f32 = 11.0;
 
 /// 零内边距：细带的背景要贴住窗沿，不能被 `Frame` 的全局 margin 推走。
 pub(in crate::ui) fn tab_toolbar_frame() -> egui::Frame {
-    egui::Frame::none().fill(crate::theme::chrome(CHROME_SCALE.dialog))
+    egui::Frame::NONE.fill(crate::theme::chrome(CHROME_SCALE.dialog))
 }
 
 /// 读数条的绿 / 红是状态色，不是主题色——主题里没有这两个语义槽，
@@ -172,7 +172,7 @@ fn chip(
 /// 文本与色档都来自 `sysmon_sample::hover_rows`，这里只排格、描边、落笔。
 fn draw_sysmon_hover(ctx: &egui::Context, at: egui::Pos2, reading: &crate::sysmon_sample::Reading) {
     let rows = crate::sysmon_sample::hover_rows(reading);
-    let y = at.y.min(ctx.screen_rect().bottom() - 140.0);
+    let y = at.y.min(ctx.content_rect().bottom() - 140.0);
     egui::Area::new(egui::Id::new("sysmon_hover"))
         .order(egui::Order::Tooltip)
         .anchor(egui::Align2::LEFT_TOP, egui::vec2(at.x, y))
@@ -183,7 +183,7 @@ fn draw_sysmon_hover(ctx: &egui::Context, at: egui::Pos2, reading: &crate::sysmo
             let width = widths.iter().map(|ws| ws.iter().sum::<f32>()).fold(0.0f32, f32::max);
             let rect = ui.allocate_exact_size(egui::vec2(width, rows.len() as f32 * 14.0), egui::Sense::hover()).0;
             let (p, edge) = (ui.painter(), egui::Stroke::new(1.0, egui::Color32::from_rgb(0x66, 0x66, 0x66)));
-            p.rect_filled(rect, 0.0, egui::Color32::from_rgb(0x1A, 0x1A, 0x1A)); p.rect_stroke(rect, 0.0, edge);
+            p.rect_filled(rect, 0.0, egui::Color32::from_rgb(0x1A, 0x1A, 0x1A)); p.rect_stroke(rect, 0.0, edge, egui::StrokeKind::Outside);
             for (ri, ((label, cells), ws)) in rows.iter().zip(&widths).enumerate() {
                 let (ry, mut x) = (rect.top() + ri as f32 * 14.0, rect.left());
                 p.text(egui::pos2(x + 4.0, ry + 7.0), egui::Align2::LEFT_CENTER, *label, f.clone(), crate::theme::chrome(CHROME_SCALE.text)); x += ws[0];

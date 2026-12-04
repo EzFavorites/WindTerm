@@ -35,7 +35,7 @@ fn onekeys_toggle(ui: &mut egui::Ui, size: egui::Vec2, on: &mut bool) -> egui::R
     }
     let p = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(rect);
     let r = size.y / 2.0;
-    p.rect_filled(rect, egui::Rounding::same(r), rgb(if *on { 0x003E69 } else { 0x444444 }));
+    p.rect_filled(rect, egui::CornerRadius::same(r as u8), rgb(if *on { 0x003E69 } else { 0x444444 }));
     let knob = size.y - 4.0;
     let cx = if *on {
         rect.right() - 2.0 - knob / 2.0
@@ -60,7 +60,7 @@ fn modify_link(ui: &mut egui::Ui, rect: egui::Rect, label: &str, enabled: bool) 
             ..egui::TextFormat::simple(egui::TextStyle::Button.resolve(ui.style()), c)
         },
     );
-    let galley = ui.fonts(|f| f.layout_job(job));
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(
         egui::pos2(rect.right() - galley.size().x, rect.center().y - galley.size().y / 2.0),
         galley,
@@ -170,7 +170,7 @@ fn os_glyph(p: &egui::Painter, center: egui::Pos2, idx: usize) {
             for (dx, dy) in [(0.0, 0.0), (7.8, 0.0), (0.0, 7.8), (7.8, 7.8)] {
                 p.rect_filled(
                     egui::Rect::from_min_size(at(dx - 7.2, dy - 7.2), sz(6.8, 6.8)),
-                    egui::Rounding::ZERO,
+                    egui::CornerRadius::ZERO,
                     c,
                 );
             }
@@ -198,7 +198,7 @@ fn dark_cell(ui: &mut egui::Ui, rect: egui::Rect, value: &mut String) {
         ui.add(
             egui::TextEdit::singleline(value)
                 .desired_width(f32::INFINITY)
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         );
     });
 }
@@ -239,13 +239,13 @@ pub(in crate::ui) fn ssh_editor(
             egui::vec2(FIELD_W, FIELD_HH),
         );
         let p = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(rect.expand(2.0));
-        p.rect_filled(rect, egui::Rounding::ZERO, rgb(0x1C1C1C));
-        p.rect_stroke(rect, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x444444)));
+        p.rect_filled(rect, egui::CornerRadius::ZERO, rgb(0x1C1C1C));
+        p.rect_stroke(rect, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(0x444444)), egui::StrokeKind::Outside);
         place(ui, rect.shrink2(egui::vec2(3.0, 2.0)), |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut key.username)
                     .desired_width(f32::INFINITY)
-                    .frame(false),
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
             );
         });
     } else {
@@ -275,7 +275,7 @@ pub(in crate::ui) fn ssh_editor(
             egui::TextEdit::singleline(&mut password)
                 .password(!edit.show_password)
                 .desired_width(f32::INFINITY)
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         )
         .changed()
     });

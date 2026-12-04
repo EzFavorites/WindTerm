@@ -140,7 +140,7 @@ impl TerminalWindow {
             .filter(|(id, z, _)| *z == zone && members.contains(id))
             .map(|(_, _, r)| *r)
             .reduce(|a, b| a.union(b));
-        let bounds = self.ctx.available_rect();
+        let bounds = self.ctx.content_rect();
         let raw = source.unwrap_or_else(|| {
             egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

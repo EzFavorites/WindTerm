@@ -45,8 +45,7 @@ fn panel_stop_cancels_then_frees_the_lease_when_the_outcome_arrives() {
     assert_eq!(registry.holder(session).as_deref(), Some("panel-stop.rhai"));
 
     // 真按一次面板的 Stop：走 `apply_script_cmd`，不是直接调 `cancel()`。
-    let _ = ctx.run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let _ = ctx.run_ui(egui::RawInput::default(),|ui| { egui::CentralPanel::default().show(ui, |ui| {
             win.apply_script_cmd(ui, ScriptCmd::Stop, &[], &[]);
         });
     });

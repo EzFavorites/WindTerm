@@ -178,8 +178,7 @@ fn welcome_frame(screen: egui::Vec2) -> (Vec<String>, usize, Vec<(String, f32)>)
         ..Default::default()
     };
     let mut intent = None;
-    let out = ctx.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let out = ctx.run_ui(input,|ui| { egui::CentralPanel::default().show(ui, |ui| {
             draw_welcome(ui, Lang::En, &mut intent);
         });
     });

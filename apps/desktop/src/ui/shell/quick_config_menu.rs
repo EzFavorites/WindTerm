@@ -86,9 +86,9 @@ pub(super) fn config_menu(
     }
     let hovered = response.on_hover_text(tr::t(lang, "Configure command groups"));
     if hovered.clicked() {
-        ui.memory_mut(|mem| mem.toggle_popup(id));
+        egui::Popup::toggle_id(ui.ctx(), id);
     }
-    if !ui.memory(|mem| mem.is_popup_open(id)) {
+    if !egui::Popup::is_id_open(ui.ctx(), id) {
         return;
     }
     let mut toggled = Vec::new();
@@ -99,7 +99,7 @@ pub(super) fn config_menu(
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fade_in(false)
         .show(ui.ctx(), |ui| {
-            egui::Frame::none()
+            egui::Frame::NONE
                 .fill(LIGHT)
                 .stroke(egui::Stroke::new(1.0, chrome(CHROME_SCALE.border)))
                 .show(ui, |ui| {
@@ -199,7 +199,7 @@ pub(super) fn config_menu(
         });
     if open_commands {
         actions.push(Action::OpenQuickCommands);
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_all(ui.ctx());
     }
     for i in toggled {
         actions.push(Action::QuickGroupToggle(i));
@@ -295,7 +295,7 @@ pub(super) fn close_on_click_outside(ui: &mut egui::Ui, popup: egui::Rect, ancho
         )
     });
     if out {
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_all(ui.ctx());
         if let Some(pos) = pos {
             consume_closing_click(ui, pos);
         }

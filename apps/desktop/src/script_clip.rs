@@ -74,9 +74,13 @@ impl DeskClipboard {
         let truth: ClipboardTruthSlot = Arc::new(Mutex::new(ClipboardTruth::default()));
         // UI 每帧开始就把 Paste 抄一份；脚本线程只在 get() 时读槽，互不阻塞。
         let reactor_truth = Arc::clone(&truth);
+        // 0.35 的 `on_begin_pass` 回调收根 `Ui`（0.29 收 `Context`）。
         ctx.on_begin_pass(
             "script-clipboard-paste",
-            Arc::new(move |ctx: &egui::Context| harvest_paste(ctx, &reactor_truth)),
+            Arc::new(move |ui: &mut egui::Ui| {
+                let ctx = ui.ctx().clone();
+                harvest_paste(&ctx, &reactor_truth);
+            }),
         );
         Self { ctx, truth }
     }

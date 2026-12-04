@@ -27,8 +27,8 @@ pub(in crate::ui) fn play_sound(
     scrim(ui, parent_rect(o));
     let r = dialog_rect(o, d::W, d::H);
     let p = ui.painter().clone();
-    p.rect_filled(r, egui::Rounding::same(3.0), rgb(c::BG));
-    p.rect_stroke(r, egui::Rounding::same(3.0), egui::Stroke::new(1.0, rgb(0x2e2e2e)));
+    p.rect_filled(r, egui::CornerRadius::same(3), rgb(c::BG));
+    p.rect_stroke(r, egui::CornerRadius::same(3), egui::Stroke::new(1.0, rgb(0x2e2e2e)), egui::StrokeKind::Outside);
 
     group_title(&p, r, "Match", d::MATCH_TITLE);
     group_title(&p, r, "Sound", d::SOUND_TITLE);
@@ -63,11 +63,11 @@ pub(in crate::ui) fn play_sound(
         egui::pos2(pat.left(), pat.bottom()),
         egui::vec2(pat.width(), d::FLAG_H),
     );
-    p.rect_filled(pat, egui::Rounding::ZERO, rgb(c::BG));
+    p.rect_filled(pat, egui::CornerRadius::ZERO, rgb(c::BG));
     p.rect_stroke(
         egui::Rect::from_min_max(pat.min, flag.max),
-        egui::Rounding::ZERO,
-        egui::Stroke::new(1.0, rgb(0x444444)),
+        egui::CornerRadius::ZERO,
+        egui::Stroke::new(1.0, rgb(0x444444)), egui::StrokeKind::Outside
     );
     if let Some(i) = sel {
         let rule = &mut win.triggers[i];
@@ -82,7 +82,7 @@ pub(in crate::ui) fn play_sound(
                     egui::TextEdit::multiline(&mut rule.pattern)
                         .font(super::fields::mono(super::fields::FS))
                         .text_color(rgb(c::TEXT_2))
-                        .frame(false)
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                         .desired_width(f32::INFINITY),
                 );
             },
@@ -104,15 +104,15 @@ pub(in crate::ui) fn play_sound(
         d::LABELS[1],
         'D',
     );
-    p.rect_filled(desc, egui::Rounding::ZERO, rgb(c::BG));
-    p.rect_stroke(desc, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x444444)));
+    p.rect_filled(desc, egui::CornerRadius::ZERO, rgb(c::BG));
+    p.rect_stroke(desc, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(0x444444)), egui::StrokeKind::Outside);
     if let Some(i) = sel {
         super::fields::place(ui, desc.shrink2(egui::vec2(5.0, 3.0)), |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut win.triggers[i].description)
                     .font(super::fields::mono(super::fields::FS))
                     .text_color(rgb(c::TEXT_2))
-                    .frame(false)
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                     .desired_width(f32::INFINITY),
             );
         });
@@ -218,5 +218,5 @@ fn box_at(p: &egui::Painter, r: egui::Rect, top: f32, h: f32) {
             h,
         ),
     );
-    p.rect_stroke(gr, egui::Rounding::same(3.0), egui::Stroke::new(1.0, rgb(0x2e2e2e)));
+    p.rect_stroke(gr, egui::CornerRadius::same(3), egui::Stroke::new(1.0, rgb(0x2e2e2e)), egui::StrokeKind::Outside);
 }

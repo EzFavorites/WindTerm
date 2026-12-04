@@ -143,10 +143,10 @@ pub(in crate::ui) fn canvas_bg() -> egui::Color32 {
 ///
 /// 组件之外的一切（菜单栏、会话树、终端网格）都是噪音：出图要能一眼看出
 /// 「这个组件长什么样」，也要能逐字节比对——底色是固定的，不依赖终端内容。
-pub(in crate::ui) fn show_canvas(ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) {
+pub(in crate::ui) fn show_canvas(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::CentralPanel::default()
-        .frame(egui::Frame::none().fill(canvas_bg()))
-        .show(ctx, |ui| add(ui));
+        .frame(egui::Frame::NONE.fill(canvas_bg()))
+        .show(ui, |ui| add(ui));
 }
 
 /// **横栏组件**的单独舞台。整宽、定高，钉在画布左上角。
@@ -160,7 +160,7 @@ pub(in crate::ui) fn show_bar_canvas(
     height: f32,
     add: impl FnOnce(&mut egui::Ui),
 ) {
-    let width = ctx.screen_rect().width() - 16.0;
+    let width = ctx.content_rect().width() - 16.0;
     egui::Area::new(egui::Id::new("component_bar_canvas"))
         .fixed_pos(egui::pos2(0.0, 0.0))
         .movable(false)
@@ -170,9 +170,9 @@ pub(in crate::ui) fn show_bar_canvas(
         .fade_in(false)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            egui::Frame::none()
+            egui::Frame::NONE
                 .fill(canvas_bg())
-                .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                .inner_margin(egui::Margin::symmetric(8, 3))
                 .show(ui, |ui| {
                     ui.set_width(width);
                     ui.set_min_height(height - 6.0);
@@ -231,7 +231,7 @@ impl<'a> AnchoredWindow<'a> {
     ) -> bool {
         let mut open = true;
         // 同 StableWindow：window_fill 让给了菜单弹层，窗口显式回填 panel_bg。
-        let mut frame = egui::Frame::window(&ctx.style().clone());
+        let mut frame = egui::Frame::window(&ctx.style_of(egui::Theme::Dark).clone());
         frame.fill = canvas_bg();
         let mut window = egui::Window::new(self.title.clone())
             .id(egui::Id::new(self.id))

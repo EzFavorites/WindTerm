@@ -24,6 +24,9 @@ mod window_tabs;
 mod startup_defaults;
 mod dialogs; mod dispatch; mod lifecycle_events; mod trigger_intents;
 mod effects; mod harness;
+mod menu_compat;
+mod root_ui;
+mod wheel;
 // 统一图标注册中心：Lucide 折线常量 + 唯一绘制入口（见 icons.rs 模块头）。
 mod icons;
 mod icons_generated;
@@ -753,7 +756,12 @@ pub use tab::Tab;
 // 点击把命令 ID 交给 `dispatch`，未接线的项由 `capability` 判定并置灰。
 
 impl TerminalWindow {
-    pub fn draw(&mut self, ctx: &egui::Context) {
+    // egui 0.32 起面板挂在根 `Ui` 上（`Panel::show(ui, ..)`），不再挂 `Context`。
+    // 需要 `Context` 的调用点（提示条 / 夹具冻结时钟 / 浮层）在这里取一份克隆：
+    // `Context` 内部是 Arc，克隆不复制状态，也不是每帧新建。
+    pub fn draw(&mut self, root: &mut egui::Ui) {
+        let ctx = root.ctx().clone();
+        let ctx = &ctx;
         // 字形缓存世代淘汰：一帧一次，在画任何 pane 之前。两分缓存
         // （主区 / Shell 面板）各清上一帧没被触摸的键——滚动一档后不再见的
         // 旧行被回收，缓存不无限增长；本帧要画的键随后由 `paint_rows` 标
@@ -779,7 +787,7 @@ impl TerminalWindow {
         // egui 会把「未聚焦」画出来。夹具里钉成聚焦态，基线才是用户所见。
         harness::pretend_focused(ctx);
         if let Some(comp) = self.comp_demo {
-            self.draw_component_demo(ctx, comp);
+            self.draw_component_demo(root, comp);
             return;
         }
         // 帧首前置阶段：锁屏边界 / 模态键盘 / 全局快捷键门控 / prefs 版本号，
@@ -874,15 +882,15 @@ impl TerminalWindow {
         // **菜单栏必须留着**，否则用户点进专注模式后没有退出的路。
         let focus = self.view.focus_mode;
         // P4：落点边带按「整窗可用区」算，必须在任何面板切分之前取。
-        let bounds = ctx.available_rect();
+        let bounds = root.available_rect_before_wrap();
         self.dock_rects.clear();
 
         let menu_bar_h = shell::menu_bar_height(ctx, self);
         if self.view.show_menu_bar {
-            egui::TopBottomPanel::top("menu_bar")
-                .exact_height(menu_bar_h)
+            egui::Panel::top("menu_bar")
+                .exact_size(menu_bar_h)
                 .frame(shell::menu_bar_frame())
-                .show(ctx, |ui| {
+                .show(root, |ui| {
                     if menu_bar_h >= shell::MENU_BAR_H {
                         ui.horizontal_centered(|ui| self.draw_menu(ui));
                     }
@@ -894,18 +902,18 @@ impl TerminalWindow {
         if self.view.show_status_bar && !focus {
             // 查找命中时整条状态栏换蓝底（视觉基线的联动），底色必须在这一层换。
             let accent = self.find_hit().is_some();
-            egui::TopBottomPanel::bottom("status_bar")
-                .exact_height(shell::STATUS_BAR_H)
+            egui::Panel::bottom("status_bar")
+                .exact_size(shell::STATUS_BAR_H)
                 .frame(shell::status_bar_frame(accent))
-                .show(ctx, |ui| {
+                .show(root, |ui| {
                     self.draw_status_bar(ui);
                 });
         }
         if self.view.show_quick_bar && !focus {
             let mut actions = Vec::new();
-                egui::TopBottomPanel::bottom("quick_command_bar")
-                    .exact_height(shell::QUICK_BAR_H)
-                    .show(ctx, |ui| {
+                egui::Panel::bottom("quick_command_bar")
+                    .exact_size(shell::QUICK_BAR_H)
+                    .show(root, |ui| {
                         shell::draw_quick_command_bar(
                             ui,
                             &self.view.quick_groups_visible,
@@ -915,7 +923,7 @@ impl TerminalWindow {
                             self.lang(),
                             // 快捷栏是整窗宽的 `TopBottomPanel`：栏右沿 = 窗口右沿。
                             // 右端 `⚙ ×` 靠这个数往回退 7.5（视觉基线实测）。
-                            ui.ctx().screen_rect().right(),
+                            ui.ctx().content_rect().right(),
                         );
                     });
             for action in actions {
@@ -944,11 +952,11 @@ impl TerminalWindow {
             // R4：状态只读、缓冲可变——两者是不同字段，借用互不干扰。
             let find_state = &self.view.find;
             let input = &mut self.find_input;
-            egui::TopBottomPanel::bottom("find_bar")
-                .exact_height(shell::FIND_BAR_H)
+            egui::Panel::bottom("find_bar")
+                .exact_size(shell::FIND_BAR_H)
                 .frame(shell::find_bar_frame())
                 .show_separator_line(false)
-                .show(ctx, |ui| {
+                .show(root, |ui| {
                     let mut dispatch = |action: Action| find_actions.push(action);
                     draw_find_bar(ui, find_state, input, total, self.view.lang, &mut dispatch);
                 });
@@ -967,13 +975,13 @@ impl TerminalWindow {
         // 底带展开态的覆盖矩形：此刻只声明了菜单栏 / 状态栏 / 快捷栏，剩下的
         // 整块就是「上沿到菜单栏、下沿到状态栏」的区域。必须在底带与其余面板
         // **之前**取，否则会被它们切走。展开态由帧末的浮层盖住这一块。
-        let bottom_overlay_rect = ctx.available_rect();
+        let bottom_overlay_rect = root.available_rect_before_wrap();
 
         // 新版截图：底带在左右带**下方**、横跨整窗宽度。egui 先声明的 panel
         // 占外圈，顺序必须是 状态栏 → 快捷栏 → 底带 → 左右竖带 → 标签条 →
         // 窗格工具行 → Sysmon 细带 → 中央区；底带挪到竖带之后就只切走中间一条。
         if !focus {
-            self.draw_dock_zone(ctx, DockZone::Bottom);
+            self.draw_dock_zone(root, DockZone::Bottom);
         }
 
         // P4：**发射点固定，成员与位次是数据**。两条竖带都必须在标签条之前
@@ -982,8 +990,8 @@ impl TerminalWindow {
         // 标签条之后，于是它矮了 56 点、标签条一路铺到右带上方，`A ＋ ≡`
         // 三颗也就永远对不上视觉基线里的位置。
         if !focus {
-            self.draw_dock_zone(ctx, DockZone::Left);
-            self.draw_dock_zone(ctx, DockZone::Right);
+            self.draw_dock_zone(root, DockZone::Left);
+            self.draw_dock_zone(root, DockZone::Right);
         }
 
         // T3 / P5：标签条与窗格工具行是两条独立顶栏（picture-1/2 的结构）。
@@ -994,14 +1002,14 @@ impl TerminalWindow {
         // 会出现「全窗一条 + 每格一条」的重复 chrome。单窗格路径一个像素不动，
         // 12 张整窗视觉基线因此不受影响。
         if !focus && self.layout.is_single() {
-            egui::TopBottomPanel::top("tabs_bar")
-                .exact_height(shell::TAB_BAR_H)
+            egui::Panel::top("tabs_bar")
+                .exact_size(shell::TAB_BAR_H)
                 .frame(shell::bar_frame())
                 // 视觉基线里标签条与工具行之间**没有**分隔线：两侧同色，只有标签
                 // 块的明暗差。egui 默认会在条内最后 1 px 画一条 `#444444`，
                 // 在两张深底之间就是一条凭空多出来的亮线。
                 .show_separator_line(false)
-                .show(ctx, |ui| {
+                .show(root, |ui| {
                     ui.horizontal_centered(|ui| {
                         self.draw_tabs(ui);
                     });
@@ -1010,11 +1018,11 @@ impl TerminalWindow {
             // `view.show_toolbar` 管。专注模式仍然连标签条一起压掉（上游那个 if
             // 已经管住了），所以这里不再重复判 `focus`。
             if self.view.show_toolbar {
-                egui::TopBottomPanel::top("pane_tools")
-                    .exact_height(shell::PANE_TOOLS_H)
+                egui::Panel::top("pane_tools")
+                    .exact_size(shell::PANE_TOOLS_H)
                     .frame(shell::tool_row_frame())
                     .show_separator_line(false)
-                    .show(ctx, |ui| {
+                    .show(root, |ui| {
                         self.draw_pane_tools(ui);
                     });
             }
@@ -1023,7 +1031,7 @@ impl TerminalWindow {
         // 断开态顶部提示带：只在活动标签断开时画，占终端区顶部自己的一行。
         // 回车与按钮两个入口都在这条带里，且与显示判据共用同一份条件，
         // 已连接时这函数一个输入事件都不碰（见 notice.rs）。
-        self.draw_disconnect_banner(ctx);
+        self.draw_disconnect_banner(root);
 
         // 右带已在两条竖带那里一起声明（见上）。
 
@@ -1032,11 +1040,11 @@ impl TerminalWindow {
         // ④-1：分屏时 Sysmon 由每片 pane 自己画（见 `pane_chrome`），这条全窗
         // 底带只在单窗格时声明。
         if !focus && self.layout.is_single() {
-            egui::TopBottomPanel::bottom("tab_toolbar")
-                .exact_height(self.tab_toolbar_height(self.active))
+            egui::Panel::bottom("tab_toolbar")
+                .exact_size(self.tab_toolbar_height(self.active))
                 .frame(shell::tab_toolbar_frame())
                 .show_separator_line(false)
-                .show(ctx, |ui| self.draw_tab_toolbar(ui, None, self.active));
+                .show(root, |ui| self.draw_tab_toolbar(ui, None, self.active));
         }
 
         // P4：拖拽中的落点提示（只在按住时画）+ 松手判定。两件都必须在三条带
@@ -1049,9 +1057,9 @@ impl TerminalWindow {
         // 而不是覆盖——PTY 上报的 `rows` 与屏幕上真能看见的行数一致，终端
         // 底部一行不再被进度条盖住。过去声明在之后，进度条压住终端末行而
         // 该行仍算进 `rows`，程序输出最后一行永远看不见。
-        self.draw_xfer_status(ctx);
+        self.draw_xfer_status(root);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(root, |ui| {
             // R14-d：只有真的分了屏才进递归切分；单窗格保持原路径。
             if self.layout.is_single() {
                 self.draw_terminal_area(ui);
@@ -1075,7 +1083,7 @@ impl TerminalWindow {
         }
 
         // 模态灰罩：盖住上面所有面板，对话框在更高的层里浮着。
-        // `Order::PanelResizeLine` 保证它在 Background（面板）与 Middle（对话框）
+        // `Order::Middle` 保证它在 Background（面板）与 Middle（对话框）
         // 之间，与本句出现在哪个调用位置无关；放在对话框段之前只为可读性。
         if self.modal_dialog_open() {
             overlays::draw_backdrop(ctx);

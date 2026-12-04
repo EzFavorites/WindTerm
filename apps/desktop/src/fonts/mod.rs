@@ -475,12 +475,12 @@ impl TerminalFonts {
 
         if let Some(slot) = &self.slots[0] {
             defs.font_data
-                .insert("windterm-w0".to_owned(), slot.data.clone());
+                .insert("windterm-w0".to_owned(), std::sync::Arc::new(slot.data.clone()));
         }
         for (i, slot) in self.slots.iter().enumerate().skip(1) {
             if let Some(slot) = slot {
                 defs.font_data
-                    .insert(format!("windterm-w{i}"), slot.data.clone());
+                    .insert(format!("windterm-w{i}"), std::sync::Arc::new(slot.data.clone()));
             }
         }
 
@@ -505,7 +505,7 @@ impl TerminalFonts {
             match self.weighted_primary() {
                 Some(weighted) => {
                     defs.font_data
-                        .insert("windterm-w0-weight".to_owned(), weighted);
+                        .insert("windterm-w0-weight".to_owned(), std::sync::Arc::new(weighted));
                     term_stack.push("windterm-w0-weight".to_owned());
                 }
                 None => term_stack.push("windterm-w0".to_owned()),
@@ -581,7 +581,7 @@ impl TerminalFonts {
         // 最宽的等宽字形 advance，向下取整到 0.1pt 的整数倍——「格宽 ≥ 每个
         // 字形的实际宽」，任何面里任何字形都不会溢出到下一格。
         let id = self.font_id();
-        let (cell_w, cell_h) = ctx.fonts(|fonts| {
+        let (cell_w, cell_h) = ctx.fonts_mut(|fonts| {
             let w = fonts.glyph_width(&id, 'M');
             let h = fonts.row_height(&id);
             (w, h)

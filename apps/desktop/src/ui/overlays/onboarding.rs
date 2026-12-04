@@ -286,7 +286,7 @@ fn draw_welcome(ui: &mut egui::Ui, lang: Lang, intent: &mut Option<Intent>) {
     let bullet_font = crate::ui::kit::type_scale::small();
 
     // 真实行高由字体给，不猜：改字号时留白跟着变，不会重新出现「一大片空」。
-    let row_h = |font: &egui::FontId| ui.fonts(|fonts| fonts.row_height(font));
+    let row_h = |font: &egui::FontId| ui.ctx().fonts_mut(|fonts| fonts.row_height(font));
     let heading_h = row_h(&heading_font);
     let subtitle_h = row_h(&subtitle_font);
     let bullet_h = row_h(&bullet_font).max(WELCOME_MARK);
@@ -331,7 +331,7 @@ fn draw_welcome(ui: &mut egui::Ui, lang: Lang, intent: &mut Option<Intent>) {
                             egui::vec2(WELCOME_MARK, WELCOME_MARK),
                             egui::Sense::hover(),
                         );
-                        ui.painter().rect_filled(mark, egui::Rounding::same(1.0), accent);
+                        ui.painter().rect_filled(mark, egui::CornerRadius::same(1), accent);
                         ui.label(egui::RichText::new(*bullet).font(bullet_font.clone()).color(text));
                     });
                     if i + 1 < WELCOME_BULLETS.len() {

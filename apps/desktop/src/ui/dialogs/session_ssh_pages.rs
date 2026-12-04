@@ -101,11 +101,11 @@ fn algorithm_page(ui: &mut egui::Ui, id: &str, title: &str, names: &[&str], heig
     heading(ui, title);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(FORM_W, height), egui::Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, egui::Rounding::ZERO, rgb(0x1C1C1C));
+    p.rect_filled(rect, egui::CornerRadius::ZERO, rgb(0x1C1C1C));
     ui.painter_at(rect.expand(2.0)).rect_stroke(
         rect,
-        egui::Rounding::ZERO,
-        egui::Stroke::new(1.0, rgb(0x444444)),
+        egui::CornerRadius::ZERO,
+        egui::Stroke::new(1.0, rgb(0x444444)), egui::StrokeKind::Outside
     );
     let body_bottom = rect.bottom() - FOOT_H;
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -119,7 +119,7 @@ fn algorithm_page(ui: &mut egui::Ui, id: &str, title: &str, names: &[&str], heig
             egui::pos2(rect.right() - 1.0, top + ROW_PITCH),
         );
         if i == 0 {
-            p.rect_filled(row, egui::Rounding::ZERO, rgb(0x282828));
+            p.rect_filled(row, egui::CornerRadius::ZERO, rgb(0x282828));
         }
         p.text(
             egui::pos2(row.left() + 4.0, row.center().y),
@@ -247,7 +247,7 @@ fn x11_page(win: &mut TerminalWindow, ui: &mut egui::Ui) {
             ui.add_space(8.0);
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(235.0, ROW_H), egui::Sense::hover());
             let p = ui.painter_at(rect);
-            p.rect_filled(rect, egui::Rounding::ZERO, rgb(0x333333));
+            p.rect_filled(rect, egui::CornerRadius::ZERO, rgb(0x333333));
             let display = std::env::var("DISPLAY").unwrap_or_else(|_| "localhost:0.0".to_string());
             p.text(
                 rect.left_center() + egui::vec2(6.0, 0.0),

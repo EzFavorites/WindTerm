@@ -103,11 +103,11 @@ impl TerminalWindow {
                 // 脚本入口本来就是上下文相关动作，菜单栏没有同义路径。
                 if ui.button(run_script).clicked() {
                     work.push(Work::RunScript);
-                    ui.close_menu();
+                    ui.close();
                 }
                 if ui.button(activate).clicked() {
                     work.push(Work::Focus);
-                    ui.close_menu();
+                    ui.close();
                 }
             });
         });

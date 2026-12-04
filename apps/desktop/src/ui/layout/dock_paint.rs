@@ -108,7 +108,7 @@ fn hint_geometry(
 /// 外壳的 stroke 只会给整条带描一圈，带内各面板自己并没有完整边框（用户反馈
 /// 「部分面板依然没有边框」）。统一改成每个面板自己画一圈，才真正一致。
 pub(super) fn panel_frame() -> egui::Frame {
-    egui::Frame::none().fill(crate::theme::chrome(term_core::theme::CHROME_SCALE.dialog))
+    egui::Frame::NONE.fill(crate::theme::chrome(term_core::theme::CHROME_SCALE.dialog))
 }
 
 /// 给单个面板画一圈 1px 外框。所有面板（左右带的每一块、底带每个分组、
@@ -121,7 +121,7 @@ pub(super) fn paint_panel_border(p: &egui::Painter, rect: egui::Rect) {
         egui::Stroke::new(
             1.0,
             crate::theme::chrome(term_core::theme::CHROME_SCALE.border),
-        ),
+        ), egui::StrokeKind::Outside
     );
 }
 
@@ -130,9 +130,11 @@ impl TerminalWindow {
     ///
     /// 底带是例外：它是**一条带 + 标签条**（`dock_bottom`），不是「每个成员一条
     /// 面板」。所以 `Bottom` 整支交给 `draw_bottom_dock`，本函数不再逐成员循环。
-    pub(in crate::ui) fn draw_dock_zone(&mut self, ctx: &egui::Context, zone: DockZone) {
+    pub(in crate::ui) fn draw_dock_zone(&mut self, ui: &mut egui::Ui, zone: DockZone) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
         if zone == DockZone::Bottom {
-            self.draw_bottom_dock(ctx);
+            self.draw_bottom_dock(ui);
             return;
         }
         let ids: Vec<PanelId> = self
@@ -166,15 +168,15 @@ impl TerminalWindow {
         // 齿轮菜单攒下的命令：等这条带画完再落地，否则本帧的成员表与矩形对不上。
         let mut cmds: Vec<super::dock_bottom::Cmd> = Vec::new();
         let panel = if zone == DockZone::Left {
-            egui::SidePanel::left(egui::Id::new(zone.name()))
+            egui::Panel::left(egui::Id::new(zone.name()))
         } else {
-            egui::SidePanel::right(egui::Id::new(zone.name()))
+            egui::Panel::right(egui::Id::new(zone.name()))
         };
         panel
-            .default_width(width)
+            .default_size(width)
             .resizable(true)
             .frame(panel_frame())
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let avail = ui.available_rect_before_wrap();
                 if empty_band {
                     let mut child = ui.new_child(
@@ -377,7 +379,7 @@ impl TerminalWindow {
         ));
         let (band, line) = hint_geometry(bounds, zone, index, &self.dock_rects);
         painter.rect_filled(band, 4.0, accent.gamma_multiply(0.16));
-        painter.rect_stroke(band, 4.0, egui::Stroke::new(1.0, accent));
+        painter.rect_stroke(band, 4.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Outside);
         painter.rect_filled(line, 1.0, accent);
     }
 
@@ -398,9 +400,9 @@ impl TerminalWindow {
         let centre = self
             .ctx
             .input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()))
-            .unwrap_or_else(|| self.ctx.available_rect().center());
+            .unwrap_or_else(|| self.ctx.content_rect().center());
         let min = centre - egui::vec2(40.0, 12.0);
-        let bounds = self.ctx.available_rect();
+        let bounds = self.ctx.content_rect();
         egui::pos2(
             min.x
                 .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left())),
@@ -451,8 +453,7 @@ mod tests {
         };
         // egui 0.29 的 hover 命中在 end_pass 才算出来，所以第二帧才读到 hovered。
         for frame in 0..2 {
-            let out = ctx.run(input.clone(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let out = ctx.run_ui(input.clone(),|ui| { egui::CentralPanel::default().show(ui, |ui| {
                     let response = grip(ui, PanelId::Sidebar);
                     if frame == 1 {
                         assert!(response.hovered(), "探针前提：指针确实落在整块抓手上");
@@ -522,7 +523,7 @@ mod tests {
         };
         // 两帧：第一帧 egui 才登记窗口 id / tab 命中区，第二帧才稳定。
         for _ in 0..2 {
-            let _ = ctx.run(input.clone(), |ctx| win.draw_floating_panels(ctx));
+            let _ = ctx.run_ui(input.clone(),|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; win.draw_floating_panels(ctx) });
         }
         assert!(win.dock.is_band_floating(DockZone::Right));
         win.set_band_tab(DockZone::Right, PanelId::Outline);

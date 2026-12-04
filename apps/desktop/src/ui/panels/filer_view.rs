@@ -46,7 +46,7 @@ fn row_salt(line: &FileLine) -> (String, String) {
 
 /// 滚轮像素量 → 整行位移。`pointer_in_list` 为假时一律 0。
 ///
-/// 门为什么长在这里而不是调用处：`InputState.raw_scroll_delta` 是**整帧全局**
+/// 门为什么长在这里而不是调用处：`InputState.smooth_scroll_delta` 是**整帧全局**
 /// 的输入状态，跟「这个 child Ui 的矩形、裁剪、hover」全都无关。无条件读它，
 /// 等于把窗口里每一次滚轮都记到本面板账上——指针停在终端上、停在 Explorer 上，
 /// 动的永远是这一列文件列表（2026-11-14 用户实测）。
@@ -214,7 +214,7 @@ impl TerminalWindow {
             egui::vec2(edit_w, PATH_H - 2.0),
             egui::TextEdit::singleline(&mut path_input)
                 .id(egui::Id::new("filer_path_input"))
-                .frame(false)
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                 .font(crate::ui::type_scale::small())
                 .text_color(text_col),
         );
@@ -291,7 +291,7 @@ impl TerminalWindow {
         list_ui.set_clip_rect(list_rect);
         list_ui.spacing_mut().item_spacing.y = 0.0;
         let wheel = wheel_rows(
-            list_ui.input(|i| i.raw_scroll_delta.y),
+            crate::ui::wheel::raw_scroll(&list_ui).y,
             list_ui.rect_contains_pointer(list_rect),
         );
         let visible = (list_rect.height() / ROW_H).floor().max(0.0) as usize;
@@ -328,7 +328,7 @@ impl TerminalWindow {
             } else if line.is_symlink {
                 list_ui
                     .painter()
-                    .rect_stroke(icon, 1.0, egui::Stroke::new(1.0, dim));
+                    .rect_stroke(icon, 1.0, egui::Stroke::new(1.0, dim), egui::StrokeKind::Outside);
             }
             // 名字左对齐、按可用宽度按字符截断。用 `add_sized(Label)` 会把整条
             // 文字在给定宽度里居中（实测 `AITOSee` 跑到了图标与日期中间），
@@ -397,7 +397,7 @@ impl TerminalWindow {
                 if !line.is_dir {
                     if ui.button(preview_label).clicked() {
                         open_at = Some(start + offset);
-                        ui.close_menu();
+                        ui.close();
                     }
                     ui.separator();
                 }
@@ -407,7 +407,7 @@ impl TerminalWindow {
                     .clicked()
                 {
                     xfer = Some(pick);
-                    ui.close_menu();
+                    ui.close();
                 }
                 // 官网 page/21：一次勾选多个本地文件/目录上传。入口放在右键菜单
                 // 而不是路径栏——那四颗按钮的几何是视觉基线，多一颗就得重冻。
@@ -415,7 +415,7 @@ impl TerminalWindow {
                 // 文件填远端当前目录（源由弹层自己列，不依赖这一行）。
                 ui.separator();
                 let pick = ui.add_enabled(blocker.is_ok() && !sync_running, egui::Button::new("选择多个本地文件上传…"));
-                if pick.on_hover_text("勾选多个本地文件/目录，逐个上传到远端当前目录").clicked() { multi_upload = true; ui.close_menu(); }
+                if pick.on_hover_text("勾选多个本地文件/目录，逐个上传到远端当前目录").clicked() { multi_upload = true; ui.close(); }
                 if let Err(why) = blocker {
                     ui.label(egui::RichText::new(why).weak().small());
                 } else if sync_running {
@@ -433,7 +433,7 @@ impl TerminalWindow {
                         .clicked()
                     {
                         sync_now = true;
-                        ui.close_menu();
+                        ui.close();
                     }
                     if let Some(why) = sync_blocker {
                         ui.label(egui::RichText::new(why).weak().small());
@@ -447,7 +447,7 @@ impl TerminalWindow {
                             dir: here.clone(),
                             name: String::new(),
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                     ui.separator();
                     if ui
@@ -460,7 +460,7 @@ impl TerminalWindow {
                             // 拿标签去改名会把尾斜杠一起写进去。
                             name: line.raw_name.clone(),
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .add_enabled(!sync_running, egui::Button::new(permissions_label))
@@ -470,7 +470,7 @@ impl TerminalWindow {
                             path: line.target.clone(),
                             mode: String::new(),
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .add_enabled(!sync_running, egui::Button::new(delete_label))
@@ -480,7 +480,7 @@ impl TerminalWindow {
                             path: line.target.clone(),
                             is_dir: line.is_dir,
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                     if line.is_dir
                         && ui
@@ -491,7 +491,7 @@ impl TerminalWindow {
                         op = Some(super::ops::FilerOp::DeleteTree {
                             path: line.target.clone(),
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                 }
             });

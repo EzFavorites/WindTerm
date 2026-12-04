@@ -82,7 +82,7 @@ fn set_surface_alpha(visuals: &mut egui::Visuals, alpha: f32) {
 /// 才不会把上一帧 `sync_window_opacity` 装上的 alpha 抹掉。**alpha 的写入**
 /// 仍然只在值变化时发生；这里只是「别弄丢」。
 pub fn window_alpha_of(ctx: &egui::Context) -> f32 {
-    ctx.style().visuals.window_fill.a() as f32 / 255.0
+    ctx.style_of(egui::Theme::Dark).visuals.window_fill.a() as f32 / 255.0
 }
 
 /// 把所有 egui 默认皮肤替换为对齐 WindTerm 视觉基线的自定义视觉。
@@ -130,7 +130,7 @@ pub fn apply_ui_style(ctx: &egui::Context, _palette: &Palette) {
         weak_bg_fill: chrome(bg),
         fg_stroke: egui::Stroke::new(1.0, chrome(s.text)),
         bg_stroke: egui::Stroke::new(1.0, chrome(line)),
-        rounding: egui::Rounding::same(t.radius),
+        corner_radius: egui::CornerRadius::same(t.radius as u8),
         expansion: 0.0,
     };
     // `line`(#2C2C2C) 只用于窗口/菜单外框那一圈更弱的分界；**分隔线本身**
@@ -146,8 +146,8 @@ pub fn apply_ui_style(ctx: &egui::Context, _palette: &Palette) {
     visuals.widgets.open = mk(s.dialog, s.line);
 
     // 弹窗/菜单/窗口：直角、无阴影、细边框（对齐 WindTerm 桌面风）。
-    visuals.window_rounding = egui::Rounding::same(t.radius);
-    visuals.menu_rounding = egui::Rounding::same(t.radius);
+    visuals.window_corner_radius = egui::CornerRadius::same(t.radius as u8);
+    visuals.menu_corner_radius = egui::CornerRadius::same(t.radius as u8);
     visuals.window_shadow = egui::Shadow::NONE;
     visuals.window_stroke = egui::Stroke::new(1.0, chrome(s.border));
     // 把上一帧的窗口 alpha 原样装回重建后的皮肤。出厂态（1.0）必须
@@ -167,15 +167,15 @@ pub fn apply_ui_style(ctx: &egui::Context, _palette: &Palette) {
     // 这不只是「像不像」的问题：比例字体（Ubuntu-Light）的**墨迹中线**比 galley
     // 中线高约 2px，和同行的图标按钮摆在一起就是「文字偏上」；等宽体（Menlo）
     // 的这个差在 0.5px 内，一行里的文字与图标才真的共用一条中线。
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
     crate::ui::kit::type_scale::install_text_styles(&mut style);
 
     // 间距：纵向从 2 抬到 3，让两列表单的行距跟视觉基线的 46px 选中行成比例；
     // 横向 6 给标签与控件之间留出可辨的沟，不再挤成一团。
     style.spacing.item_spacing = egui::vec2(6.0, 3.0);
-    style.spacing.window_margin = egui::Margin::same(8.0);
+    style.spacing.window_margin = egui::Margin::same(8);
     style.spacing.button_padding = egui::vec2(8.0, 3.0);
-    style.spacing.menu_margin = egui::Margin::symmetric(t.menu_pad_x, 3.0);
+    style.spacing.menu_margin = egui::Margin::symmetric(t.menu_pad_x as i8, 3.0 as i8);
     // **egui 默认 `menu_width = 400`**（`style.rs:1256`），而 `ui.menu_button`
     // 的弹层 `Area` 正是按 `default_width(menu_width)` 建的。手绘菜单行按
     // `available_width` 铺满整行，于是每个下拉菜单都是 ~400 点宽的一堵灰墙：
@@ -187,5 +187,5 @@ pub fn apply_ui_style(ctx: &egui::Context, _palette: &Palette) {
     style.spacing.icon_width = 14.0;
     style.spacing.icon_spacing = 6.0;
     style.spacing.indent = 14.0;
-    ctx.set_style(style);
+    ctx.all_styles_mut(|s| *s = style.clone());
 }

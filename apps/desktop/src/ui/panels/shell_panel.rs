@@ -283,11 +283,11 @@ fn draw_list(win: &mut TerminalWindow, ui: &mut egui::Ui, anchor: egui::Rect, to
         .show(ui.ctx(), |ui| {
             // 与菜单栏弹层同一套控件视觉（悬停 / 选中的蓝块由它给）。
             apply_popup_style(ui);
-            egui::Frame::none()
+            egui::Frame::NONE
                 .fill(popup_bg())
                 .stroke(egui::Stroke::new(1.0, crate::theme::chrome(s.line)))
-                .rounding(4.0)
-                .inner_margin(egui::Margin::same(LIST_PAD))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::same(LIST_PAD as i8))
                 .show(ui, |ui| {
                     ui.set_width(LIST_W);
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -296,8 +296,8 @@ fn draw_list(win: &mut TerminalWindow, ui: &mut egui::Ui, anchor: egui::Rect, to
                             egui::TextEdit::singleline(&mut win.shell_filter)
                                 .id(egui::Id::new("shell_tab_filter"))
                                 .hint_text(egui::RichText::new(hint).color(crate::theme::chrome(s.hint)))
-                                .frame(false)
-                                .margin(egui::Margin::symmetric(0.0, 3.0))
+                                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
+                                .margin(egui::Margin::symmetric(0, 3))
                                 .font(crate::ui::type_scale::body())
                                 .text_color(text_c)
                                 .desired_width(LIST_W - COUNT_W - LIST_PAD),
@@ -421,8 +421,7 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let out = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let out = ctx.run_ui(input,|ui| { egui::CentralPanel::default().show(ui, |ui| {
                     win.draw_panel_body(term_app::dock::PanelId::Shell, ui);
                 });
             });

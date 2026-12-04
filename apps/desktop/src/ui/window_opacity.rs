@@ -142,7 +142,7 @@ impl TerminalWindow {
                 .alpha_permille
                 .is_some_and(|applied| applied < 1000);
             if alpha < 1.0 || was_translucent {
-                let mut visuals = ctx.style().visuals.clone();
+                let mut visuals = ctx.style_of(egui::Theme::Dark).visuals.clone();
                 crate::theme::set_window_alpha(&mut visuals, alpha);
                 ctx.set_visuals(visuals);
             }
@@ -269,6 +269,22 @@ mod tests {
         crate::theme::set_window_alpha(&mut visuals, 1.0);
         assert!(visuals.panel_fill.is_opaque());
         assert!(visuals.window_fill.is_opaque());
-        assert_eq!(visuals.panel_fill.r(), base.r(), "RGB 不该被预乘抹掉");
+        // ecolor 0.29 的 `from_rgba_unmultiplied` / `to_srgba_unmultiplied` 走
+        // **线性空间**（`Rgba`，f32），往返一次能原样回到 27；0.35 改成了
+        // **gamma 字节空间**（`value as f32 * a/255` 再 `value * 255/a`），
+        // 8/77 这一档往返会掉 1 个色阶（27 → 26）。这不是「被预乘抹掉」，
+        // 是 8bit 预乘固有的量化误差，允许 1 个色阶。
+        let rounded = visuals.panel_fill.r();
+        assert!(
+            (rounded as i32 - base.r() as i32).abs() <= 1,
+            "RGB 不该被预乘抹掉：{} vs {}",
+            rounded,
+            base.r()
+        );
+        // 真正该钉的是「会不会一路往下漂」：再走一轮 0.3 → 1.0 必须停在同一个
+        // 字节上（生产上 `apply_ui_style` 每帧从调色板整体重建，本来就只受这一跳）。
+        crate::theme::set_window_alpha(&mut visuals, 0.3);
+        crate::theme::set_window_alpha(&mut visuals, 1.0);
+        assert_eq!(visuals.panel_fill.r(), rounded, "第二轮往返不许再往下掉");
     }
 }

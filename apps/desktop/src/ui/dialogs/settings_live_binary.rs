@@ -291,8 +291,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut widths: Vec<f32> = Vec::new();
         let mut rights: Vec<f32> = Vec::new();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = ctx.run_ui(egui::RawInput::default(),|ui| { egui::CentralPanel::default().show(ui, |ui| {
                 // 一、标签格自己的宽度。
                 for label in labels {
                     ui.horizontal(|ui| {
@@ -341,8 +340,7 @@ mod tests {
         let ctx = egui::Context::default();
         let cur = HexParams::default();
         let mut got: Option<BinaryEdit> = None;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let _ = ctx.run_ui(egui::RawInput::default(),|ui| { egui::CentralPanel::default().show(ui, |ui| {
                 got = Some(binary(ui, cur));
             });
         });

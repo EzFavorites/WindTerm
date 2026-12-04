@@ -14,5 +14,5 @@ pub fn write(ctx: &egui::Context, text: String) {
 
 /// The text egui last copied, which is what an `OSC 52` read should report.
 pub fn read(ctx: &egui::Context) -> String {
-    ctx.output(|o| o.copied_text.clone())
+    ctx.output(|o| o.commands.iter().rev().find_map(|c| match c { egui::OutputCommand::CopyText(t) => Some(t.clone()), _ => None }).unwrap_or_default())
 }

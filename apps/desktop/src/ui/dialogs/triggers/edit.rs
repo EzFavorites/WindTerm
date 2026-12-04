@@ -141,8 +141,8 @@ pub(super) fn match_box(
     );
     ui.painter().rect_stroke(
         flag,
-        egui::Rounding::ZERO,
-        egui::Stroke::new(0.6, rgb(c::FIELD_LINE)),
+        egui::CornerRadius::ZERO,
+        egui::Stroke::new(0.6, rgb(c::FIELD_LINE)), egui::StrokeKind::Outside
     );
     flag_bar(
         ui,
@@ -196,8 +196,8 @@ pub(super) fn send(ui: &mut egui::Ui, o: egui::Pos2, view: &mut View, rule: &mut
             egui::vec2(w, spec::send::MODE_TABS_H),
         );
         let active = is_script == (i == 1);
-        p.rect_filled(r, egui::Rounding::ZERO, rgb(if active { 0x3a3a3a } else { c::BG }));
-        p.rect_stroke(r, egui::Rounding::ZERO, egui::Stroke::new(0.6, rgb(c::LINE)));
+        p.rect_filled(r, egui::CornerRadius::ZERO, rgb(if active { 0x3a3a3a } else { c::BG }));
+        p.rect_stroke(r, egui::CornerRadius::ZERO, egui::Stroke::new(0.6, rgb(c::LINE)), egui::StrokeKind::Outside);
         p.text(r.center(), egui::Align2::CENTER_CENTER, *name, mono(crate::ui::type_scale::SIZE_SMALL), rgb(if active { c::TEXT } else { c::TEXT_2 }));
         if ui.allocate_rect(r, egui::Sense::click()).clicked() {
             rule.config.send.mode = if i == 1 {
@@ -216,7 +216,7 @@ pub(super) fn send(ui: &mut egui::Ui, o: egui::Pos2, view: &mut View, rule: &mut
             base + egui::vec2(spec::BODY.2 - 137.0, tabs_top - 3.0),
             egui::vec2(137.0, spec::send::MODE_TABS_H + 4.0),
         );
-        p.rect_filled(r, egui::Rounding::ZERO, rgb(c::BLUE_TRACK));
+        p.rect_filled(r, egui::CornerRadius::ZERO, rgb(c::BLUE_TRACK));
         p.text(
             r.left_center() + egui::vec2(7.0, 0.0),
             egui::Align2::LEFT_CENTER,

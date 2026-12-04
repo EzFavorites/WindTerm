@@ -206,7 +206,7 @@ fn one_frame_draws_without_panicking_and_keeps_the_window_open() {
     let pool = std::sync::Arc::new(term_session::SessionPool::new());
     let mut window = crate::ui::lifecycle_test_support::window_with(pool, &ctx, Vec::new());
     window.open_script_editor(None, Some(&path.to_string_lossy()));
-    let _ = ctx.run(Default::default(), |ctx| window.draw_script_editor(ctx));
+    let _ = ctx.run_ui(Default::default(),|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; window.draw_script_editor(ctx) });
     assert!(window.script_editor.is_some(), "一帧绘制不该把窗口关掉");
     assert!(window.modal_dialog_open(), "一帧绘制后仍该算模态");
     let state = window.script_editor.as_ref().expect("画完仍应在");

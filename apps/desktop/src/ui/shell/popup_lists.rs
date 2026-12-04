@@ -152,7 +152,7 @@ pub(in crate::ui) fn paint_right(
     color: egui::Color32,
 ) -> f32 {
     let job = egui::text::LayoutJob::simple(text.to_string(), font.clone(), color, f32::INFINITY);
-    let galley = ui.fonts(|f| f.layout_job(job));
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
     let w = galley.size().x;
     p.galley(
         egui::pos2(right - w, mid_y - galley.size().y / 2.0),

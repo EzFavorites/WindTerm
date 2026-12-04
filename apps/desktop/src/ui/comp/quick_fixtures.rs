@@ -10,7 +10,9 @@ use super::CompId;
 use crate::ui::harness;
 use crate::ui::TerminalWindow;
 
-pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: CompId) {
+pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, comp: CompId) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
     match comp {
         CompId::QuickCommands => {
             win.view.show_quick_commands = true;
@@ -19,7 +21,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: C
         CompId::QuickConfig => {
             // 左侧 `Config` 面板向上弹，所以栏必须放在画布**底部**；
             // `show_bar_canvas` 钉在左上角，向上弹会直接出画布。
-            ctx.memory_mut(|m| m.open_popup(egui::Id::new("quick_command_config")));
+            egui::Popup::open_id(&ctx, egui::Id::new("quick_command_config"));
             // 真图弹层展示第三个组 `Quick`（ Untitled 命令在它下面缩进展开）。
             // 组名是纯文字行、没有下拉箭头；切换组的下拉在独立的 Quick
             // Commands 配置对话框里，不在这个弹层。
@@ -34,19 +36,19 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: C
                 true,
             ));
             let mut actions = Vec::new();
-            harness::show_canvas(ctx, |_ui| {});
+            harness::show_canvas(ui, |_ui| {});
             let h = crate::ui::shell::QUICK_BAR_H;
-            let w = ctx.screen_rect().width() - 16.0;
-            let y = ctx.screen_rect().height() - h - 8.0;
+            let w = ctx.content_rect().width() - 16.0;
+            let y = ctx.content_rect().height() - h - 8.0;
             egui::Area::new(egui::Id::new("qc_config_bar"))
                 .fixed_pos(egui::pos2(0.0, y))
                 .movable(false)
                 .fade_in(false)
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
-                    egui::Frame::none()
+                    egui::Frame::NONE
                         .fill(harness::canvas_bg())
-                        .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                        .inner_margin(egui::Margin::symmetric(8, 3))
                         .show(ui, |ui| {
                             ui.set_width(w);
                             ui.set_min_height(h - 6.0);

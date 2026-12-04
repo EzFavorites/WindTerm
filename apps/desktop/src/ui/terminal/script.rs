@@ -994,8 +994,7 @@ mod tests {
             });
 
         // 窗口这一侧：跑一帧把模态框立起来（`egui::Window` 只能在帧内画）。
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            window.poll_script_ask(ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(),|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; window.poll_script_ask(ctx);
         });
         assert!(window.script_ask.is_some(), "队列里有请求就该立起模态框");
 
@@ -1013,8 +1012,7 @@ mod tests {
         );
 
         // 队列空 = 不立模态框。
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            window.poll_script_ask(ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(),|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; window.poll_script_ask(ctx);
         });
         assert!(window.script_ask.is_none());
     }
@@ -1050,8 +1048,7 @@ mod tests {
             .collect();
 
         for (index, rx) in channels.iter().enumerate() {
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                window.poll_script_ask(ctx);
+            let _ = ctx.run_ui(egui::RawInput::default(),|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; window.poll_script_ask(ctx);
             });
             let modal = window.script_ask.take().expect("模态框");
             let resolved = overlays::resolve_ask(

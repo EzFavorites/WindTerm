@@ -482,9 +482,12 @@ fn draw_body(ui: &mut egui::Ui, state: &mut ScriptEditorState) {
                 let desired_w =
                     ((longest as f32) * char_w + 24.0).max(ui.available_width() - gutter_w);
                 let layout_font = font_id.clone();
-                let mut layouter = move |ui: &egui::Ui, source: &str, _wrap: f32| {
+                // 0.35 的 layouter 第二个参数从 `&str` 换成 `&dyn TextBuffer`：
+                // 上游要在回调里拿到光标/选区的字节偏移。语法高亮只要文本本身。
+                let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
+                    let source: &str = buf.as_str();
                     let job = highlight_job(source, &layout_font, &colors);
-                    ui.fonts(|fonts| fonts.layout_job(job))
+                    ui.ctx().fonts_mut(|fonts| fonts.layout_job(job))
                 };
                 let output = egui::TextEdit::multiline(&mut text)
                     .id(egui::Id::new(EDITOR_ID))
@@ -492,7 +495,7 @@ fn draw_body(ui: &mut egui::Ui, state: &mut ScriptEditorState) {
                     .desired_rows(line_count)
                     .desired_width(desired_w)
                     .layouter(&mut layouter)
-                    .frame(false)
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                     .show(ui);
 
                 let galley = output.galley.clone();
@@ -502,7 +505,7 @@ fn draw_body(ui: &mut egui::Ui, state: &mut ScriptEditorState) {
                 let painter = ui.painter();
                 for (index, row) in galley.rows.iter().enumerate() {
                     painter.text(
-                        egui::pos2(gutter_rect.right() - 4.0, galley_pos.y + row.rect.top()),
+                        egui::pos2(gutter_rect.right() - 4.0, galley_pos.y + row.rect().top()),
                         egui::Align2::RIGHT_TOP,
                         (index + 1).to_string(),
                         font_id.clone(),

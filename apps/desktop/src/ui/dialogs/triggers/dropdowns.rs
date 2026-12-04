@@ -323,7 +323,7 @@ fn draw(
     };
 
     let mut y = anchor.bottom() + 1.0;
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     if y + h > screen.bottom() - 6.0 {
         y = anchor.top() - h - 1.0;
     }
@@ -343,11 +343,11 @@ fn draw(
         .show(ctx, |ui| {
             ui.set_min_size(r.size());
             let p = ui.painter().clone();
-            p.rect_filled(r, egui::Rounding::ZERO, rgb(skin.bg));
+            p.rect_filled(r, egui::CornerRadius::ZERO, rgb(skin.bg));
             p.rect_stroke(
                 r,
-                egui::Rounding::ZERO,
-                egui::Stroke::new(1.0, rgb(skin.border)),
+                egui::CornerRadius::ZERO,
+                egui::Stroke::new(1.0, rgb(skin.border)), egui::StrokeKind::Outside
             );
             let mut top = r.top() + 1.0;
             let mut logical = 0usize;
@@ -370,7 +370,7 @@ fn draw(
                         );
                         let resp = ui.allocate_rect(row, egui::Sense::click());
                         if current == Some(logical) {
-                            p.rect_filled(row, egui::Rounding::ZERO, rgb(c::SEL));
+                            p.rect_filled(row, egui::CornerRadius::ZERO, rgb(c::SEL));
                         }
                         logical += 1;
                         // 悬停行是 Qt 的 Highlight 蓝 `#007cd2`（视觉基线 `17` 实测：
@@ -392,7 +392,7 @@ fn draw(
                         let hot = resp.hovered();
                         if hot {
                             let fill = if skin.fit_content { 0x3d3d3d } else { 0x007cd2 };
-                            p.rect_filled(row, egui::Rounding::ZERO, rgb(fill));
+                            p.rect_filled(row, egui::CornerRadius::ZERO, rgb(fill));
                         }
                         ul_text(
                             ui,
@@ -425,7 +425,7 @@ fn sound_menu(
     current: &str,
 ) -> (Option<&'static str>, egui::Rect) {
     let row_h = 20.0;
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     let below = (screen.bottom() - anchor.bottom() - 8.0).max(row_h * 4.0);
     let full = ps::SOUND_NAMES.len() as f32 * row_h + 2.0;
     let h = full.min(below);
@@ -443,7 +443,7 @@ fn sound_menu(
         .fixed_pos(r.min)
         .fade_in(false)
         .show(ctx, |ui| {
-            egui::Frame::none()
+            egui::Frame::NONE
                 .fill(rgb(c::BG))
                 .stroke(egui::Stroke::new(1.0, rgb(0x2e2e2e)))
                 .show(ui, |ui| {
@@ -459,7 +459,7 @@ fn sound_menu(
                                 if resp.hovered() || *name == current {
                                     ui.painter().rect_filled(
                                         row,
-                                        egui::Rounding::ZERO,
+                                        egui::CornerRadius::ZERO,
                                         rgb(c::SEL),
                                     );
                                 }

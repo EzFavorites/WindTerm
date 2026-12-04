@@ -86,8 +86,8 @@ impl TerminalWindow {
     /// 每帧一次：把 `Progress` 映射成一行，画在状态栏正上方。
     ///
     /// `None` 时整段短路——空闲路径一个像素都不变。
-    pub(in crate::ui) fn draw_xfer_status(&mut self, ctx: &egui::Context) {
-        let action = self.xfer_action(ctx);
+    pub(in crate::ui) fn draw_xfer_status(&mut self, ui: &mut egui::Ui) {
+        let action = self.xfer_action(ui);
         match action {
             XferUi::None => {}
             XferUi::Cancel => {
@@ -103,7 +103,9 @@ impl TerminalWindow {
     }
 
     /// 画一行并返回意图（不改传输状态，只喂一次速率采样）。
-    fn xfer_action(&mut self, ctx: &egui::Context) -> XferUi {
+    fn xfer_action(&mut self, ui: &mut egui::Ui) -> XferUi {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
         let Some(job) = self.xfer.as_mut() else {
             return XferUi::None;
         };
@@ -195,10 +197,10 @@ impl TerminalWindow {
         let mut action = XferUi::None;
         // 与 `find_bar` 同一条位置逻辑：声明在 `CentralPanel` 之后，覆盖终端
         // 底部一行，**不切分**中央区（终端视口高度不变）。只在有句柄时创建。
-        egui::TopBottomPanel::bottom("xfer_bar")
+        egui::Panel::bottom("xfer_bar")
             .frame(shell::bar_frame())
             .show_separator_line(false)
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 action = draw(ui, &view);
             });
         action

@@ -192,15 +192,15 @@ fn draw_fields(win: &mut TerminalWindow, ui: &mut egui::Ui, edit: &mut ScriptMan
 
 fn draw_new_modal(ui: &mut egui::Ui, edit: &mut ScriptManagerEdit) {
     let ctx = ui.ctx();
-    let center = ctx.screen_rect().center();
+    let center = ctx.content_rect().center();
     egui::Area::new(egui::Id::new("script_new_modal"))
         .fixed_pos(center - egui::vec2(180.0, 55.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            egui::Frame::none()
+            egui::Frame::NONE
                 .fill(egui::Color32::from_rgb(0x1C, 0x1C, 0x1C))
                 .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(0x44, 0x44, 0x44)))
-                .inner_margin(egui::Margin::same(10.0))
+                .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(340.0);
                     ui.label("Enter a name for the new script:");

@@ -30,13 +30,13 @@ pub(super) fn cell_sample(p: &egui::Painter, rect: egui::Rect, mark: &MarkConfig
     );
     match color_of(&mark.background_color) {
         Some(hex) => {
-            p.rect_filled(chip, egui::Rounding::ZERO, rgb(hex));
+            p.rect_filled(chip, egui::CornerRadius::ZERO, rgb(hex));
         }
         None => {
             p.rect_stroke(
                 chip,
-                egui::Rounding::ZERO,
-                egui::Stroke::new(0.5, rgb(0x4a4a4a)),
+                egui::CornerRadius::ZERO,
+                egui::Stroke::new(0.5, rgb(0x4a4a4a)), egui::StrokeKind::Outside
             );
         }
     }
@@ -98,11 +98,11 @@ pub(super) fn line(
         LineStyle::Box | LineStyle::RoundBox => {
             let r = frame(x0, x1, y);
             let round = if style == LineStyle::RoundBox {
-                egui::Rounding::same(3.0)
+                egui::CornerRadius::same(3)
             } else {
-                egui::Rounding::ZERO
+                egui::CornerRadius::ZERO
             };
-            p.rect_stroke(r, round, egui::Stroke::new(1.0, col));
+            p.rect_stroke(r, round, egui::Stroke::new(1.0, col), egui::StrokeKind::Outside);
         }
         LineStyle::DashedBox => frame_edges(p, x0, x1, y, 1.0, col, DASH),
         LineStyle::DottedBox => frame_edges(p, x0, x1, y, 1.6, col, DOT),

@@ -160,7 +160,7 @@ pub(in crate::ui) fn paint(
     }
     #[cfg(test)]
     PAINT_COUNT.with(|c| c.set(c.get() + 1));
-    let screen = ui.ctx().screen_rect();
+    let screen = ui.ctx().content_rect();
     let (width, height, cell) = preview_metrics(pct, image.cols, screen.size());
     let font_size = preview_font_size(cell);
     let font = egui::FontId::monospace(font_size);
@@ -194,7 +194,7 @@ pub(in crate::ui) fn paint(
                     1.0,
                     crate::theme::chrome(term_core::theme::CHROME_SCALE.border),
                 ))
-                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                .inner_margin(egui::Margin::symmetric(8, 6))
                 .show(ui, |ui| {
                     let row = |ui: &mut egui::Ui, label: &str, value: &str| {
                         ui.label(
@@ -232,7 +232,7 @@ pub(in crate::ui) fn paint(
                         egui::Stroke::new(
                             1.0,
                             crate::theme::chrome(term_core::theme::CHROME_SCALE.border),
-                        ),
+                        ), egui::StrokeKind::Outside
                     );
                     for (row, line) in image.lines.iter().enumerate() {
                         let y = rect.top() + row as f32 * line_h;
@@ -241,7 +241,7 @@ pub(in crate::ui) fn paint(
                         }
                         // 真正的文字预览：按连续同色分段画字形，不再画色块。
                         // 段首 x 由起始列决定（等宽字），空白格也占一格，列位不错。
-                        let char_w = ui.fonts(|f| f.glyph_width(&font, 'M'));
+                        let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(&font, 'M'));
                         for (text, color, start_col) in preview_runs(line, palette) {
                             painter.text(
                                 egui::pos2(rect.left() + start_col as f32 * char_w, y),

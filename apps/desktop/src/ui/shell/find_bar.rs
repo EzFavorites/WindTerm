@@ -210,7 +210,7 @@ pub fn draw_find_bar(
     // `shrink(0.5)`：1 点描边画在整数边界上会被抗锯齿摊成两行半亮的线，
     // 与视觉基线那种干脆的一像素不同（Tunnels 对话框那轮踩过一次）。
     ui.painter()
-        .rect_stroke(field.shrink(0.5), 0.0, egui::Stroke::new(1.0, border_c));
+        .rect_stroke(field.shrink(0.5), 0.0, egui::Stroke::new(1.0, border_c), egui::StrokeKind::Outside);
 
     // 文本编辑区：左侧留 6 点内边距，右侧让开图标组。
     let icons_left = field.right() - ICON_R_PAD - CYCLE_W - CYCLE_GAP - ICON_W * 5.0;
@@ -221,7 +221,7 @@ pub fn draw_find_bar(
     ui.scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
         let response = ui.add(
             egui::TextEdit::singleline(input)
-                .frame(false)
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                 .desired_width(edit_rect.width()),
         );
         if response.changed() {
@@ -337,7 +337,7 @@ pub fn draw_find_bar(
     }
     let b = egui::Rect::from_center_size(r.center(), egui::vec2(13.0, 11.0));
     ui.painter()
-        .rect_stroke(b, 1.0, egui::Stroke::new(1.0, text_c));
+        .rect_stroke(b, 1.0, egui::Stroke::new(1.0, text_c), egui::StrokeKind::Outside);
     for i in 1..4 {
         let y = b.top() + b.height() * i as f32 / 4.0;
         ui.painter().line_segment(
@@ -478,7 +478,7 @@ pub fn draw_find_bar(
         let fill = if resp.hovered() { hover_bg } else { btn_fill };
         ui.painter().rect_filled(rect, 0.0, fill);
         ui.painter()
-            .rect_stroke(rect.shrink(0.5), 0.0, egui::Stroke::new(1.0, btn_line));
+            .rect_stroke(rect.shrink(0.5), 0.0, egui::Stroke::new(1.0, btn_line), egui::StrokeKind::Outside);
         let g = ui
             .painter()
             .layout_no_wrap(label, font.clone(), text_c);
@@ -549,7 +549,7 @@ fn draw_find_all_panel(
     dispatch: &mut dyn FnMut(Action),
 ) {
     let w = (bar.width() - 16.0).clamp(200.0, 440.0);
-    let screen_h = ui.ctx().screen_rect().height();
+    let screen_h = ui.ctx().content_rect().height();
     let h = (screen_h - 24.0).clamp(120.0, 280.0);
     let pos = egui::pos2(bar.right() - w - 8.0, (bar.top() - h - 4.0).max(0.0));
     let active_bg = crate::theme::chrome(CHROME_SCALE.tab);

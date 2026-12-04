@@ -117,7 +117,7 @@ pub(in crate::ui) fn paint(p: &egui::Painter, rect: egui::Rect, props: &Checkbox
     p.rect_stroke(
         rect,
         props.rounding,
-        egui::Stroke::new(props.stroke, props.border),
+        egui::Stroke::new(props.stroke, props.border), egui::StrokeKind::Outside
     );
     if !props.on {
         return;

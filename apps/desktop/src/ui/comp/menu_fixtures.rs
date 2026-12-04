@@ -8,13 +8,15 @@ use super::CompId;
 use crate::ui::TerminalWindow;
 use crate::ui::{harness, shell};
 
-pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: CompId) {
+pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, comp: CompId) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
     match comp {
         CompId::MenuSession => {
                 // Session 菜单展开态：钉在菜单栏左下（与真实弹出位置同源），
                 // 弹层底色取视觉基线（比正文亮一档的 #333333）。
                 let menu = term_app::menu::menus().remove(0);
-                harness::show_canvas(ctx, |_ui| {});
+                harness::show_canvas(ui, |_ui| {});
                 egui::Area::new(egui::Id::new("comp_menu_session"))
                     .fixed_pos(egui::pos2(4.0, 26.0))
                     // 夹具时钟 t=0 + 默认淡入 = 整层低 alpha（旧基线里菜单底
@@ -24,10 +26,10 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: C
                     .order(egui::Order::Foreground)
                     .show(ctx, |ui| {
                         ui.set_width(shell::menu_popup_width(win, &menu.items, ui));
-                        egui::Frame::none()
+                        egui::Frame::NONE
                             .fill(shell::popup_bg())
-                            .inner_margin(egui::Margin::symmetric(4.0, 6.0))
-                            .rounding(4.0)
+                            .inner_margin(egui::Margin::symmetric(4, 6))
+                            .corner_radius(4.0)
                             .show(ui, |ui| {
                                 // 2026-11-15：二级菜单父行改走 `Ui::menu_button`
                                 // （需要真实 `MenuState`，hover 即在父菜单右侧展开）。
@@ -54,7 +56,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: C
                         _ => None,
                     })
                     .unwrap_or(&[]);
-                harness::show_canvas(ctx, |_ui| {});
+                harness::show_canvas(ui, |_ui| {});
                 // 父菜单先画，量出高亮 `Log` 行的真实矩形；子菜单顶边直接对齐它，
                 // 不再靠「行数 × 估计行高」推算（行距一变就会错位）。
                 let mut log_rect = None;
@@ -69,10 +71,10 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: C
                     .show(ctx, |ui| {
                         parent_w = shell::menu_popup_width(win, &session.items, ui);
                         ui.set_width(parent_w);
-                        egui::Frame::none()
+                        egui::Frame::NONE
                             .fill(shell::popup_bg())
-                            .inner_margin(egui::Margin::symmetric(4.0, 6.0))
-                            .rounding(4.0)
+                            .inner_margin(egui::Margin::symmetric(4, 6))
+                            .corner_radius(4.0)
                             .show(ui, |ui| {
                                 log_rect = shell::draw_menu_items_static(
                                     win,
@@ -89,10 +91,10 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: C
                     .order(egui::Order::Foreground)
                     .show(ctx, |ui| {
                         ui.set_width(shell::menu_popup_width(win, log_items, ui));
-                        egui::Frame::none()
+                        egui::Frame::NONE
                             .fill(shell::popup_bg())
-                            .inner_margin(egui::Margin::symmetric(4.0, 6.0))
-                            .rounding(4.0)
+                            .inner_margin(egui::Margin::symmetric(4, 6))
+                            .corner_radius(4.0)
                             .show(ui, |ui| {
                                 let _ = shell::draw_menu_items_static(
                                     win,

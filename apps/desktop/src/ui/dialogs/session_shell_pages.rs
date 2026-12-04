@@ -20,7 +20,7 @@ pub(in crate::ui) fn shell_process_page(win: &mut TerminalWindow, ui: &mut egui:
             egui::TextEdit::singleline(&mut ns.shell_arguments)
                 .hint_text("-1 -1")
                 .desired_width(ui.available_width())
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         );
     });
 
@@ -30,7 +30,7 @@ pub(in crate::ui) fn shell_process_page(win: &mut TerminalWindow, ui: &mut egui:
             egui::TextEdit::singleline(&mut ns.working_dir)
                 .hint_text("${HomeDir}")
                 .desired_width(ui.available_width())
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         );
     });
 
@@ -45,7 +45,7 @@ pub(in crate::ui) fn shell_process_page(win: &mut TerminalWindow, ui: &mut egui:
                     ui.add(
                         egui::TextEdit::singleline(&mut ns.shell_exec_command)
                             .desired_width(ui.available_width())
-                            .frame(false),
+                            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
                     );
                 });
             },
@@ -87,7 +87,7 @@ pub(in crate::ui) fn shell_process_page(win: &mut TerminalWindow, ui: &mut egui:
     heading(ui, "Environment variables:");
     let row_h = 22.0;
     let col = FORM_W / 2.0;
-    egui::Frame::none()
+    egui::Frame::NONE
         .stroke(egui::Stroke::new(1.0, crate::theme::chrome(0x4A4A4A)))
         .show(ui, |ui| {
             ui.set_width(FORM_W);
@@ -101,11 +101,11 @@ pub(in crate::ui) fn shell_process_page(win: &mut TerminalWindow, ui: &mut egui:
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         egui::vec2(col, row_h),
-                        egui::TextEdit::singleline(name).frame(false),
+                        egui::TextEdit::singleline(name).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
                     );
                     ui.add_sized(
                         egui::vec2(col, row_h),
-                        egui::TextEdit::singleline(value).frame(false),
+                        egui::TextEdit::singleline(value).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
                     );
                 });
             }

@@ -285,7 +285,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
                 let r = slot(left, cy, OPEN_DX, OPEN_W);
                 let mut history_resp = None;
                 ui.scope_builder(egui::UiBuilder::new().id_salt("tool_history").max_rect(r), |ui| {
-                    let inner = egui::menu::menu_custom_button(
+                    let inner = crate::ui::menu_compat::menu_custom_button(
                         ui,
                         egui::Button::new("").frame(false).min_size(r.size()),
                         |ui| address::draw_recent_menu(ui, lang, &recent, has_recent, &mut recent_pick),
@@ -381,14 +381,14 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
             ui.scope_builder(
                 egui::UiBuilder::new().id_salt("tail_actions").max_rect(kebab),
                 |ui| {
-                    egui::menu::menu_custom_button(
+                    crate::ui::menu_compat::menu_custom_button(
                         ui,
                         egui::Button::new("").frame(false).min_size(kebab.size()),
                         |ui| {
                             for (action, label) in &entries {
                                 if ui.button(*label).clicked() {
                                     tool_pick = Some(*action);
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             }
                         },
@@ -411,7 +411,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
                 ui.painter().rect_stroke(
                     rect,
                     0.0,
-                    egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)),
+                    egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)), egui::StrokeKind::Outside
                 );
             }
         });
@@ -505,7 +505,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, scope: Ba
     if scope.float {
         if drag.delta != egui::Vec2::ZERO {
             let base = pos.unwrap_or(dock.min);
-            win.toolbar_pos = Some(clamp_to(ui.ctx().screen_rect(), base + drag.delta));
+            win.toolbar_pos = Some(clamp_to(ui.ctx().content_rect(), base + drag.delta));
         }
         // 回程：松手时顶边落在工具行这条带里就重新停靠。
         if drag.stopped {

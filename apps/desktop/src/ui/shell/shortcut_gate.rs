@@ -185,8 +185,7 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let mut observed = (false, false, false, false);
-        let _ = ctx.run(input, |ctx| {
-            eat(ctx, &[(alt, egui::Key::W)]);
+        let _ = ctx.run_ui(input,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; eat(ctx, &[(alt, egui::Key::W)]);
             observed = ctx.input(|i| {
                 let has = |k| {
                     i.events.iter().any(
@@ -234,8 +233,7 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let mut kept = false;
-        let _ = ctx.run(input, |ctx| {
-            eat(ctx, &[(cmd, egui::Key::P)]);
+        let _ = ctx.run_ui(input,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; eat(ctx, &[(cmd, egui::Key::P)]);
             kept = ctx.input(|i| {
                 i.events
                     .iter()

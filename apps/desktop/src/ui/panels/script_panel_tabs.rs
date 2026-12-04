@@ -116,7 +116,7 @@ pub(in crate::ui) fn draw_tabs(win: &mut TerminalWindow, ui: &egui::Ui, rect: eg
         } else {
             crate::theme::chrome(term_core::theme::CHROME_SCALE.tab)
         };
-        p.rect_filled(r, egui::Rounding::ZERO, fill);
+        p.rect_filled(r, egui::CornerRadius::ZERO, fill);
         p.text(
             r.center(),
             egui::Align2::CENTER_CENTER,

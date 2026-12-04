@@ -99,17 +99,17 @@ fn tunnels_tool(
     let button = egui::Button::new("")
         .min_size(egui::vec2(w, TOOL_H))
         .frame(false);
-    let inner = egui::menu::menu_custom_button(ui, button, |ui| tunnels_menu_body(win, ui));
+    let inner = crate::ui::menu_compat::menu_custom_button(ui, button, |ui| tunnels_menu_body(win, ui));
 
     let rect = inner.response.rect;
     let p = ui.painter();
     // 下拉打开时按钮带一圈框（视觉基线里那颗按钮就是带框的）——那正是
     // 「这一件展开了」的状态，不靠猜。
-    if inner.response.has_focus() || ui.memory(|m| m.is_popup_open(inner.response.id)) {
+    if inner.response.has_focus() || egui::Popup::is_id_open(ui.ctx(), inner.response.id) {
         p.rect_stroke(
             rect.shrink(0.5),
             2.0,
-            egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)),
+            egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)), egui::StrokeKind::Outside
         );
     } else {
         paint_hover(p, &inner.response, rect);
@@ -164,11 +164,11 @@ pub(in crate::ui) fn draw_tunnels_popup_demo(win: &mut TerminalWindow, ctx: &egu
                 egui::vec2(130.0, 26.0),
             );
             let p = ui.painter();
-            p.rect_filled(btn, egui::Rounding::same(4.0), crate::theme::chrome(term_core::theme::CHROME_SCALE.hover));
-            p.rect_stroke(btn, egui::Rounding::same(4.0), egui::Stroke::new(1.0, crate::theme::chrome(term_core::theme::CHROME_SCALE.border)));
+            p.rect_filled(btn, egui::CornerRadius::same(4), crate::theme::chrome(term_core::theme::CHROME_SCALE.hover));
+            p.rect_stroke(btn, egui::CornerRadius::same(4), egui::Stroke::new(1.0, crate::theme::chrome(term_core::theme::CHROME_SCALE.border)), egui::StrokeKind::Outside);
             p.text(btn.center(), egui::Align2::CENTER_CENTER, win.tr("Tunnels"), egui::TextStyle::Button.resolve(ui.style()), crate::theme::chrome(term_core::theme::CHROME_SCALE.text));
             ui.add_space(30.0);
-            egui::Frame::none()
+            egui::Frame::NONE
                 .fill(crate::ui::shell::popup_bg())
                 .stroke(egui::Stroke::new(1.0, crate::theme::chrome(term_core::theme::CHROME_SCALE.border)))
                 .inner_margin(margin)
@@ -189,7 +189,8 @@ fn tunnels_menu_body(win: &mut TerminalWindow, ui: &mut egui::Ui) {
     const PAD_R: f32 = 11.5;
     // `Frame::menu` 每边各有一圈 margin，而 `rect` 是内区矩形——
     // 视觉基线那两个数是相对外框量的，所以这里先把 margin 扣掉。
-    let m = ui.spacing().menu_margin.left;
+    // 0.35 的 `Margin` 是 i8；这里全按 f32 参与算术（原本就是小数）。
+    let m = ui.spacing().menu_margin.left as f32;
     let inner_w = (MENU_W - 2.0 * m).max(120.0);
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
@@ -210,7 +211,7 @@ fn tunnels_menu_body(win: &mut TerminalWindow, ui: &mut egui::Ui) {
         let p = ui.painter();
         if resp.hovered() {
             // 悬停 = 整行蓝底（与菜单栏弹层同一个指向色）。
-            p.rect_filled(rect, egui::Rounding::ZERO, crate::theme::chrome(CHROME_SCALE.hover));
+            p.rect_filled(rect, egui::CornerRadius::ZERO, crate::theme::chrome(CHROME_SCALE.hover));
         }
         let galley = p.layout_no_wrap(label.to_owned(), font.clone(), text_c);
         let tx = rect.left() + (PAD_L - m).max(2.0);
@@ -240,7 +241,7 @@ fn tunnels_menu_body(win: &mut TerminalWindow, ui: &mut egui::Ui) {
         if resp.clicked() {
             fire = Some(id);
             if !has_switch {
-                ui.close_menu();
+                ui.close();
             }
         }
     }
@@ -333,7 +334,7 @@ fn layout_button(win: &mut TerminalWindow, ui: &mut egui::Ui) {
     let button = egui::Button::new("")
         .min_size(egui::vec2(BUTTON_W, TOOL_H))
         .frame(false);
-    let inner = egui::menu::menu_custom_button(ui, button, |ui| layout_menu_body(win, ui));
+    let inner = crate::ui::menu_compat::menu_custom_button(ui, button, |ui| layout_menu_body(win, ui));
 
     let rect = egui::Rect::from_center_size(
         inner.response.rect.center(),
@@ -350,7 +351,7 @@ fn layout_button(win: &mut TerminalWindow, ui: &mut egui::Ui) {
             .order(egui::Order::Foreground)
             .anchor(
                 egui::Align2::RIGHT_TOP,
-                egui::vec2(rect.right() - ui.ctx().screen_rect().right(), rect.bottom() + 2.0),
+                egui::vec2(rect.right() - ui.ctx().content_rect().right(), rect.bottom() + 2.0),
             )
             .fade_in(false)
             .show(ui.ctx(), |ui| {
@@ -452,7 +453,7 @@ fn paint_branch(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
         p.rect_stroke(
             egui::Rect::from_center_size(node, egui::vec2(0.22 * r.width(), 0.22 * r.width())),
             0.6,
-            egui::Stroke::new(1.0, c),
+            egui::Stroke::new(1.0, c), egui::StrokeKind::Outside
         );
     }
 }
@@ -476,7 +477,7 @@ fn paint_focus(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
     p.rect_stroke(
         egui::Rect::from_center_size(r.center(), egui::vec2(0.44 * r.width(), 0.44 * r.height())),
         0.0,
-        egui::Stroke::new(1.1, c),
+        egui::Stroke::new(1.1, c), egui::StrokeKind::Outside
     );
 }
 
@@ -485,7 +486,7 @@ fn paint_layout(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
     // 描边是**骑在边线上**的，不内缩会画出 9.5+1.2 的墨迹，比参考的 9.5 胖一圈。
     let r = r.shrink(0.6);
     let st = egui::Stroke::new(1.2, c);
-    p.rect_stroke(r, 0.5, st);
+    p.rect_stroke(r, 0.5, st, egui::StrokeKind::Outside);
     let y = r.top() + 0.28 * r.height();
     p.line_segment(
         [

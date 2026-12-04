@@ -6,7 +6,7 @@
 //! 面板 / 终端都在 `Order::Background`。缺的是中间那一层：只把对话框画上去，
 //! 它和底下的主窗口同色同亮，看起来像「嵌在主窗口里」而不是一个模态窗口。
 //!
-//! 遮罩用 `Order::PanelResizeLine`——egui 的顺序是
+//! 遮罩用 `Order::Middle`——egui 的顺序是
 //! Background → PanelResizeLine → Middle → Foreground，正好「在所有面板之上、
 //! 在所有对话框之下」。既不用改每个对话框的绘制，也不用担心调用先后：
 //! 层序由 `Order` 决定，不由 `draw ` 里的语句顺序决定。
@@ -45,14 +45,14 @@ pub(in crate::ui) fn draw_backdrop(ctx: &egui::Context) {
         .movable(false)
         // 夹具把时间钉在 0；默认淡入会让遮罩永远停在几乎全透明的第一帧。
         .fade_in(false)
-        .order(egui::Order::PanelResizeLine)
+        .order(egui::Order::Middle)
         .show(ctx, |ui| {
-            let screen = ctx.screen_rect();
+            let screen = ctx.content_rect();
             // 吃掉穿透点击；返回值不关心，交互本身才是目的。
             let _ = ui.allocate_rect(screen, egui::Sense::click());
             ui.painter().rect_filled(
                 screen,
-                egui::Rounding::ZERO,
+                egui::CornerRadius::ZERO,
                 egui::Color32::from_black_alpha(DIM_ALPHA),
             );
         });

@@ -15,11 +15,11 @@ pub(in crate::ui::dialogs) fn script_multiline(
     focused: bool,
 ) -> bool {
     let p = ui.painter().clone();
-    p.rect_filled(rect, egui::Rounding::ZERO, rgb(c::BG));
+    p.rect_filled(rect, egui::CornerRadius::ZERO, rgb(c::BG));
     p.rect_stroke(
         rect,
-        egui::Rounding::ZERO,
-        egui::Stroke::new(0.75, rgb(if focused { c::BLUE_TRACK } else { c::FIELD_LINE })),
+        egui::CornerRadius::ZERO,
+        egui::Stroke::new(0.75, rgb(if focused { c::BLUE_TRACK } else { c::FIELD_LINE })), egui::StrokeKind::Outside
     );
     let font = mono(FS);
     let plain = rgb(c::TEXT);
@@ -31,7 +31,10 @@ pub(in crate::ui::dialogs) fn script_multiline(
         rgb(0x6A9955),
     );
     let job_font = font.clone();
-    let mut layouter = move |ui: &egui::Ui, source: &str, _wrap: f32| {
+    // 0.35 的 layouter 第二个参数从 `&str` 换成 `&dyn TextBuffer`：
+                // 上游要在回调里拿到光标/选区的字节偏移。语法高亮只要文本本身。
+                let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
+                    let source: &str = buf.as_str();
         let mut job = egui::text::LayoutJob::default();
         let mut cursor = 0usize;
         let append = |job: &mut egui::text::LayoutJob, text: &str, color: egui::Color32| {
@@ -60,7 +63,7 @@ pub(in crate::ui::dialogs) fn script_multiline(
             cursor = token.end;
         }
         append(&mut job, &source[cursor..], plain);
-        ui.fonts(|fonts| fonts.layout_job(job))
+        ui.ctx().fonts_mut(|fonts| fonts.layout_job(job))
     };
     let rows = term_script::ScriptDoc::new(value.clone()).line_count().max(2);
     place(ui, rect.shrink2(egui::vec2(4.0, 3.0)), |ui| {
@@ -71,7 +74,7 @@ pub(in crate::ui::dialogs) fn script_multiline(
                 .hint_text(egui::RichText::new(hint).color(rgb(c::TEXT_4)))
                 .desired_width(f32::INFINITY)
                 .layouter(&mut layouter)
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         )
         .changed()
     })

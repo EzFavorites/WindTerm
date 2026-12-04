@@ -30,16 +30,14 @@ fn new_session_body_has_no_scroll_area_id_clash() {
     let kind = SessionDialogKind::New { group: None };
     win.session_dialog = kind.clone();
 
-    let out = ctx.run(
+    let out = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(900.0, 760.0),
             )),
             ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        },|ui| { egui::CentralPanel::default().show(ui, |ui| {
                 win.draw_new_session_body(ui, &kind);
             });
         },

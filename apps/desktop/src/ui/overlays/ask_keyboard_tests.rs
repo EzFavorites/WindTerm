@@ -35,7 +35,7 @@ fn frame(
     let mut input = raw();
     input.events = events;
     let mut result = None;
-    let _ = ctx.run(input, |ctx| result = draw(ctx, m, Lang::En));
+    let _ = ctx.run_ui(input,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; result = draw(ctx, m, Lang::En) });
     result
 }
 

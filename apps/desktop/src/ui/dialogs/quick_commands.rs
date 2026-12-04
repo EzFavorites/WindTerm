@@ -178,9 +178,9 @@ impl TerminalWindow {
                 // ── 主体：左命令列表 / 右属性表单 ──
                 ui.horizontal(|ui| {
                     // 左：带边框的列表框 + 底部 + - ▲ ▼ Duplicate 工具条。
-                    egui::Frame::none()
+                    egui::Frame::NONE
                         .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(0x4A, 0x4A, 0x4A)))
-                        .rounding(3.0)
+                        .corner_radius(3.0)
                         .show(ui, |ui| {
                             ui.set_width(LIST_W);
                             ui.set_min_height(BODY_H);

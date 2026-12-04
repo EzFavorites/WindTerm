@@ -185,8 +185,7 @@ fn ctx_run_margin(
     wrap_cfg: term_app::wrap::WrapConfig,
 ) -> egui::FullOutput {
     let ctx = egui::Context::default();
-    ctx.run(raw, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    ctx.run_ui(raw,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; egui::CentralPanel::default().show(ui, |ui| {
             let r = ui.available_rect_before_wrap();
             paint(
                 ui.painter(),

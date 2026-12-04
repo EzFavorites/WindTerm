@@ -71,7 +71,7 @@ impl Shot {
         self.frame += 1;
         if self.frame >= SETTLE_FRAMES {
             self.requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
         // 不 request_repaint 的话，静止画面下 eframe 会等到下一帧才继续，
         // 于是这个过程可能停在第 1 帧上再也不动。
@@ -129,6 +129,8 @@ mod tests {
         }
         let image = egui::ColorImage {
             size: [2, 2],
+            // 0.35 起 `ColorImage` 显式区分「像素尺寸」与「原始尺寸」（SVG 缩放用）。
+            source_size: egui::vec2(2.0, 2.0),
             pixels,
         };
         save_png(&path, &image).expect("写 PNG");

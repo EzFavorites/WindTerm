@@ -650,8 +650,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut observed = (false, false, false);
-        let _ = ctx.run(input, |ctx| {
-            super::eat_shortcut_events(ctx, &[(alt_w, egui::Key::W)]);
+        let _ = ctx.run_ui(input,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; super::eat_shortcut_events(ctx, &[(alt_w, egui::Key::W)]);
             observed = ctx.input(|i| {
                 let has_text = i.events.iter().any(|e| matches!(e, egui::Event::Text(_)));
                 let has_key = |k: egui::Key| {

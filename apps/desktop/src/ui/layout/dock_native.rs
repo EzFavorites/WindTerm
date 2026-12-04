@@ -19,12 +19,12 @@
 //!    第二扇系统窗口，而截图用的是 `ViewportCommand::Screenshot`——只拍 root，
 //!    浮窗内容会整块从图里消失。截图进程本来也不该弹窗。
 //! 2. **后端不支持多视口**：`show_viewport_immediate` 会以
-//!    `ViewportClass::Embedded` 回调，同一条内嵌路径接管（单测走的就是这条）。
+//!    `ViewportClass::EmbeddedWindow` 回调，同一条内嵌路径接管（单测走的就是这条）。
 //!
 //! # 坐标
 //!
 //! 模型里的矩形一直是**主窗口内容坐标**（`float_band_rect` / `float_rect` 都由
-//! `ctx.available_rect()` 推出来）。`ViewportBuilder::with_position` 要屏幕坐标，
+//! `ctx.content_rect()` 推出来）。`ViewportBuilder::with_position` 要屏幕坐标，
 //! 差一个「主窗口外框相对内容区」的偏移；只在这一层换算，模型里不混两套坐标。
 
 use crate::ui::*;
@@ -128,7 +128,10 @@ impl TerminalWindow {
         rect: egui::Rect,
     ) -> FloatPass {
         if harness::fixture_mode() {
-            return self.draw_float_embedded(ctx, target, rect);
+            // 夹具路径没有根 `Ui`（这里的入参只有 `Context`），用兜底根建一层。
+            return crate::ui::root_ui::with_root_ui(ctx, target.key(), |ui| {
+                self.draw_float_embedded(ui, target, rect)
+            });
         }
         let builder = egui::ViewportBuilder::default()
             .with_title(self.tr(self.float_title_key(target)))
@@ -145,10 +148,13 @@ impl TerminalWindow {
         let mut pass = FloatPass::default();
         // 立即视口的回调在**本帧内**跑完（后端把它当父窗口的一次额外绘制），
         // 所以这里直接对 `pass` 赋值再读，不需要跨帧状态。
-        ctx.show_viewport_immediate(id, builder, |ctx, class| {
-            if matches!(class, egui::ViewportClass::Embedded) {
+        ctx.show_viewport_immediate(id, builder, |ui, class| {
+            // 0.35 的立即视口回调收的是根 `Ui`（0.29 收 `Context`）。
+            let ctx = ui.ctx().clone();
+            let ctx = &ctx;
+            if matches!(class, egui::ViewportClass::EmbeddedWindow) {
                 // 后端不支持多视口：同一条内嵌路径接管，行为与夹具一致。
-                pass = self.draw_float_embedded(ctx, target, rect);
+                pass = self.draw_float_embedded(ui, target, rect);
                 return;
             }
             if tries < FOCUS_TRIES {
@@ -180,7 +186,7 @@ impl TerminalWindow {
                     }
                 }
             }
-            self.draw_float_body(ctx, target);
+            self.draw_float_body(ui, target);
         });
         if pass.focused {
             match self.float_focus_tries.iter_mut().find(|(v, _)| *v == id) {
@@ -192,10 +198,10 @@ impl TerminalWindow {
     }
 
     /// 原生视口里的正文。**没有**我们的标题条：标题归系统窗管。
-    fn draw_float_body(&mut self, ctx: &egui::Context, target: FloatTarget) {
+    fn draw_float_body(&mut self, ui: &mut egui::Ui, target: FloatTarget) {
         let frame =
-            egui::Frame::none().fill(crate::theme::chrome(term_core::theme::CHROME_SCALE.dialog));
-        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            egui::Frame::NONE.fill(crate::theme::chrome(term_core::theme::CHROME_SCALE.dialog));
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             match target {
                 FloatTarget::Panel(id) => self.draw_float_panel(ui, id),
                 FloatTarget::Band(zone) => {
@@ -212,10 +218,12 @@ impl TerminalWindow {
     /// 标题条，位置 / 尺寸仍走同一份模型。
     fn draw_float_embedded(
         &mut self,
-        ctx: &egui::Context,
+        ui: &mut egui::Ui,
         target: FloatTarget,
         rect: egui::Rect,
     ) -> FloatPass {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
         let mut pass = FloatPass::default();
         let mut open = true;
         let min = self.float_min_size(target);
@@ -227,7 +235,7 @@ impl TerminalWindow {
             .min_height(min.y)
             .resizable(true)
             .frame(
-                egui::Frame::window(&ctx.style())
+                egui::Frame::window(&ctx.style_of(egui::Theme::Dark))
                     .fill(crate::theme::chrome(term_core::theme::CHROME_SCALE.dialog))
                     .stroke(egui::Stroke::new(
                         1.0,

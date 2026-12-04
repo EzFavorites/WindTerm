@@ -98,12 +98,12 @@ pub(in crate::ui) fn group_box(
     // 这段「看不见的差」，把框宽度收回来，四边内边距因此左右对称（都是 10）。
     let slack = (ui.cursor().left() + ui.available_width() - ui.clip_rect().right()).max(0.0) + 1.0;
     let inner_w = (ui.available_width() - slack - 2.0 * GROUP_PAD).max(40.0);
-    let frame = egui::Frame::none()
+    let frame = egui::Frame::NONE
         .inner_margin(egui::Margin {
-            left: GROUP_PAD,
-            right: GROUP_PAD,
-            top: GROUP_PAD,
-            bottom: GROUP_PAD,
+            left: GROUP_PAD as i8,
+            right: GROUP_PAD as i8,
+            top: GROUP_PAD as i8,
+            bottom: GROUP_PAD as i8,
         })
         .show(ui, |ui| {
             ui.set_width(inner_w);
@@ -134,8 +134,8 @@ pub(in crate::ui) fn group_box(
     // （实测：四条边一起消失）。
     ui.painter().rect_stroke(
         painted,
-        egui::Rounding::same(GROUP_ROUNDING),
-        egui::Stroke::new(1.0, GROUP_STROKE),
+        egui::CornerRadius::same(GROUP_ROUNDING as u8),
+        egui::Stroke::new(1.0, GROUP_STROKE), egui::StrokeKind::Outside
     );
 }
 

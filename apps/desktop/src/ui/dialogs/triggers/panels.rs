@@ -37,7 +37,7 @@ fn pane_outline(ui: &egui::Ui, o: egui::Pos2) {
         egui::vec2(spec::BODY.2, spec::BODY.3),
     );
     ui.painter()
-        .rect_stroke(r, egui::Rounding::ZERO, egui::Stroke::new(0.6, rgb(c::FIELD_LINE)));
+        .rect_stroke(r, egui::CornerRadius::ZERO, egui::Stroke::new(0.6, rgb(c::FIELD_LINE)), egui::StrokeKind::Outside);
 }
 
 /// 画整块右栏内容。
@@ -113,7 +113,7 @@ fn rules(win: &mut TerminalWindow, ui: &mut egui::Ui, o: egui::Pos2, view: &mut 
     let head_h = spec::rules::HEAD_H;
 
     let head = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), head_h));
-    p.rect_filled(head, egui::Rounding::ZERO, rgb(c::HEAD));
+    p.rect_filled(head, egui::CornerRadius::ZERO, rgb(c::HEAD));
     // 表格外框由 `pane_outline` 统一画；这里只补单元格下沿（工具条上沿那条线
     // 由 `strip::strips` 画），否则外框会与表框重叠成双线。
 
@@ -168,7 +168,7 @@ fn rules(win: &mut TerminalWindow, ui: &mut egui::Ui, o: egui::Pos2, view: &mut 
             egui::vec2(r.width(), row_h),
         );
         if view.sel == Some(i) {
-            p.rect_filled(row, egui::Rounding::ZERO, rgb(0x242424));
+            p.rect_filled(row, egui::CornerRadius::ZERO, rgb(0x242424));
         }
         let cw = |n: usize| -> (f32, f32) {
             let l = if n == 0 { 0.0 } else { spec::rules::COL_X[n - 1] };
@@ -229,7 +229,7 @@ fn sessions(win: &mut TerminalWindow, ui: &mut egui::Ui, o: egui::Pos2, view: &m
     );
     // 视觉基线 `02`：框内**没有**标题，`Target Systems:` 只出现在框上方（由
     // `list::label_row` 画），行直接从框顶开始。
-    p.rect_stroke(list_a, egui::Rounding::ZERO, egui::Stroke::new(0.6, rgb(c::FIELD_LINE)));
+    p.rect_stroke(list_a, egui::CornerRadius::ZERO, egui::Stroke::new(0.6, rgb(c::FIELD_LINE)), egui::StrokeKind::Outside);
     let sel = view.sel.filter(|i| *i < win.triggers.len());
     for (k, name) in spec::sessions::SYSTEMS.iter().enumerate() {
         let y = list_a.top() + 1.0 + k as f32 * spec::sessions::ROW_A_H;
@@ -287,7 +287,7 @@ fn sessions(win: &mut TerminalWindow, ui: &mut egui::Ui, o: egui::Pos2, view: &m
         egui::pos2(r.left(), r.top() + spec::sessions::LIST_B_TOP),
         egui::vec2(r.width(), spec::sessions::LIST_B_BOTTOM - spec::sessions::LIST_B_TOP),
     );
-    p.rect_stroke(list_b, egui::Rounding::ZERO, egui::Stroke::new(0.6, rgb(c::FIELD_LINE)));
+    p.rect_stroke(list_b, egui::CornerRadius::ZERO, egui::Stroke::new(0.6, rgb(c::FIELD_LINE)), egui::StrokeKind::Outside);
     let row_h = spec::sessions::ROW_H;
     for (k, name) in spec::sessions::SESSIONS.iter().enumerate() {
         let y = list_b.top() + 2.0 + k as f32 * row_h;
@@ -297,7 +297,7 @@ fn sessions(win: &mut TerminalWindow, ui: &mut egui::Ui, o: egui::Pos2, view: &m
         );
         // 视觉基线 `02`：首行（bash）有底色且文字提亮，行首有类别图标。
         if k == 0 {
-            p.rect_filled(row, egui::Rounding::ZERO, rgb(0x2a2a2a));
+            p.rect_filled(row, egui::CornerRadius::ZERO, rgb(0x2a2a2a));
         }
         session_icon(&p, row.left() + 7.0, row.center().y, name);
         let on = sel
@@ -403,7 +403,7 @@ fn session_icon(p: &egui::Painter, cx: f32, cy: f32, name: &str) {
     let line = rgb(c::TEXT_3);
     if name.contains("debug-console") {
         let r = egui::Rect::from_center_size(egui::pos2(cx, cy), egui::vec2(6.0, 6.0));
-        p.rect_filled(r, egui::Rounding::ZERO, lit);
+        p.rect_filled(r, egui::CornerRadius::ZERO, lit);
         return;
     }
     if name.ends_with("bash") {
@@ -423,7 +423,7 @@ fn session_icon(p: &egui::Painter, cx: f32, cy: f32, name: &str) {
     // 其余 shell 都是一个 `⌘`：圆角方框 + 十字。视觉基线 `02` 图标列逐行放大后，
     // `sh` 换成「方框里两道交叉箭头」，`csh`/`dash`/`ksh`/`tcsh`/`zsh` 全是 `⌘`。
     let box_r = egui::Rect::from_center_size(egui::pos2(cx, cy), egui::vec2(7.0, 7.0));
-    p.rect_stroke(box_r, egui::Rounding::same(1.5), egui::Stroke::new(0.8, line));
+    p.rect_stroke(box_r, egui::CornerRadius::same(2), egui::Stroke::new(0.8, line), egui::StrokeKind::Outside);
     if name.ends_with("/ sh") {
         p.line_segment(
             [egui::pos2(cx - 2.0, cy + 2.0), egui::pos2(cx + 2.0, cy - 2.0)],

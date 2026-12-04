@@ -32,7 +32,7 @@ pub(super) fn left_pane(
     let (x, y, w, h) = spec::LEFT;
     let rect = egui::Rect::from_min_size(o + egui::vec2(x, y), egui::vec2(w, h));
     let p = ui.painter().clone();
-    p.rect_stroke(rect, egui::Rounding::ZERO, egui::Stroke::new(0.6, rgb(c::LINE)));
+    p.rect_stroke(rect, egui::CornerRadius::ZERO, egui::Stroke::new(0.6, rgb(c::LINE)), egui::StrokeKind::Outside);
 
     let rows: Vec<usize> = (0..win.triggers.len()).collect();
     if rows.is_empty() {
@@ -55,7 +55,7 @@ pub(super) fn left_pane(
         let resp = ui.allocate_rect(row, egui::Sense::click());
         if view.sel == Some(i) {
             // 选中行底色 `#333`（`13` 实测），比列表菜单的 `#282828` 深一档。
-            p.rect_filled(row, egui::Rounding::ZERO, rgb(c::TAB));
+            p.rect_filled(row, egui::CornerRadius::ZERO, rgb(c::TAB));
         }
         icon(ui, &p, row, win.triggers[i].kind);
         p.text(
@@ -118,8 +118,8 @@ pub(super) fn icon(ui: &egui::Ui, p: &egui::Painter, row: egui::Rect, kind: Trig
         TriggerKind::CustomLink => {
             p.rect_stroke(
                 egui::Rect::from_min_size(egui::pos2(cx - 5.0, cy - 4.0), egui::vec2(6.5, 6.5)),
-                egui::Rounding::ZERO,
-                st,
+                egui::CornerRadius::ZERO,
+                st, egui::StrokeKind::Outside
             );
             p.line_segment([egui::pos2(cx - 1.0, cy + 1.0), egui::pos2(cx + 4.5, cy - 4.5)], st);
             p.line_segment([egui::pos2(cx + 0.5, cy - 4.5), egui::pos2(cx + 4.5, cy - 4.5)], st);
@@ -129,8 +129,8 @@ pub(super) fn icon(ui: &egui::Ui, p: &egui::Painter, row: egui::Rect, kind: Trig
         TriggerKind::CustomMenu => {
             p.rect_stroke(
                 egui::Rect::from_min_size(egui::pos2(cx - 4.5, cy - 5.0), egui::vec2(9.0, 10.0)),
-                egui::Rounding::ZERO,
-                st,
+                egui::CornerRadius::ZERO,
+                st, egui::StrokeKind::Outside
             );
             for k in 0..3 {
                 let y = cy - 2.6 + k as f32 * 3.0;
@@ -176,7 +176,7 @@ pub(super) fn icon(ui: &egui::Ui, p: &egui::Painter, row: egui::Rect, kind: Trig
         // 对话气泡。
         TriggerKind::ShowTooltip => {
             let r = egui::Rect::from_min_size(egui::pos2(cx - 5.0, cy - 5.0), egui::vec2(10.0, 7.5));
-            p.rect_stroke(r, egui::Rounding::same(1.5), st);
+            p.rect_stroke(r, egui::CornerRadius::same(2), st, egui::StrokeKind::Outside);
             p.add(egui::Shape::closed_line(
                 vec![
                     egui::pos2(cx - 2.0, r.bottom()),
@@ -212,7 +212,7 @@ pub(super) fn tab_bar(ui: &mut egui::Ui, o: egui::Pos2, view: &mut View) {
         );
         let active = view.tab == i;
         if !active {
-            p.rect_filled(r, egui::Rounding::ZERO, rgb(c::TAB));
+            p.rect_filled(r, egui::CornerRadius::ZERO, rgb(c::TAB));
         }
         let resp = ui.allocate_rect(r, egui::Sense::click());
         let mnem = if i == 0 {

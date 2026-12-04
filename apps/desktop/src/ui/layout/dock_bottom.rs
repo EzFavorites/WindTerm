@@ -186,7 +186,7 @@ impl TerminalWindow {
 
     /// 画底带（**收回态**）。发射点在 `dock_paint::draw_dock_zone`，与左右两带
     /// 同一个入口。展开态不在这里画——见 [`Self::draw_bottom_dock_overlay`]。
-    pub(in crate::ui) fn draw_bottom_dock(&mut self, ctx: &egui::Context) {
+    pub(in crate::ui) fn draw_bottom_dock(&mut self, ui: &mut egui::Ui) {
         // 展开态绝不声明 `TopBottomPanel`：一旦声明就会参与布局切分，把随后
         // 声明的左右带 / 标签条 / 工具行 / Sysmon / 中央区挤到 ≈0 高度里叠成一堆。
         if self.bottom_maximized {
@@ -202,14 +202,14 @@ impl TerminalWindow {
             .find(|p| p.default_zone() == DockZone::Bottom)
             .unwrap_or(PanelId::Sender);
 
-        let shown = egui::TopBottomPanel::bottom("dock_bottom")
+        let shown = egui::Panel::bottom("dock_bottom")
             .frame(super::dock_paint::panel_frame())
             // 视觉基线里标签条与内容同色相接，没有分隔线（同 `tabs_bar`）。
             .show_separator_line(false)
-            .default_height(if empty { TAB_H + 4.0 } else { self.bottom_height })
-            .min_height(if empty { TAB_H } else { TAB_H + 40.0 })
+            .default_size(if empty { TAB_H + 4.0 } else { self.bottom_height })
+            .min_size(if empty { TAB_H } else { TAB_H + 40.0 })
             .resizable(!empty)
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 // 面板高度由 `default_height` 定，但 `TopBottomPanel` 会把「内容实际
                 // 高度」记下来给下一帧用——不把内容撑满，第二帧就缩成标签条那么高
                 // （实测：220 → 65，只剩一条）。所以先占满，再往里摆。
@@ -253,7 +253,7 @@ impl TerminalWindow {
     /// 保持原位、只是被盖住，而 panel 都在 `Order::Background`，必定被压住。
     ///
     /// `rect` 由 `draw()` 在声明完菜单栏 / 状态栏 / 快捷栏之后取
-    /// `ctx.available_rect()` 得到，正是「上沿到菜单栏」的那一块。
+    /// `ctx.content_rect()` 得到，正是「上沿到菜单栏」的那一块。
     pub(in crate::ui) fn draw_bottom_dock_overlay(&mut self, ctx: &egui::Context, rect: egui::Rect) {
         if !self.bottom_maximized {
             return;
@@ -272,11 +272,11 @@ impl TerminalWindow {
             egui::Order::Middle,
             egui::Id::new("dock_bottom_overlay"),
         );
+        // 0.35 的 `Ui::new` 只收 (ctx, id, UiBuilder)：层信息从 `UiBuilder` 进。
         let mut ui = egui::Ui::new(
             ctx.clone(),
-            layer_id,
             layer_id.id,
-            egui::UiBuilder::new().max_rect(rect),
+            egui::UiBuilder::new().max_rect(rect).layer_id(layer_id),
         );
         ui.set_clip_rect(rect);
         // 不透明底：把下面的面板彻底盖住，而不是让它们透上来。
@@ -509,7 +509,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| win.draw_bottom_dock_overlay(ctx, rect));
+        let _ = ctx.run_ui(input,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; win.draw_bottom_dock_overlay(ctx, rect) });
     }
 
     fn click(ctx: &egui::Context, win: &mut TerminalWindow, rect: egui::Rect, pos: egui::Pos2) {

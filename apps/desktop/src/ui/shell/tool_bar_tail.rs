@@ -74,7 +74,7 @@ pub(in crate::ui) fn draw(
         for (label, id) in GOTO_ITEMS {
             if ui.button(t(lang, label)).clicked() {
                 goto_pick = Some(id);
-                ui.close_menu();
+                ui.close();
             }
         }
     });
@@ -87,7 +87,7 @@ pub(in crate::ui) fn draw(
         for (i, name) in sessions.iter().enumerate() {
             if ui.button(name.as_str()).clicked() {
                 session_pick = Some(i);
-                ui.close_menu();
+                ui.close();
             }
         }
     });
@@ -100,7 +100,7 @@ pub(in crate::ui) fn draw(
         for (action, label) in entries {
             if ui.button(*label).clicked() {
                 tool_pick = Some(*action);
-                ui.close_menu();
+                ui.close();
             }
         }
     });
@@ -120,7 +120,7 @@ fn menu_button(
     ui.scope_builder(
         egui::UiBuilder::new().id_salt(id).max_rect(rect),
         |ui| {
-            egui::menu::menu_custom_button(
+            crate::ui::menu_compat::menu_custom_button(
                 ui,
                 egui::Button::new("").frame(false).min_size(rect.size()),
                 content,

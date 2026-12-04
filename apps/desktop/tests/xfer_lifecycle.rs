@@ -483,24 +483,37 @@ fn the_two_bottom_bars_stack_without_overlapping() {
         )),
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.label("terminal");
-        });
-        // 与 ui/mod.rs 相同的声明顺序：先 xfer_bar，后 find_bar。
-        let a = egui::TopBottomPanel::bottom("xfer_bar")
-            .exact_height(20.0)
-            .show(ctx, |ui| {
+    let _ = ctx.run_ui(input,|ui| {
+        // 声明顺序照 `ui/mod.rs`：先切底栏（xfer_bar 在前、find_bar 在后），
+        // **最后**才是中央区。
+        //
+        // egui 0.35 的 `Panel` 挂在一棵树上：`CentralPanel` 会把父 `Ui` 的剩余
+        // 空间一次吃完（`advance_cursor_after_rect`），之后再声明的底栏拿到的
+        // 可用矩形退化成一个点——实测高 0、y 越过屏幕下缘（783 / 787）。0.29 的
+        // `TopBottomPanel` 读的是 `Context` 上的可用矩形，先中央后底栏也摆得出来，
+        // 所以旧写法在 0.29 下是绿的：那是顺序巧合，不是「互不重叠」的证据。
+        let a = egui::Panel::bottom("xfer_bar")
+            .exact_size(20.0)
+            .show(ui, |ui| {
                 ui.label("xfer");
             });
-        let b = egui::TopBottomPanel::bottom("find_bar")
-            .exact_height(24.0)
-            .show(ctx, |ui| {
+        let b = egui::Panel::bottom("find_bar")
+            .exact_size(24.0)
+            .show(ui, |ui| {
                 ui.label("find");
             });
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.label("terminal");
+        });
         rects = Some((a.response.rect, b.response.rect));
     });
     let (a, b) = rects.expect("要跑到一帧");
+    // 退化成点说明被中央区吃光了，后面比 y 坐标就成了「两个零高矩形谁高」，
+    // 那种失败说不出真因——先把「两条底栏真的各占一行」钉住。
+    assert!(
+        a.height() >= 19.5 && b.height() >= 23.5,
+        "底栏没拿到高度（中央区吃光了剩余空间？）：{a:?} / {b:?}"
+    );
     println!("[7] xfer_bar={a:?}\n    find_bar={b:?}");
     // 不能用 `!a.intersects(b)`：egui 的 `Rect::intersects` 把「贴边」也算相交
     // （源码里是 `<=`），两个相邻面板会被判成重叠。这里量的是**重叠面积**——

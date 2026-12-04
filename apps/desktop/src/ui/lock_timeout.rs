@@ -11,7 +11,7 @@ use term_app::lock::LockAction;
 
 /// 这一帧有没有用户活动。
 fn activity(input: &egui::InputState) -> bool {
-    if input.pointer.any_down() || input.raw_scroll_delta != egui::Vec2::ZERO {
+    if input.pointer.any_down() || input.smooth_scroll_delta != egui::Vec2::ZERO {
         return true;
     }
     input.events.iter().any(|e| {

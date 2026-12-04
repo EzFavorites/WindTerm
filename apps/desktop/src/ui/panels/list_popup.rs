@@ -64,7 +64,7 @@ pub(super) fn list_popup(
     selected: Option<usize>,
     empty: &str,
 ) -> Option<usize> {
-    if !ui.memory(|m| m.is_popup_open(id)) {
+    if !egui::Popup::is_id_open(ui.ctx(), id) {
         return None;
     }
     let mut picked = None;
@@ -105,7 +105,7 @@ pub(super) fn list_popup(
                 });
         });
     if picked.is_some() {
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_all(ui.ctx());
         return picked;
     }
     let rect = area.response.rect;
@@ -117,7 +117,7 @@ pub(super) fn list_popup(
                 .is_some_and(|p| rect.contains(p) || anchor.contains(p))
     });
     if out {
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_all(ui.ctx());
     }
     None
 }

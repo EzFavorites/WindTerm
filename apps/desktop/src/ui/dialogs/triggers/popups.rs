@@ -35,7 +35,7 @@ pub(in crate::ui) fn show(
 /// 遮罩：把背后的主对话框压暗并吃掉点击。
 pub(super) fn scrim(ui: &mut egui::Ui, r: egui::Rect) -> egui::Rect {
     ui.painter()
-        .rect_filled(r, egui::Rounding::ZERO, egui::Color32::from_black_alpha(140));
+        .rect_filled(r, egui::CornerRadius::ZERO, egui::Color32::from_black_alpha(140));
     ui.allocate_rect(r, egui::Sense::click());
     r
 }
@@ -59,11 +59,11 @@ fn new_trigger(ui: &mut egui::Ui, o: egui::Pos2, view: &mut View, act: &mut Acti
     let h = spec::new_trigger::H;
     let r = dialog_rect(o, w, h);
     let p = ui.painter().clone();
-    p.rect_filled(r, egui::Rounding::same(3.0), rgb(c::BG));
+    p.rect_filled(r, egui::CornerRadius::same(3), rgb(c::BG));
     p.rect_stroke(
         r,
-        egui::Rounding::same(3.0),
-        egui::Stroke::new(0.8, rgb(0x333333)),
+        egui::CornerRadius::same(3),
+        egui::Stroke::new(0.8, rgb(0x333333)), egui::StrokeKind::Outside
     );
 
     p.text(
@@ -97,14 +97,14 @@ fn new_trigger(ui: &mut egui::Ui, o: egui::Pos2, view: &mut View, act: &mut Acti
     field_at(ui, fr(1), &mut view.new_desc, "");
     // Type：显示当前类型名 + 箭头。
     let tr = fr(2);
-    p.rect_filled(tr, egui::Rounding::ZERO, rgb(c::BG));
+    p.rect_filled(tr, egui::CornerRadius::ZERO, rgb(c::BG));
     p.rect_stroke(
         tr,
-        egui::Rounding::ZERO,
+        egui::CornerRadius::ZERO,
         egui::Stroke::new(
             1.0,
             rgb(if view.type_menu { c::BLUE_FOCUS } else { c::FIELD_LINE }),
-        ),
+        ), egui::StrokeKind::Outside
     );
     let kind = TriggerKind::ALL[view.new_kind.min(10)];
     p.text(
@@ -169,7 +169,7 @@ fn type_menu(ui: &mut egui::Ui, anchor: egui::Rect, view: &mut View) {
     let ctx = ui.ctx().clone();
     let item_h = spec::new_trigger::ITEM_H;
     let h = TriggerKind::ALL.len() as f32 * item_h + 2.0;
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     let mut y = anchor.top();
     if y + h > screen.bottom() - 6.0 {
         y = (anchor.bottom() - h).max(screen.top() + 6.0);
@@ -182,8 +182,8 @@ fn type_menu(ui: &mut egui::Ui, anchor: egui::Rect, view: &mut View) {
         .show(&ctx, |ui| {
             ui.set_min_size(r.size());
             let p = ui.painter().clone();
-            p.rect_filled(r, egui::Rounding::ZERO, rgb(c::BG));
-            p.rect_stroke(r, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(c::FIELD_LINE)));
+            p.rect_filled(r, egui::CornerRadius::ZERO, rgb(c::BG));
+            p.rect_stroke(r, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(c::FIELD_LINE)), egui::StrokeKind::Outside);
             for (i, kind) in TriggerKind::ALL.iter().enumerate() {
                 let row = egui::Rect::from_min_size(
                     r.min + egui::vec2(1.0, 1.0 + i as f32 * item_h),
@@ -191,7 +191,7 @@ fn type_menu(ui: &mut egui::Ui, anchor: egui::Rect, view: &mut View) {
                 );
                 let resp = ui.allocate_rect(row, egui::Sense::click());
                 if view.new_kind == i || resp.hovered() {
-                    p.rect_filled(row, egui::Rounding::ZERO, rgb(c::SEL));
+                    p.rect_filled(row, egui::CornerRadius::ZERO, rgb(c::SEL));
                 }
                 icon(ui, &p, row, *kind);
                 p.text(
@@ -221,13 +221,13 @@ fn type_menu(ui: &mut egui::Ui, anchor: egui::Rect, view: &mut View) {
 /// 弹窗内的单行输入框。
 fn field_at(ui: &mut egui::Ui, r: egui::Rect, value: &mut String, hint: &str) {
     let p = ui.painter().clone();
-    p.rect_filled(r, egui::Rounding::ZERO, rgb(c::BG));
-    p.rect_stroke(r, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(c::FIELD_LINE)));
+    p.rect_filled(r, egui::CornerRadius::ZERO, rgb(c::BG));
+    p.rect_stroke(r, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(c::FIELD_LINE)), egui::StrokeKind::Outside);
     place(ui, r.shrink2(egui::vec2(4.0, 2.0)), |ui| {
         ui.add(
             egui::TextEdit::singleline(value)
                 .font(mono(crate::ui::type_scale::SIZE_SMALL))
-                .frame(false)
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                 .hint_text(egui::RichText::new(hint).color(rgb(c::TEXT_4)))
                 .desired_width(f32::INFINITY),
         );
@@ -248,11 +248,11 @@ fn highlight(win: &mut TerminalWindow, ui: &mut egui::Ui, o: egui::Pos2, view: &
     let r = dialog_rect(o, hl::W, hl::H);
     scrim(ui, parent_rect(o));
     let p = ui.painter().clone();
-    p.rect_filled(r, egui::Rounding::same(3.0), rgb(c::BG));
+    p.rect_filled(r, egui::CornerRadius::same(3), rgb(c::BG));
     p.rect_stroke(
         r,
-        egui::Rounding::same(3.0),
-        egui::Stroke::new(1.0, rgb(0x2e2e2e)),
+        egui::CornerRadius::same(3),
+        egui::Stroke::new(1.0, rgb(0x2e2e2e)), egui::StrokeKind::Outside
     );
 
     group_title(&p, r, "Match", hl::MATCH_TITLE);
@@ -269,13 +269,13 @@ fn highlight(win: &mut TerminalWindow, ui: &mut egui::Ui, o: egui::Pos2, view: &
         "Pattern:",
         'P',
     );
-    p.rect_filled(pat, egui::Rounding::ZERO, rgb(c::BG));
+    p.rect_filled(pat, egui::CornerRadius::ZERO, rgb(c::BG));
     // 参考图 `11` 的 Pattern 框是聚焦蓝边；夹具用环境变量钉住这一态。
     let pat_focus = std::env::var_os("WINDTERM_TRIG_FOCUS_MATCH").is_some();
     p.rect_stroke(
         pat,
-        egui::Rounding::ZERO,
-        egui::Stroke::new(1.0, rgb(if pat_focus { c::BLUE_TRACK } else { 0x444444 })),
+        egui::CornerRadius::ZERO,
+        egui::Stroke::new(1.0, rgb(if pat_focus { c::BLUE_TRACK } else { 0x444444 })), egui::StrokeKind::Outside
     );
 
     let flag = egui::Rect::from_min_size(
@@ -310,7 +310,7 @@ fn highlight(win: &mut TerminalWindow, ui: &mut egui::Ui, o: egui::Pos2, view: &
                 egui::TextEdit::multiline(&mut rule.pattern)
                     .font(super::fields::mono(super::fields::FS))
                     .text_color(rgb(c::TEXT_2))
-                    .frame(false)
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                     .desired_width(f32::INFINITY),
             );
         });
@@ -334,15 +334,15 @@ fn highlight(win: &mut TerminalWindow, ui: &mut egui::Ui, o: egui::Pos2, view: &
         "Description:",
         'D',
     );
-    p.rect_filled(desc, egui::Rounding::ZERO, rgb(c::BG));
-    p.rect_stroke(desc, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x444444)));
+    p.rect_filled(desc, egui::CornerRadius::ZERO, rgb(c::BG));
+    p.rect_stroke(desc, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(0x444444)), egui::StrokeKind::Outside);
     if let Some(i) = sel {
         super::fields::place(ui, desc.shrink2(egui::vec2(5.0, 3.0)), |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut win.triggers[i].description)
                     .font(super::fields::mono(super::fields::FS))
                     .text_color(rgb(c::TEXT_2))
-                    .frame(false)
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                     .desired_width(f32::INFINITY),
             );
         });
@@ -395,7 +395,7 @@ fn highlight(win: &mut TerminalWindow, ui: &mut egui::Ui, o: egui::Pos2, view: &
 
     // Preview 块。
     let pv = at(r, hl::PREVIEW);
-    p.rect_stroke(pv, egui::Rounding::ZERO, egui::Stroke::new(1.0, rgb(0x444444)));
+    p.rect_stroke(pv, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, rgb(0x444444)), egui::StrokeKind::Outside);
     p.text(
         pv.center(),
         egui::Align2::CENTER_CENTER,
@@ -474,8 +474,8 @@ fn group_box(p: &egui::Painter, r: egui::Rect, g: (f32, f32)) {
     );
     p.rect_stroke(
         gr,
-        egui::Rounding::same(3.0),
-        egui::Stroke::new(1.0, rgb(0x2e2e2e)),
+        egui::CornerRadius::same(3),
+        egui::Stroke::new(1.0, rgb(0x2e2e2e)), egui::StrokeKind::Outside
     );
 }
 

@@ -199,7 +199,7 @@ fn list(ui: &mut egui::Ui, o: egui::Pos2, ed: &mut Editor) {
     );
     let p = ui.painter();
     p.rect_filled(rect, 0.0, rgb(C_BG));
-    p.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, rgb(C_LINE)));
+    p.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, rgb(C_LINE)), egui::StrokeKind::Outside);
     let mut pick = None;
     for (i, row) in ed.rows.iter().enumerate() {
         let r = egui::Rect::from_min_size(
@@ -235,7 +235,7 @@ fn list(ui: &mut egui::Ui, o: egui::Pos2, ed: &mut Editor) {
         o + egui::vec2(LIST_X, TOOL_Y),
         egui::vec2(LIST_W, TOOL_H),
     );
-    ui.painter().rect_stroke(strip, 0.0, egui::Stroke::new(1.0, rgb(C_LINE)));
+    ui.painter().rect_stroke(strip, 0.0, egui::Stroke::new(1.0, rgb(C_LINE)), egui::StrokeKind::Outside);
     place(ui, strip.shrink2(egui::vec2(8.0, 0.0)), |ui| {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
@@ -337,7 +337,7 @@ fn text_row(ui: &mut egui::Ui, o: egui::Pos2, y: f32, name: &str, value: &mut St
         ui.add(
             egui::TextEdit::singleline(value)
                 .desired_width(f32::INFINITY)
-                .frame(false)
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                 .text_color(rgb(C_TEXT)),
         );
     });
@@ -366,7 +366,7 @@ fn port_row(
         let resp = ui.add(
             egui::TextEdit::singleline(&mut buf)
                 .desired_width(f32::INFINITY)
-                .frame(false)
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                 .hint_text(if dynamic_hint { "Dynamic port allocation" } else { "0" })
                 .text_color(rgb(C_TEXT)),
         );
@@ -444,7 +444,7 @@ fn kind_row(ui: &mut egui::Ui, o: egui::Pos2, y: f32, value: &mut TunnelKind, bl
         for k in TunnelKind::ALL {
             if ui.selectable_label(*value == k, k.name()).clicked() {
                 *value = k;
-                ui.close_menu();
+                ui.close();
             }
         }
     });
@@ -461,7 +461,7 @@ fn session_row(ui: &mut egui::Ui, o: egui::Pos2, y: f32, value: &mut String, ed:
         for name in session_names(ui) {
             if ui.selectable_label(shown == name, &name).clicked() {
                 picked = Some(name);
-                ui.close_menu();
+                ui.close();
             }
         }
     });
@@ -514,9 +514,9 @@ fn combo(
     ));
     let popup = id.with("popup");
     if resp.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup));
+        egui::Popup::toggle_id(ui.ctx(), popup);
     }
-    if !ui.memory(|m| m.is_popup_open(popup)) {
+    if !egui::Popup::is_id_open(ui.ctx(), popup) {
         return;
     }
     egui::Area::new(popup)
@@ -545,7 +545,7 @@ fn check_row(ui: &mut egui::Ui, o: egui::Pos2, y: f32, text: &str, on: &mut bool
         *on = !*on;
     }
     let p = ui.painter();
-    p.rect_stroke(box_r, 0.0, egui::Stroke::new(1.0, rgb(if enabled { 0x555555 } else { 0x3F3F3F })));
+    p.rect_stroke(box_r, 0.0, egui::Stroke::new(1.0, rgb(if enabled { 0x555555 } else { 0x3F3F3F })), egui::StrokeKind::Outside);
     if *on {
         p.line_segment(
             [box_r.left_center() + egui::vec2(3.0, 0.0), box_r.center() + egui::vec2(1.0, 3.0)],

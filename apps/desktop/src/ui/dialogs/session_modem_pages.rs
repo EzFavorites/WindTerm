@@ -144,7 +144,7 @@ pub(in crate::ui) fn modem_page(win: &mut TerminalWindow, ui: &mut egui::Ui) {
             field_box(ui, |ui| {
                 ui.add_sized(
                     egui::vec2(ui.available_width(), 24.0),
-                    egui::TextEdit::singleline(&mut commands[i]).frame(false),
+                    egui::TextEdit::singleline(&mut commands[i]).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
                 );
             });
 

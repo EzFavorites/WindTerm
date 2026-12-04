@@ -78,7 +78,7 @@ impl<'a> Row<'a> {
         self.x += w;
     }
 
-    pub(in crate::ui) fn hit(&mut self, w: f32, id: impl std::hash::Hash) -> egui::Response {
+    pub(in crate::ui) fn hit(&mut self, w: f32, id: impl std::hash::Hash + std::fmt::Debug) -> egui::Response {
         let r = egui::Rect::from_min_size(
             egui::pos2(self.x, self.cy - ROW_H / 2.0),
             egui::vec2(w, ROW_H),
@@ -185,7 +185,7 @@ impl<'a> Row<'a> {
         self.p.rect_stroke(
             r,
             0.0,
-            egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)),
+            egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)), egui::StrokeKind::Outside
         );
         let g = self
             .p
@@ -227,7 +227,7 @@ impl<'a> Row<'a> {
         self.p.rect_stroke(
             r,
             0.0,
-            egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)),
+            egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)), egui::StrokeKind::Outside
         );
         let g = self
             .p

@@ -136,7 +136,7 @@ pub(super) fn interact(
     // 鼠标报告开着时 content 把滚轮交给程序、mouse-report 帧也不上报轨道位置，
     // 只有这里能滚回看；Shift 的本地豁免语义由正文分支独占，此处不重复门控。
     if resp.hovered() {
-        let dy = ui.input(|i| i.raw_scroll_delta.y);
+        let dy = crate::ui::wheel::raw_scroll(ui).y;
         if dy.abs() > f32::EPSILON {
             let lines = ((dy / cell_h) * wheel_lines as f32).round() as i64;
             if lines != 0 {
@@ -260,18 +260,18 @@ mod tests {
                 egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, 16.0),
+                    // 0.35 起滚轮事件带相位（触控板惯性用）；鼠标滚轮一律 Move。
+                    phase: egui::TouchPhase::Move,
                     modifiers: egui::Modifiers::default(),
                 },
             ],
         ] {
-            let _ = ctx.run(
+            let _ = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(rect),
                     events,
                     ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                },|ui| { egui::CentralPanel::default().show(ui, |ui| {
                         interact(ui, egui::Id::new(("term_scrollbar", 0)), &layout, view, &mut viewport);
                     });
                 },

@@ -201,8 +201,8 @@ pub(super) fn os_tabs(ui: &mut egui::Ui, base: egui::Pos2, top: f32, h: f32, vie
         let w = text_w(name) + 8.0;
         let r = egui::Rect::from_min_size(base + egui::vec2(x, top), egui::vec2(w, h));
         let active = view.os == i;
-        p.rect_filled(r, egui::Rounding::ZERO, rgb(if active { 0x3a3a3a } else { c::BG }));
-        p.rect_stroke(r, egui::Rounding::ZERO, egui::Stroke::new(0.6, rgb(c::LINE)));
+        p.rect_filled(r, egui::CornerRadius::ZERO, rgb(if active { 0x3a3a3a } else { c::BG }));
+        p.rect_stroke(r, egui::CornerRadius::ZERO, egui::Stroke::new(0.6, rgb(c::LINE)), egui::StrokeKind::Outside);
         mnemonic_at(ui, &p, r, name, name.chars().next().unwrap_or(' '));
         if ui.allocate_rect(r, egui::Sense::click()).clicked() {
             view.os = i;
@@ -250,8 +250,8 @@ pub(super) fn text_block(
         let w = text_w(name) + 16.0;
         let r = egui::Rect::from_min_size(egui::pos2(x, tabs.top()), egui::vec2(w, tabs_h));
         let active = (*mode == SendMode::Script) == (i == 1);
-        p.rect_filled(r, egui::Rounding::ZERO, rgb(if active { c::TAB } else { c::BG }));
-        p.rect_stroke(r, egui::Rounding::ZERO, egui::Stroke::new(0.75, rgb(c::LINE)));
+        p.rect_filled(r, egui::CornerRadius::ZERO, rgb(if active { c::TAB } else { c::BG }));
+        p.rect_stroke(r, egui::CornerRadius::ZERO, egui::Stroke::new(0.75, rgb(c::LINE)), egui::StrokeKind::Outside);
         mnemonic_at(ui, &p, r, name, name.chars().next().unwrap_or(' '));
         if ui.allocate_rect(r, egui::Sense::click()).clicked() {
             *mode = if i == 1 { SendMode::Script } else { SendMode::Text };
@@ -277,7 +277,7 @@ pub(super) fn sound_block(
         base + egui::vec2(0.0, top),
         egui::vec2(spec::BODY.2, bottom - top),
     );
-    p.rect_stroke(group, egui::Rounding::same(2.0), egui::Stroke::new(1.0, rgb(0x2e2e2e)));
+    p.rect_stroke(group, egui::CornerRadius::same(2), egui::Stroke::new(1.0, rgb(0x2e2e2e)), egui::StrokeKind::Outside);
 
     label_ul(
         ui,

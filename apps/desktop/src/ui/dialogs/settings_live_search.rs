@@ -43,12 +43,12 @@ pub(in crate::ui) fn search(ui: &mut egui::Ui) {
     // 参考 `Search Engines` 分组框：上面是两列表（Engine / Value），
     // 下面是 Query URL + Modify。这里把表做成真可选行，不是只读标签。
     group_box(ui, Some("Search Engines"), |ui| {
-        egui::Frame::none()
+        egui::Frame::NONE
             .stroke(egui::Stroke::new(
                 1.0,
                 egui::Color32::from_rgb(0x2E, 0x2E, 0x2E),
             ))
-            .inner_margin(egui::Margin::same(4.0))
+            .inner_margin(egui::Margin::same(4))
             .show(ui, |ui| {
                 egui::Grid::new("prefs_search_engine_table")
                     .num_columns(2)

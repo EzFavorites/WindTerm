@@ -258,7 +258,7 @@ fn pill_text(
     let max = rect.max - Vec2::new(GRID_PAD, GRID_PAD) - size - pad * 2.0;
     let pill = Rect::from_min_size(max, size + pad * 2.0);
     painter.rect_filled(pill, 4.0, bg);
-    painter.rect_stroke(pill, 4.0, egui::Stroke::new(1.0, fg.gamma_multiply(0.35)));
+    painter.rect_stroke(pill, 4.0, egui::Stroke::new(1.0, fg.gamma_multiply(0.35)), egui::StrokeKind::Outside);
     painter.galley(pill.min + pad, galley, fg);
 }
 

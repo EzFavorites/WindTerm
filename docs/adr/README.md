@@ -31,6 +31,7 @@
 | [0029](0029-runtime-layer-convergence.md) | 副作用会话按职责收敛：IO、档案、路径各自成层，运行时退化为兼容门面 | 已采纳（细化 0014） |
 | [0030](0030-foreground-control-plane.md) | 前台单一控制面：脚本、API 与规则共用一套动词层 | 已采纳（取代 0022；窄授权条款见 0031） |
 | [0031](0031-layered-script-trust-and-http.md) | 脚本分层信任与 HTTP 动词 | 已采纳（取代 0027 §4 与 0030 窄授权条款） |
+| [0032](0032-egui-0-35-upgrade.md) | egui / eframe 升到 0.35，语义差异逐条对齐旧观感 | 已采纳 |
 
 ## 读法
 

@@ -149,7 +149,7 @@ pub(in crate::ui) fn right_click_action(_mode: usize) -> TabRightClick {
 /// `BarState`，上面两条都查不到它——但那种菜单弹开时指针在菜单栏上、不在标签上，
 /// 缩略图本来就不会显示，不需要为「全覆盖」再引一条判据或一份依赖。
 pub(in crate::ui) fn popup_claims_tab(ui: &egui::Ui) -> bool {
-    ui.ctx().is_context_menu_open() || ui.memory(|m| m.any_popup_open())
+    egui::Popup::is_any_open(ui.ctx())
 }
 
 impl TerminalWindow {
@@ -362,7 +362,7 @@ impl TerminalWindow {
                     let mut pick: Option<usize> = None;
                     let active = self.active_slot();
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                        egui::menu::menu_custom_button(
+                        crate::ui::menu_compat::menu_custom_button(
                             ui,
                             egui::Button::new("").frame(false).min_size(rect.size()),
                             |ui| {
@@ -380,7 +380,7 @@ impl TerminalWindow {
                                         .clicked()
                                     {
                                         pick = Some(i);
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                 }
                             },

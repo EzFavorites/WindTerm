@@ -156,7 +156,7 @@ fn nav_leaf(ui: &mut egui::Ui, selected: bool, label: &str, indent: f32) -> egui
             egui::pos2(rect.right() - 4.0, rect.bottom()),
         );
         ui.painter()
-            .rect_filled(band, egui::Rounding::ZERO, crate::theme::chrome(fill));
+            .rect_filled(band, egui::CornerRadius::ZERO, crate::theme::chrome(fill));
     }
     let font = ui
         .style()
@@ -209,7 +209,7 @@ fn nav_group_row(ui: &mut egui::Ui, label: &str, open: bool, selected: bool) -> 
             egui::pos2(rect.right() - 4.0, rect.bottom()),
         );
         ui.painter()
-            .rect_filled(band, egui::Rounding::ZERO, crate::theme::chrome(fill));
+            .rect_filled(band, egui::CornerRadius::ZERO, crate::theme::chrome(fill));
     }
     // 三角：`▾` 展开 / `▸` 收回（视觉基线是实心小三角，不是文字字形）。
     let color = crate::theme::chrome(s.icon);
@@ -304,7 +304,7 @@ impl TerminalWindow {
                 egui::Sense::hover(),
             );
             ui.painter()
-                .rect_filled(sep, egui::Rounding::ZERO, egui::Color32::from_rgb(0x16, 0x16, 0x16));
+                .rect_filled(sep, egui::CornerRadius::ZERO, egui::Color32::from_rgb(0x16, 0x16, 0x16));
 
             // 右：表单。首行框顶距协议条 18.5pt（视觉基线 Term 框顶 y=42，边框中心在 42.5）。
             // 左缘再让 10pt：视觉基线右栏内容从 x=228 起（分隔线在 217.5），
@@ -387,7 +387,7 @@ impl TerminalWindow {
         use super::session_nav::PROTOCOL_TABS;
         let s = &term_core::theme::CHROME_SCALE;
         let to_color = crate::theme::chrome;
-        egui::Frame::none()
+        egui::Frame::NONE
             .fill(to_color(s.tab))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -405,7 +405,7 @@ impl TerminalWindow {
                             s.tab
                         };
                         ui.painter()
-                            .rect_filled(rect, egui::Rounding::ZERO, to_color(fill));
+                            .rect_filled(rect, egui::CornerRadius::ZERO, to_color(fill));
                         // tab 之间的 1pt 分界线：只在右侧画，最后一个不画。
                         if i + 1 < PROTOCOL_TABS.len() && !selected {
                             ui.painter().vline(

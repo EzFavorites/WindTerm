@@ -360,7 +360,7 @@ pub(in crate::ui) fn draw_node(
                         ui.painter().rect_stroke(
                             rect.shrink2(egui::vec2(1.5, 1.5)),
                             0.0,
-                            egui::Stroke::new(2.0, blue),
+                            egui::Stroke::new(2.0, blue), egui::StrokeKind::Outside
                         );
                     }
                     if over && released {
@@ -610,8 +610,7 @@ mod tests {
                     )),
                     ..Default::default()
                 };
-                let out = ctx.run(input, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                let out = ctx.run_ui(input,|ui| { egui::CentralPanel::default().show(ui, |ui| {
                         draw_node(&mut win, ui, &tree, 1, &mut Vec::new());
                     });
                 });

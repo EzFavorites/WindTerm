@@ -256,7 +256,7 @@ fn draw_panel(
                     let text = format!("{} › {}", tr(entry.menu), label);
                     let row = ui.add_enabled(
                         entry.implemented,
-                        egui::SelectableLabel::new(Some(idx) == selected, text),
+                        egui::Button::selectable(Some(idx) == selected, text),
                     );
                     // `on_disabled_hover_text` 会消费 Response，得把返回值接回来。
                     let row = if entry.implemented {
@@ -336,13 +336,11 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::default(),
         };
-        let _ = ctx.run(
+        let _ = ctx.run_ui(
             egui::RawInput {
                 events: vec![press],
                 ..Default::default()
-            },
-            |ctx| draw_panel(ctx, &state, &mut input, Lang::En, &[], &mut |a| actions.push(a)),
-        );
+            },|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; draw_panel(ctx, &state, &mut input, Lang::En, &[], &mut |a| actions.push(a)) });
         assert!(
             actions
                 .iter()
@@ -381,13 +379,11 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::default(),
         };
-        let _ = ctx.run(
+        let _ = ctx.run_ui(
             egui::RawInput {
                 events: vec![enter],
                 ..Default::default()
-            },
-            |ctx| draw_panel(ctx, &state, &mut input, Lang::En, &scripts, &mut |a| actions.push(a)),
-        );
+            },|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; draw_panel(ctx, &state, &mut input, Lang::En, &scripts, &mut |a| actions.push(a)) });
         assert!(
             actions
                 .iter()

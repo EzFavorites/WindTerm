@@ -257,13 +257,13 @@ fn half_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     );
     let p = ui.painter_at(rect);
     let fill = if resp.hovered() { 0x3A3A3A } else { 0x2A2A2A };
-    p.rect_filled(rect, egui::Rounding::ZERO, super::dialog_chrome::rgb(fill));
+    p.rect_filled(rect, egui::CornerRadius::ZERO, super::dialog_chrome::rgb(fill));
     p.rect_stroke(
         rect,
-        egui::Rounding::ZERO,
-        egui::Stroke::new(1.0, super::dialog_chrome::rgb(0x444444)),
+        egui::CornerRadius::ZERO,
+        egui::Stroke::new(1.0, super::dialog_chrome::rgb(0x444444)), egui::StrokeKind::Outside
     );
-    let galley = ui.fonts(|f| f.layout_job(underlined_job(ui, label, label, UnderlineStyle::Dialog)));
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(underlined_job(ui, label, label, UnderlineStyle::Dialog)));
     p.galley(
         rect.center() - galley.size() / 2.0,
         galley,

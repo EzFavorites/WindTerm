@@ -16,7 +16,7 @@ use super::menu_style::{col, MENU_HIGHLIGHT};
 pub(in crate::ui) fn any_menu_open(ctx: &egui::Context, win: &TerminalWindow) -> bool {
     menus().iter().any(|menu| {
         let title = win.tr(menu.label);
-        ctx.memory(|mem| mem.is_popup_open(egui::Id::new(title)))
+        egui::Popup::is_id_open(ctx, egui::Id::new(title))
     })
 }
 

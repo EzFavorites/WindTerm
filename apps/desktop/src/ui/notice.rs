@@ -151,28 +151,28 @@ pub(in crate::ui) enum BannerAction {
 /// 终端区顶部自己的一行、随窗口宽度铺开，且不能被新弹出的错误提示覆盖。
 /// 只在活动标签断开时调用，因此出厂态与视觉基线零像素变化。
 pub(in crate::ui) fn paint_disconnect_banner(
-    ctx: &egui::Context,
+    ui: &mut egui::Ui,
     banner: &DisconnectBanner,
 ) -> Option<BannerAction> {
     let mut action = None;
     let accent = egui::Color32::from_rgb(0xD9, 0x5C, 0x5C);
-    egui::TopBottomPanel::top("disconnect_banner")
-        .exact_height(DISCONNECT_BANNER_H)
+    egui::Panel::top("disconnect_banner")
+        .exact_size(DISCONNECT_BANNER_H)
         .frame(
-            egui::Frame::none()
+            egui::Frame::NONE
                 // 背景与终端外壳同色，只靠一圈 1px 灰细线与周围区分。
                 .fill(crate::theme::chrome(CHROME_SCALE.dialog))
-                .inner_margin(egui::Margin::symmetric(BANNER_PAD_X, 0.0)),
+                .inner_margin(egui::Margin::symmetric(BANNER_PAD_X as i8, 0.0 as i8)),
         )
         .show_separator_line(false)
-        .show(ctx, |ui| {
+        .show(ui, |ui| {
             // `TopBottomPanel` 会把 frame 的 stroke 画在面板矩形**外沿**、又被自己的
             // clip_rect 裁掉（egui 0.29 `PathStroke::outside()`），所以细外框要自己
             // 往内画一圈：缩小 1px 后的矩形，其「外沿描边」正好落在原矩形首末像素。
             ui.painter().rect_stroke(
                 ui.painter().clip_rect().shrink(1.0),
-                egui::Rounding::ZERO,
-                egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)),
+                egui::CornerRadius::ZERO,
+                egui::Stroke::new(1.0, crate::theme::chrome(CHROME_SCALE.border)), egui::StrokeKind::Outside
             );
             let (icon, text, close) = banner_zones(ui.available_rect_before_wrap());
 
@@ -347,7 +347,9 @@ impl TerminalWindow {
     /// `Notice` 的前景浮层——那条是「一次性说明」，会被点 × 或错误提示顶掉。
     /// 画在中央面板之前，所以在这里消费 Enter 仍早于终端吃键；已连接时这个
     /// 函数一个输入事件都不碰，回车原样送进 PTY（`\r`）。
-    pub(in crate::ui) fn draw_disconnect_banner(&mut self, ctx: &egui::Context) {
+    pub(in crate::ui) fn draw_disconnect_banner(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
         let Some((connected, identity)) = self.tabs.get(self.active_slot()).map(|t| (t.session.is_some(), t.identity)) else { return };
         let key = banner_dismiss_key(identity);
         // 连上：带立刻消失；Dismiss 也一起作废，下一次真断开要能重新看到。
@@ -355,12 +357,12 @@ impl TerminalWindow {
         let visible = self.disconnect_banner_visible(ctx);
         // 模态 / 输入框 / 锁屏时不抢；短路保证只在带真的显示时才调用 take_reconnect_key。
         let reconnect_by_key = visible && !self.view.lock.locked && !self.modal_dialog_open()
-            && !ctx.wants_keyboard_input() && take_reconnect_key(ctx);
+            && !ctx.memory(|m| m.focused().is_some()) && take_reconnect_key(ctx);
         if reconnect_by_key { ctx.data_mut(|d| d.remove_temp::<bool>(key)); self.reconnect_active_tab(); return }
         if !visible { return }
         let banner = DisconnectBanner::new(self.lang());
-        match paint_disconnect_banner(ctx, &banner) {
-            Some(BannerAction::Dismiss) => ctx.data_mut(|d| d.insert_temp(key, true)),
+        match paint_disconnect_banner(ui, &banner) {
+            Some(BannerAction::Dismiss) => { ctx.data_mut(|d| d.insert_temp(key, true)); }
             Some(BannerAction::Reconnect) => { ctx.data_mut(|d| d.remove_temp::<bool>(key)); self.reconnect_active_tab(); }
             None => {}
         }
@@ -401,11 +403,11 @@ pub(in crate::ui) fn draw(ctx: &egui::Context, notice: &Notice) -> bool {
         // 慢悠悠地浮现。
         .fade_in(false)
         .show(ctx, |ui| {
-            egui::Frame::none()
+            egui::Frame::NONE
                 .fill(fill)
                 .stroke(egui::Stroke::new(1.0, accent))
-                .rounding(egui::Rounding::same(2.0))
-                .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+                .corner_radius(egui::CornerRadius::same(2))
+                .inner_margin(egui::Margin::symmetric(10, 5))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;

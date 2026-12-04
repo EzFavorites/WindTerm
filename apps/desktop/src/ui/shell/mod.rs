@@ -186,7 +186,7 @@ pub(in crate::ui) const PANE_TOOLS_H: f32 = 26.0;
 /// 整条右移。底色与 `dialog` 同色——视觉基线里这条栏与终端区同底色，只靠上下
 /// 各一条 `#444444` 1 点线分界，那两条线由 `find_bar.rs` 自己画。
 pub(in crate::ui) fn find_bar_frame() -> eframe::egui::Frame {
-    eframe::egui::Frame::none().fill(crate::theme::chrome(term_core::theme::CHROME_SCALE.dialog))
+    eframe::egui::Frame::NONE.fill(crate::theme::chrome(term_core::theme::CHROME_SCALE.dialog))
 }
 
 /// 状态栏的框。`accent = true` 时整条填那个指向蓝——查找命中时状态栏被染色，
@@ -199,19 +199,19 @@ pub(in crate::ui) fn status_bar_frame(accent: bool) -> eframe::egui::Frame {
     } else {
         crate::theme::chrome(term_core::theme::CHROME_SCALE.dialog)
     };
-    eframe::egui::Frame::none()
+    eframe::egui::Frame::NONE
         .inner_margin(eframe::egui::Margin::symmetric(
-            DESIGN_TOKENS.menu_pad_x,
-            0.0,
+            DESIGN_TOKENS.menu_pad_x as i8,
+            0,
         ))
         .fill(fill)
 }
 
 pub(in crate::ui) fn bar_frame() -> eframe::egui::Frame {
-    eframe::egui::Frame::none()
+    eframe::egui::Frame::NONE
         .inner_margin(eframe::egui::Margin::symmetric(
-            DESIGN_TOKENS.menu_pad_x,
-            0.0,
+            DESIGN_TOKENS.menu_pad_x as i8,
+            0,
         ))
         .fill(crate::theme::chrome(term_core::theme::CHROME_SCALE.dialog))
 }
@@ -223,8 +223,8 @@ pub(in crate::ui) fn bar_frame() -> eframe::egui::Frame {
 /// 纯色内边距，抓手从 x=8 起）。用 11 会让整串窗格 chrome 右移 3 px，
 /// 抓手、三颗按钮、工具栏面板左沿全部跟着漂。
 pub(in crate::ui) fn tool_row_frame() -> eframe::egui::Frame {
-    eframe::egui::Frame::none()
-        .inner_margin(eframe::egui::Margin::symmetric(8.0, 0.0))
+    eframe::egui::Frame::NONE
+        .inner_margin(eframe::egui::Margin::symmetric(8, 0))
         .fill(crate::theme::chrome(term_core::theme::CHROME_SCALE.dialog))
 }
 
@@ -295,12 +295,12 @@ pub(in crate::ui) fn bevel(p: &eframe::egui::Painter, rect: eframe::egui::Rect) 
 /// 宽 1174）——也就是说右边缘只留 4.5 px。左边 11、右边 4.5 的不对称是原样，
 /// 因为右边那件是**带底的按钮**，它自己还有视觉体积；贴太远反而显得吊着。
 pub(in crate::ui) fn menu_bar_frame() -> eframe::egui::Frame {
-    eframe::egui::Frame::none()
+    eframe::egui::Frame::NONE
         .inner_margin(eframe::egui::Margin {
-            left: DESIGN_TOKENS.menu_pad_x,
-            right: 4.5,
-            top: 0.0,
-            bottom: 0.0,
+            left: DESIGN_TOKENS.menu_pad_x as i8,
+            right: 4,
+            top: 0,
+            bottom: 0,
         })
         .fill(crate::theme::chrome(term_core::theme::CHROME_SCALE.dialog))
 }

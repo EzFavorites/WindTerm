@@ -197,7 +197,7 @@ fn logging_page(win: &mut TerminalWindow, ui: &mut egui::Ui) {
         ui.add(
             egui::TextEdit::singleline(&mut win.log_settings.pattern)
                 .desired_width(ui.available_width())
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         );
     });
     if dirty {
@@ -229,7 +229,7 @@ fn selection_page(win: &mut TerminalWindow, ui: &mut egui::Ui) {
         ui.add(
             TextEdit::singleline(&mut separators)
                 .desired_width(ui.available_width())
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         );
     });
     if separators != win.new_session.word_separators {
@@ -240,7 +240,7 @@ fn selection_page(win: &mut TerminalWindow, ui: &mut egui::Ui) {
         ui.add(
             TextEdit::singleline(&mut alt_separators)
                 .desired_width(ui.available_width())
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         );
     });
     if alt_separators != win.new_session.word_separators_alt {
@@ -257,7 +257,7 @@ fn selection_page(win: &mut TerminalWindow, ui: &mut egui::Ui) {
         ui.add(
             TextEdit::singleline(&mut pairs)
                 .desired_width(ui.available_width())
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         );
     });
     if pairs != win.new_session.bracket_pairs {

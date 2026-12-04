@@ -6,10 +6,10 @@ use eframe::egui;
 use super::{quick_fixtures, CompId};
 use crate::ui::TerminalWindow;
 
-pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, comp: CompId) {
+pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, comp: CompId) {
     if matches!(comp, CompId::QuickCommands | CompId::QuickConfig) {
-        quick_fixtures::draw(win, ctx, comp);
+        quick_fixtures::draw(win, ui, comp);
     } else {
-        super::context_fixtures::draw(win, ctx, comp);
+        super::context_fixtures::draw(win, ui, comp);
     }
 }

@@ -89,9 +89,9 @@ fn paint_choice(
     underline: UnderlineStyle,
 ) -> egui::Response {
     let job = underlined_job(ui, label, acc_word, underline);
-    let galley = ui.fonts(|f| f.layout_job(job));
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
     let h = ui
-        .fonts(|f| f.row_height(&egui::TextStyle::Button.resolve(ui.style())))
+        .fonts_mut(|f| f.row_height(&egui::TextStyle::Button.resolve(ui.style())))
         .max(14.0);
     // 所有勾选/单选共用同一套几何：方框 12×12、文字左缘固定 18pt。
     // 此前「选中」走 egui 原生 Checkbox、「未选中」走这份手绘，两者
@@ -127,14 +127,14 @@ fn paint_choice(
         ChoiceKind::Checkbox => {
             p.rect_filled(
                 mark,
-                egui::Rounding::ZERO,
+                egui::CornerRadius::ZERO,
                 if hovered {
                     egui::Color32::from_white_alpha(18)
                 } else {
                     egui::Color32::TRANSPARENT
                 },
             );
-            p.rect_stroke(mark, egui::Rounding::ZERO, stroke);
+            p.rect_stroke(mark, egui::CornerRadius::ZERO, stroke, egui::StrokeKind::Outside);
             if *value {
                 // 勾的两段都落在 12×12 方框内部（旧坐标右端跑到框外）。
                 p.line_segment(
@@ -279,7 +279,7 @@ pub(in crate::ui) fn browse_field(
                 egui::vec2(edit_w, height),
                 egui::TextEdit::singleline(text)
                     .hint_text(hint)
-                    .frame(false),
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
             );
             ui.add_space(6.0);
             let rect = ui.allocate_exact_size(
@@ -289,7 +289,7 @@ pub(in crate::ui) fn browse_field(
             let browse = rect.1;
             let p = ui.painter_at(rect.0);
             if browse.hovered() {
-                p.rect_filled(rect.0, egui::Rounding::ZERO, egui::Color32::from_white_alpha(12));
+                p.rect_filled(rect.0, egui::CornerRadius::ZERO, egui::Color32::from_white_alpha(12));
             }
             // 竖线（视觉基线 `| ...`）：距按钮左缘 1pt，上下各留 8pt。
             let d = rect.0.left() + 1.0;
@@ -325,7 +325,7 @@ mod tests {
             // 三段：前缀（空）、访问键、余串。egui 0.29 的 section 只存
             // `byte_range`，文字本体在 `job.text`。
             assert_eq!(job.sections.len(), 3);
-            let slice = |i: usize| &job.text[job.sections[i].byte_range.clone()];
+            let slice = |i: usize| egui::epaint::text::ByteRangeExt::slice(&job.sections[i].byte_range, &job.text);
             assert_eq!(slice(1), "L");
             assert!(job.sections[1].format.underline.width > 0.0);
             assert_eq!(slice(2), "anguage");
@@ -337,7 +337,7 @@ mod tests {
         egui::__run_test_ui(|ui| {
             let job = underlined_job(ui, "外观", "Appearance", UnderlineStyle::Dialog);
             // 回退时首字被标成访问键，因此它是第 0 段（不是英文命中时的第 1 段）。
-            assert_eq!(&job.text[job.sections[0].byte_range.clone()], "外");
+            assert_eq!(egui::epaint::text::ByteRangeExt::slice(&job.sections[0].byte_range, &job.text), "外");
             assert!(job.sections[0].format.underline.width > 0.0);
         });
     }

@@ -86,7 +86,9 @@ fn items_at(root: &term_app::menu::Menu, path: &[&str], depth: usize) -> Vec<ter
     current
 }
 
-pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, idx: u8) {
+pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, idx: u8) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
     let Some((_, path)) = PATHS.get(idx as usize) else {
         return;
     };
@@ -94,7 +96,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, idx: u8
         .into_iter()
         .find(|m| m.label == path[0])
         .unwrap_or_else(|| panic!("顶级菜单 {} 不存在", path[0]));
-    harness::show_canvas(ctx, |_ui| {});
+    harness::show_canvas(ui, |_ui| {});
 
     let mut left = 4.0_f32;
     let mut top = 26.0_f32;
@@ -112,10 +114,10 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ctx: &egui::Context, idx: u8
             .show(ctx, |ui| {
                 width = shell::menu_popup_width(win, &items, ui);
                 ui.set_width(width);
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(shell::popup_bg())
-                    .inner_margin(egui::Margin::symmetric(4.0, 6.0))
-                    .rounding(4.0)
+                    .inner_margin(egui::Margin::symmetric(4, 6))
+                    .corner_radius(4.0)
                     .show(ui, |ui| {
                         row_top = shell::draw_menu_items_static(win, ui, &items, highlighted)
                             .map(|r| r.top());

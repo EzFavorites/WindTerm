@@ -306,7 +306,7 @@ impl TerminalWindow {
             ScriptCmd::NewTab => self.script_panel.add(),
             ScriptCmd::CloseTab => self.script_panel.close_active(),
             ScriptCmd::OpenConfig => self.open_script_manager(),
-            ScriptCmd::OpenLibrary => ui.memory_mut(|m| m.toggle_popup(scripts_menu_id())),
+            ScriptCmd::OpenLibrary => egui::Popup::toggle_id(ui.ctx(), scripts_menu_id()),
             ScriptCmd::BrowsePath => {
                 let tab = self.script_panel.active.min(self.script_panel.tabs.len().saturating_sub(1));
                 let current = self.script_panel.tabs[tab].state.path.clone();
@@ -320,7 +320,7 @@ impl TerminalWindow {
                 let state = &mut self.script_panel.tabs[tab].state;
                 state.permissions_open = !state.permissions_open;
             }
-            ScriptCmd::OpenSessions => ui.memory_mut(|m| m.toggle_popup(sessions_menu_id())),
+            ScriptCmd::OpenSessions => egui::Popup::toggle_id(ui.ctx(), sessions_menu_id()),
             ScriptCmd::PickSession(i) => {
                 // 下标 0 是 `Current Session`（= 跟随活动标签），其余对应 choices。
                 self.script_panel.current_mut().target = if i == 0 {
@@ -328,7 +328,7 @@ impl TerminalWindow {
                 } else {
                     choices.get(i - 1).map(|(id, _)| *id)
                 };
-                ui.memory_mut(|m| m.close_popup());
+                egui::Popup::close_all(ui.ctx());
             }
         }
         ui.ctx().request_repaint();
@@ -399,7 +399,7 @@ pub(in crate::ui) fn draw_script_panel(win: &mut TerminalWindow, ui: &mut egui::
         win.tr("no scripts in library"),
     ) {
         win.script_panel.tabs[tab].state.path = scripts[i].0.clone();
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_all(ui.ctx());
     }
 
     let session_items = std::iter::once(win.tr("Current Session").to_string())
@@ -558,8 +558,7 @@ mod tests {
         });
         // 两帧：第一帧定尺寸，第二帧才是「知道宽高之后」的真实布局。
         for _ in 0..2 {
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = ctx.run_ui(egui::RawInput::default(),|ui| { egui::CentralPanel::default().show(ui, |ui| {
                     draw_script_panel(&mut win, ui);
                 });
             });

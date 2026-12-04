@@ -575,7 +575,7 @@ impl TerminalWindow {
         let dim = text_col.gamma_multiply(0.62);
         let font = crate::ui::type_scale::micro();
         // 先量状态文字再定按钮数：文字独占左段，按钮从右缘按 pitch 排，坐标必不交叠。
-        let text_w = ui.fonts(|f| f.layout_no_wrap(status.to_string(), font.clone(), dim)).size().x;
+        let text_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(status.to_string(), font.clone(), dim)).size().x;
         let (inline, overflow, _text_limit) = filer_footer_layout(foot_rect.width(), text_w);
         // 单串绘制：`N items` 与 size 是同一句，不可能互相覆盖。
         ui.painter().text(egui::pos2(foot_rect.left() + 2.0, foot_rect.center().y), egui::Align2::LEFT_CENTER, status, font, dim);
@@ -606,14 +606,14 @@ impl TerminalWindow {
         }
         if overflow {
             let r = egui::Rect::from_center_size(egui::pos2(foot_rect.right() - FOOT_BTN_PITCH / 2.0, foot_rect.center().y), egui::vec2(FOOT_BTN_W, foot_rect.height()));
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(r), |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
                 let btn = egui::Button::new("»").frame(false).min_size(egui::Vec2::ZERO);
                 // 折进 » 的仍是同一批动作，外加排序入口（不占状态行）。
-                egui::menu::menu_custom_button(ui, btn, |ui| {
+                crate::ui::menu_compat::menu_custom_button(ui, btn, |ui| {
                     for i in 0..rows.len() {
-                        if ui.add_enabled(rows[i].1, egui::Button::new(hint(i))).clicked() { fire(i, &mut clicks); ui.close_menu(); }
+                        if ui.add_enabled(rows[i].1, egui::Button::new(hint(i))).clicked() { fire(i, &mut clicks); ui.close(); }
                     }
-                    if ui.button(self.tr("Sort by Name")).clicked() { clicks.cycle_sort = true; ui.close_menu(); }
+                    if ui.button(self.tr("Sort by Name")).clicked() { clicks.cycle_sort = true; ui.close(); }
                 }).response.on_hover_text(self.tr("More"));
             });
         }

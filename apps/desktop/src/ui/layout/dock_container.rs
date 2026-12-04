@@ -189,7 +189,7 @@ impl TerminalWindow {
             in_float_window: false,
         };
         if gresp.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(super::dock_bottom_menu::menu_id(&gear_menu)));
+            egui::Popup::toggle_id(ui.ctx(), super::dock_bottom_menu::menu_id(&gear_menu));
         }
         let _ = gresp.clone().on_hover_text(self.tr("Panel menu"));
         super::dock_bottom_menu::dock_menu(ui, &gresp, gear_menu, cmds, self.lang());
@@ -251,7 +251,7 @@ impl TerminalWindow {
         );
         let menu = super::dock_bottom_menu::GearMenu { zone, band, active: id, band_floating, in_float_window: false };
         if gresp.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(super::dock_bottom_menu::menu_id(&menu)));
+            egui::Popup::toggle_id(ui.ctx(), super::dock_bottom_menu::menu_id(&menu));
         }
         let _ = gresp.clone().on_hover_text(self.tr("Panel menu"));
         super::dock_bottom_menu::dock_menu(ui, &gresp, menu, cmds, self.lang());
@@ -382,7 +382,7 @@ impl TerminalWindow {
                 in_float_window,
             };
             if gear.clicked() {
-                ui.memory_mut(|m| m.toggle_popup(menu_id(&gear_menu)));
+                egui::Popup::toggle_id(ui.ctx(), menu_id(&gear_menu));
             }
             dock_menu(ui, &gear, gear_menu, cmds, self.lang());
             bx += BTN_W;
@@ -426,8 +426,8 @@ pub(in crate::ui) fn draw_filter(
         egui::TextEdit::singleline(buf)
             .id(egui::Id::new((id.name(), "panel_filter")))
             .hint_text(hint)
-            .frame(false)
-            .margin(egui::Margin::symmetric(0.0, 5.0))
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
+            .margin(egui::Margin::symmetric(0, 5))
             .font(crate::ui::type_scale::font(font_size))
             .text_color(text_col)
             .desired_width(edit.width()),

@@ -83,7 +83,7 @@ impl TerminalWindow {
     /// 1. **夹具**（`--screenshot` / 组件出图）直接走应用内弹窗——多视口是真的
     ///    开第二扇系统窗口，而截图只拍 root，弹窗会整块从图里消失。
     /// 2. **后端不支持多视口**：`show_viewport_immediate` 会以
-    ///    `ViewportClass::Embedded` 回调，同一条应用内路径接管。
+    ///    `ViewportClass::EmbeddedWindow` 回调，同一条应用内路径接管。
     ///
     /// 两条回退都**保留自绘标题条**：那正是既有基线图拍到的样子，也是没有系统
     /// 外框时唯一能关窗的地方。
@@ -143,7 +143,7 @@ impl TerminalWindow {
             egui::ViewportId::from_hash_of("session_dialog_new"),
             builder,
             |ctx, class| {
-                if matches!(class, egui::ViewportClass::Embedded) {
+                if matches!(class, egui::ViewportClass::EmbeddedWindow) {
                     return true;
                 }
                 if ask_focus {

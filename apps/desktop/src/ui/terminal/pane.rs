@@ -370,7 +370,7 @@ impl TerminalWindow {
         let shift = ui.input(|i| i.modifiers.shift);
         let wheel_to_program = !bin && tab.snapshot.mouse_reporting && !shift && resp.hovered();
         if resp.hovered() && !wheel_to_program {
-            let dy = ui.input(|i| i.raw_scroll_delta.y);
+            let dy = crate::ui::wheel::raw_scroll(ui).y;
             if dy.abs() > f32::EPSILON {
                 // 每格滚轮滚动 `wheel_lines` 行（规格默认 1，与旧行为一致，零回归）。
                 let wheel = tab.config.wheel_lines.max(1) as f32;
@@ -512,6 +512,8 @@ impl TerminalWindow {
             && pane_click_gate::mouse_encoding_allowed(ui)
         {
             let pos = resp.interact_pointer_pos().or_else(|| resp.hover_pos()).map(|p| (p.x, p.y));
+            // 滚轮按**原始**增量传：平滑量一帧只放一小段，终端会「滚了没反应」。
+            let scroll_y = crate::ui::wheel::raw_scroll(ui).y;
             let mut frame = ui.input(|i| {
                 use egui::PointerButton as B;
                 term_core::mouse_report::PointerFrame {
@@ -519,7 +521,7 @@ impl TerminalWindow {
                     pressed: [i.pointer.button_pressed(B::Primary), i.pointer.button_pressed(B::Middle), i.pointer.button_pressed(B::Secondary)],
                     released: [i.pointer.button_released(B::Primary), i.pointer.button_released(B::Middle), i.pointer.button_released(B::Secondary)],
                     down: [i.pointer.button_down(B::Primary), i.pointer.button_down(B::Middle), i.pointer.button_down(B::Secondary)],
-                    dragged: resp.dragged(), hovered: resp.hovered(), scroll: i.raw_scroll_delta.y,
+                    dragged: resp.dragged(), hovered: resp.hovered(), scroll: scroll_y,
                     modifiers: term_core::mouse_report::Modifiers { shift: i.modifiers.shift, alt: i.modifiers.alt, ctrl: i.modifiers.ctrl },
                 }
             });

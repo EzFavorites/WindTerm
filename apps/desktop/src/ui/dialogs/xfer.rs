@@ -430,14 +430,12 @@ mod tests {
         });
 
         let frame = |ctx: &egui::Context, prompt: &mut XferPrompt, events: Vec<egui::Event>| {
-            let _ = ctx.run(
+            let _ = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
                     events,
                     ..Default::default()
-                },
-                |ctx| {
-                    let _ = draw_prompt(ctx, prompt);
+                },|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; let _ = draw_prompt(ctx, prompt);
                 },
             );
         };

@@ -56,8 +56,7 @@ fn tool_row_shapes(win: &mut crate::ui::TerminalWindow, events: Vec<egui::Event>
         events,
         ..Default::default()
     };
-    ctx.run(input, |ctx| {
-        egui::TopBottomPanel::top("address_render_gate").show(ctx, |ui| win.draw_pane_tools(ui));
+    ctx.run_ui(input,|ui| { egui::Panel::top("address_render_gate").show(ui, |ui| win.draw_pane_tools(ui));
     })
     .shapes
     .into_iter()
@@ -95,7 +94,7 @@ pub(super) fn frames_of_address_bar(
             )),
             ..Default::default()
         };
-        let out = ctx.run(input, |ctx| win.draw_address_bar(ctx));
+        let out = ctx.run_ui(input,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; win.draw_address_bar(ctx) });
         shapes = out.shapes.len();
     }
     shapes
@@ -124,7 +123,7 @@ pub(super) fn assert_active_frame_covers_info(shapes: &[egui::epaint::Shape]) {
             egui::epaint::Shape::Rect(r)
                 if r.stroke.color == crate::theme::chrome(term_core::theme::CHROME_SCALE.focus) =>
             {
-                Some((r.rect, r.rounding))
+                Some((r.rect, r.corner_radius))
             }
             _ => None,
         })
@@ -136,7 +135,7 @@ pub(super) fn assert_active_frame_covers_info(shapes: &[egui::epaint::Shape]) {
     assert!(frame.contains_rect(info), "蓝框没把 ⓘ 包进去：{frame:?} / {info:?}");
     assert_eq!(frame.left(), panel.left() + 1.0, "蓝框左缘必须从面板最左缘起");
     assert!(frame.left() < panel.left() + 31.0, "蓝框不能从竖线右侧起");
-    assert_eq!(rounding, egui::Rounding::ZERO, "原版蓝框是方角，不许圆角");
+    assert_eq!(rounding, egui::CornerRadius::ZERO, "原版蓝框是方角，不许圆角");
 }
 
 /// 文字行盒的中心 y，与浅蓝全选矩形（galley mesh 里那片 #D6E8F9）的中心 y。
@@ -185,7 +184,7 @@ fn a_focused_window_paints_no_address_bar() {
             )),
             ..Default::default()
         };
-        let out = ctx.run(input, |ctx| win.draw_address_bar(ctx));
+        let out = ctx.run_ui(input,|ui| { let ctx = ui.ctx().clone(); let ctx = &ctx; win.draw_address_bar(ctx) });
         shapes = out.shapes.len();
     }
     assert_eq!(shapes, 0, "专注模式里地址栏仍然画出了输入框");

@@ -136,7 +136,7 @@ fn draw_action_row(win: &mut TerminalWindow, ui: &mut egui::Ui, label: &'static 
     // 色块画在文本左侧 1..7pt 的留白里（`MENU_ROW_PAD_X = 8`），不与字重叠。
     if let Some(color) = over.and_then(|o| o.swatch) {
         let r = egui::Rect::from_min_size(egui::pos2(response.rect.left() + 1.0, response.rect.center().y - 3.0), egui::vec2(6.0, 6.0));
-        ui.painter().rect_filled(r, egui::Rounding::ZERO, color);
+        ui.painter().rect_filled(r, egui::CornerRadius::ZERO, color);
     }
     if response.clicked() {
         match over.and_then(|o| o.run) {
@@ -146,7 +146,7 @@ fn draw_action_row(win: &mut TerminalWindow, ui: &mut egui::Ui, label: &'static 
                 None => win.dispatch(id),
             },
         }
-        ui.close_menu();
+        ui.close();
     }
 }
 
@@ -445,21 +445,19 @@ mod tests {
         screen: Rect,
         events: Vec<Event>,
     ) -> egui::FullOutput {
-        ctx.run(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
                 events,
                 ..Default::default()
-            },
-            |ctx| {
-                // 用真实的 `TopBottomPanel` + `menu::bar` 当宿主：Area 在没有
+            },|ui| { // 用真实的 `TopBottomPanel` + `menu::bar` 当宿主：Area 在没有
                 // 背景图层的裸 `ctx.run` 里 hit-test 不可靠（按钮永远拿不到
                 // hovered/clicked），而生产菜单就挂在菜单栏里。
-                egui::TopBottomPanel::top("submenu_hover_probe_bar")
-                    .frame(egui::Frame::none())
-                    .show(ctx, |ui| {
-                        egui::menu::bar(ui, |ui| {
-                            let _ = egui::menu::menu_custom_button(
+                egui::Panel::top("submenu_hover_probe_bar")
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        crate::ui::menu_compat::menu_bar(ui, |ui| {
+                            let _ = crate::ui::menu_compat::menu_custom_button(
                                 ui,
                                 egui::Button::new("Root"),
                                 |ui| draw_menu_items(win, ui, items),
@@ -559,13 +557,13 @@ mod tests {
             .map(|(_, _, galley)| galley.clone()).expect("生产菜单里应画出 Log 标题");
         let underlined: Vec<&str> = title.job.sections.iter()
             .filter(|s| s.format.underline != egui::Stroke::NONE)
-            .map(|s| &title.text()[s.byte_range.clone()]).collect();
+            .map(|s| egui::epaint::text::ByteRangeExt::slice(&s.byte_range, title.text())).collect();
         assert_eq!(underlined, vec!["L"], "只有访问字母那节该带下划线");
         // 箭头是独立的 icon galley；换标题载体不该把它吃掉。
         assert!(painted.iter().any(|(text, _, _)| text == "⏵"), "箭头仍贴按钮右缘");
         // galley 尺寸与参考图纯文本一模一样：下划线只加 mesh，不改排版。
-        let font = egui::TextStyle::Button.resolve(&ctx.style());
-        let plain = ctx.fonts(|f| f.layout_job(egui::text::LayoutJob::simple(
+        let font = egui::TextStyle::Button.resolve(&ctx.style_of(egui::Theme::Dark));
+        let plain = ctx.fonts_mut(|f| f.layout_job(egui::text::LayoutJob::simple(
             "Log".into(), font, egui::Color32::PLACEHOLDER, f32::INFINITY)).size());
         assert_eq!(title.size(), plain, "下划线不许改变标题 galley 尺寸");
     }

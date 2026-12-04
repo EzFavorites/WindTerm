@@ -62,7 +62,7 @@ pub(in crate::ui::dialogs) fn bevel(
     from: u32,
     to: u32,
 ) {
-    p.rect_filled(r.expand(1.0), egui::Rounding::ZERO, rgb(0x141414));
+    p.rect_filled(r.expand(1.0), egui::CornerRadius::ZERO, rgb(0x141414));
     let n = r.height().round().max(1.0) as i32;
     for i in 0..n {
         let t = (i as f32 + 0.5) / n as f32;
@@ -105,7 +105,7 @@ pub(in crate::ui::dialogs) fn mnemonic_at(
 ) {
     let font = mono(crate::ui::type_scale::SIZE_SMALL);
     let width = ui
-        .fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), rgb(c::TEXT)));
+        .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), rgb(c::TEXT)));
     let x = rect.center().x - width.rect.width() / 2.0;
     let y = rect.center().y - width.rect.height() / 2.0;
     p.text(
@@ -121,11 +121,11 @@ pub(in crate::ui::dialogs) fn mnemonic_at(
     };
     let before = &text[..idx];
     let w_before = ui
-        .fonts(|f| f.layout_no_wrap(before.to_owned(), font.clone(), rgb(c::TEXT)))
+        .fonts_mut(|f| f.layout_no_wrap(before.to_owned(), font.clone(), rgb(c::TEXT)))
         .rect
         .width();
     let w_ch = ui
-        .fonts(|f| f.layout_no_wrap(underline.to_string(), font.clone(), rgb(c::TEXT)))
+        .fonts_mut(|f| f.layout_no_wrap(underline.to_string(), font.clone(), rgb(c::TEXT)))
         .rect
         .width();
     let uy = y + width.rect.height() - 1.0;
@@ -145,14 +145,14 @@ pub(in crate::ui::dialogs) fn field(
 ) -> bool {
     let p = ui.painter().clone();
     let bg = if focus { c::BTN_BG } else { c::BG };
-    p.rect_filled(rect, egui::Rounding::ZERO, rgb(bg));
+    p.rect_filled(rect, egui::CornerRadius::ZERO, rgb(bg));
     p.rect_stroke(
         rect,
-        egui::Rounding::ZERO,
+        egui::CornerRadius::ZERO,
         egui::Stroke::new(
             if focus { 1.0 } else { 0.75 },
             rgb(if focus { c::BLUE_FOCUS } else { c::FIELD_LINE }),
-        ),
+        ), egui::StrokeKind::Outside
     );
     let inner = rect.shrink2(egui::vec2(4.0, 2.0));
     let changed = place(ui, inner, |ui| {
@@ -165,7 +165,7 @@ pub(in crate::ui::dialogs) fn field(
             .text_color(rgb(c::TEXT_2))
             .hint_text(egui::RichText::new(hint).color(rgb(c::TEXT_4)))
             .desired_width(f32::INFINITY)
-            .frame(false);
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)));
         ui.add(te).changed()
     });
     changed
@@ -184,12 +184,12 @@ pub(in crate::ui::dialogs) fn multiline(
     focused: bool,
 ) -> bool {
     let p = ui.painter().clone();
-    p.rect_filled(rect, egui::Rounding::ZERO, rgb(c::BG));
+    p.rect_filled(rect, egui::CornerRadius::ZERO, rgb(c::BG));
     let line = if focused { c::BLUE_TRACK } else { c::FIELD_LINE };
     p.rect_stroke(
         rect,
-        egui::Rounding::ZERO,
-        egui::Stroke::new(0.75, rgb(line)),
+        egui::CornerRadius::ZERO,
+        egui::Stroke::new(0.75, rgb(line)), egui::StrokeKind::Outside
     );
     place(ui, rect.shrink2(egui::vec2(4.0, 3.0)), |ui| {
         ui.add(
@@ -198,7 +198,7 @@ pub(in crate::ui::dialogs) fn multiline(
                 .text_color(rgb(c::TEXT_2))
                 .hint_text(egui::RichText::new(hint).color(rgb(c::TEXT_4)))
                 .desired_width(f32::INFINITY)
-                .frame(false),
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))),
         )
         .changed()
     })
@@ -279,7 +279,7 @@ pub(in crate::ui::dialogs) fn color_combo(
             egui::vec2(sw, sw),
         );
         let (hi, lo) = if enabled { (0x737373, 0x525252) } else { (0x4a4a4a, 0x3a3a3a) };
-        p.rect_filled(sr, egui::Rounding::ZERO, rgb(0x262626));
+        p.rect_filled(sr, egui::CornerRadius::ZERO, rgb(0x262626));
         p.line_segment([sr.left_top(), sr.right_top()], egui::Stroke::new(1.0, rgb(hi)));
         p.line_segment(
             [sr.left_bottom(), sr.right_bottom()],
@@ -289,7 +289,7 @@ pub(in crate::ui::dialogs) fn color_combo(
         p.line_segment([sr.right_top(), sr.right_bottom()], egui::Stroke::new(1.0, rgb(lo)));
         match fill {
             Some(hex) => {
-                p.rect_filled(sr.shrink(1.0), egui::Rounding::ZERO, rgb(hex));
+                p.rect_filled(sr.shrink(1.0), egui::CornerRadius::ZERO, rgb(hex));
             }
             None => {
                 // 「无颜色」标记：左下到右上的一道斜杠。
@@ -326,7 +326,7 @@ pub(in crate::ui::dialogs) fn toggle(
     let r = rect.height() / 2.0;
     p.rect_filled(
         rect,
-        egui::Rounding::same(r),
+        egui::CornerRadius::same(r as u8),
         rgb(if *on { c::BLUE_TRACK } else { c::LINE_SOFT }),
     );
     let knob = rect.height() - 2.0;
@@ -377,7 +377,7 @@ pub(in crate::ui::dialogs) fn flag_bar(
             0xa1a1a1
         };
         let font = mono(FS);
-        let galley = ui.fonts(|f| f.layout_no_wrap((*lab).to_owned(), font.clone(), rgb(col)));
+        let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap((*lab).to_owned(), font.clone(), rgb(col)));
         let top = rect.center().y - galley.rect.height() / 2.0;
         p.galley(egui::pos2(x, top), galley, rgb(col));
         // `W` 在视觉基线里带助记符下划线。
@@ -462,8 +462,8 @@ fn button_face(p: &egui::Painter, r: egui::Rect, top: u32, bottom: u32, border: 
     }
     p.rect_stroke(
         r,
-        egui::Rounding::same(BTN_RADIUS),
-        egui::Stroke::new(1.0, rgb(border)),
+        egui::CornerRadius::same(BTN_RADIUS as u8),
+        egui::Stroke::new(1.0, rgb(border)), egui::StrokeKind::Outside
     );
 }
 
@@ -477,7 +477,7 @@ fn button_text(
 ) {
     let font = mono(FS);
     let col = rgb(c::TEXT_2);
-    let g = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), col));
+    let g = ui.ctx().fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), col));
     let x = rect.center().x - g.rect.width() / 2.0;
     let y = rect.center().y - g.rect.height() / 2.0;
     p.text(egui::pos2(x, y), egui::Align2::LEFT_TOP, text, font.clone(), col);
@@ -487,11 +487,11 @@ fn button_text(
         return;
     };
     let w_before = ui
-        .fonts(|f| f.layout_no_wrap(text[..idx].to_owned(), font.clone(), col))
+        .fonts_mut(|f| f.layout_no_wrap(text[..idx].to_owned(), font.clone(), col))
         .rect
         .width();
     let w_ch = ui
-        .fonts(|f| f.layout_no_wrap(text[idx..].chars().next().unwrap_or(' ').to_string(), font.clone(), col))
+        .fonts_mut(|f| f.layout_no_wrap(text[idx..].chars().next().unwrap_or(' ').to_string(), font.clone(), col))
         .rect
         .width();
     let uy = y + g.rect.height() - 1.0;
