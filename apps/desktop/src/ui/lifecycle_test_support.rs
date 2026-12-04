@@ -581,10 +581,23 @@ mod a3_drag_swap_tests {
 /// 各自沙箱到临时目录。**进程级环境变量只能有一把锁**，所以锁放在这里共用：
 /// 各模块各持一把的话，两组用例会互相看见对方的目录（这正是本夹具取代
 /// `window_opacity_tests` 里那份私有副本的原因——原来那个锁只锁得住自己）。
+///
+/// **2026-12-05：还原改成 RAII**。此前是「`check()` 之后顺序执行还原」，
+/// 于是 `check()` 一旦 panic（断言失败、`unwrap` 落空——测试里最常见的事），
+/// 还原与删目录两行都被跳过，而 `MutexGuard` 却被 unwinding 正常释放：
+/// 环境变量从此**永久指向那个用例的残留目录**，后续不带夹具的用例读到的
+/// 就是脏状态。这是一条能从代码直接读出来的缺陷，不依赖任何复现。
+/// 现在还原写在 [`ProfileEnvGuard::drop`] 里，panic 也会走一遍。
+///
+/// 注意 drop 顺序：`MutexGuard` 是结构体字段，字段 drop 发生在本结构体
+/// `Drop::drop` **之后**，所以「恢复变量 + 删目录」仍在锁内完成，
+/// 不会出现「刚恢复一半就被另一个线程抢到锁」的窗口。
 pub(in crate::ui) fn with_temp_profile<T>(check: impl FnOnce() -> T) -> T {
     static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     // 与 `script_host` 等直改环境变量的用例共用 crate 级锁，避免跨模块竞态。
-    let _guard = crate::PROFILE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let lock = crate::PROFILE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!(
         "windterm-test-profile-{}-{}",
         std::process::id(),
@@ -594,11 +607,127 @@ pub(in crate::ui) fn with_temp_profile<T>(check: impl FnOnce() -> T) -> T {
     let _ = std::fs::create_dir_all(&dir);
     let previous = std::env::var("WINDTERM_PROFILE_DIR").ok();
     std::env::set_var("WINDTERM_PROFILE_DIR", &dir);
-    let result = check();
-    match previous {
-        Some(value) => std::env::set_var("WINDTERM_PROFILE_DIR", value),
-        None => std::env::remove_var("WINDTERM_PROFILE_DIR"),
+    let _restore = ProfileEnvGuard { dir, previous, _lock: lock };
+    check()
+}
+
+/// `with_temp_profile` 的还原动作：兜住 panic，也兜住「忘了还原」。
+struct ProfileEnvGuard {
+    dir: std::path::PathBuf,
+    previous: Option<String>,
+    /// 只为了拖到本结构体之后才释放（见 `with_temp_profile` 的 drop 顺序说明）。
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for ProfileEnvGuard {
+    fn drop(&mut self) {
+        match self.previous.as_deref() {
+            Some(value) => std::env::set_var("WINDTERM_PROFILE_DIR", value),
+            None => std::env::remove_var("WINDTERM_PROFILE_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
-    let _ = std::fs::remove_dir_all(&dir);
-    result
+}
+
+#[cfg(test)]
+mod profile_env_guard_tests {
+    use super::*;
+
+    /// 夹具内必须指向一次性目录，出场后不能仍指向它。
+    ///
+    /// **不要拿「调用前的值」当基线**：环境变量是全进程共享的，调用前那一刻
+    /// 的值可能属于另一条正在跑（甚至已经跑完）的用例——`before` 在锁外读，
+    /// 读到的只是别人的中间态。夹具真正的语义是「恢复成**拿锁时**的值」，
+    /// 那个值只有持锁者自己知道，外部断言不该猜它。能断言的是：
+    /// 进场指向一个目录、出场不再指向那个目录。
+    #[test]
+    fn the_profile_env_points_into_the_sandbox_only_while_inside() {
+        let inside = with_temp_profile(|| std::env::var("WINDTERM_PROFILE_DIR").ok());
+        let inside = inside.expect("夹具内必须能读到变量");
+        let after = std::env::var("WINDTERM_PROFILE_DIR").ok();
+        assert_ne!(
+            Some(inside), after,
+            "出场之后不能仍指向夹具目录——否则就是没还原（目录已被删除）"
+        );
+    }
+
+    /// panic 之后同样要还原。
+    ///
+    /// 这条测的是**夹具自己的**缺陷：2026-12-05 之前还原动作写在 `check()`
+    /// 之后，`check()` 一 panic 就整段跳过，进程级变量永久指向那条用例的
+    /// 残留目录。用一个真的 panic 去验，比读代码「看起来修了」可靠。
+    #[test]
+    fn the_profile_env_is_restored_after_the_case_panics() {
+        let inside = std::cell::RefCell::new(None::<String>);
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_temp_profile(|| {
+                *inside.borrow_mut() = std::env::var("WINDTERM_PROFILE_DIR").ok();
+                panic!("用例内部炸了");
+            });
+        }));
+
+        assert!(outcome.is_err(), "前提：闭包确实 panic 了");
+        let seen = inside.borrow().clone().expect("panic 之前已经读到夹具目录");
+        assert_ne!(
+            Some(seen),
+            std::env::var("WINDTERM_PROFILE_DIR").ok(),
+            "panic 之后不能仍指向夹具目录"
+        );
+    }
+}
+
+#[cfg(test)]
+mod temp_profile_dir_uniqueness_tests {
+    use super::*;
+
+    /// 不同的闭包返回类型**必须**拿到不同的目录名。
+    ///
+    /// `with_temp_profile` 是泛型函数，序号是函数体内的 `static`。曾经怀疑
+    /// 「函数内 static 会按 monomorphization 各生成一份，于是 `T = ()` 与
+    /// `T = String` 各自从 0 编号、撞进同一个临时目录」。实测**不成立**：
+    /// 不依赖类型参数的函数内 `static` 是共享一份的。这条断言把「目录名唯一」
+    /// 钉成可执行判据，同时也把那次排查的结论留在代码里，省得下一个人再猜。
+    #[test]
+    fn each_instantiation_gets_a_distinct_directory() {
+        let slot = std::cell::RefCell::new(String::new());
+        // 实例 1：闭包返回 `()`。
+        with_temp_profile(|| {
+            *slot.borrow_mut() = std::env::var("WINDTERM_PROFILE_DIR").unwrap_or_default();
+        });
+        // 实例 2：闭包返回 `String`。
+        let second = with_temp_profile(|| std::env::var("WINDTERM_PROFILE_DIR").unwrap_or_default());
+
+        assert!(!slot.borrow().is_empty() && !second.is_empty(), "两边都必须设了变量");
+        assert_ne!(
+            *slot.borrow(),
+            second,
+            "两个 monomorphization 拿到了同一个临时目录：序号 static 应在模块级，不在函数体内"
+        );
+    }
+}
+
+#[cfg(test)]
+mod temp_profile_stress_tests {
+    use super::*;
+
+    /// 串行压力：同一条「进夹具 → 写 prefs」重复 60 轮，必须一轮都不失败。
+    ///
+    /// 用来区分「并发干扰」与「这条路径本身就不稳」：夹具持着全局锁、目录唯一、
+    /// 临时文件名唯一，串行下若仍会偶发失败，问题就在文件系统或写盘原语，
+    /// 而不在任何并行用例身上。
+    #[test]
+    fn repeated_sandboxed_writes_never_fail_in_sequence() {
+        for round in 0..60 {
+            with_temp_profile(|| {
+                let mut prefs = term_profile::prefs::Prefs::default();
+                prefs.language = format!("r{round}");
+                assert!(
+                    term_profile::prefs::save(&prefs),
+                    "第 {round} 轮写盘失败：{:?}",
+                    term_profile::prefs::last_save_error()
+                );
+            });
+        }
+    }
 }

@@ -28,9 +28,11 @@ tests_core=$(count_tests crates/term-core)
 # 两个新 crate 的单测都写在 src/ 里，没有 tests/ 目录。
 tests_paths=$(count_tests crates/term-paths)
 tests_profile=$(count_tests crates/term-profile)
-# C3：会话 IO 与线程层（pty / serial / channel / supervisor / log / local_dir），
-# 单测全在 src/ 里（`crates/term-runtime/tests/` 从来没有存在过）。
-tests_io=$(count_tests crates/term-io)
+# C3：会话 IO 与线程层（pty / serial / channel / supervisor / log / local_dir）。
+# 2026-12-05 修正：`tests/` 里还有 16 条「真进程 / 真落盘」的端到端用例
+# （监管者线程起真 PTY、日志真写盘、pre-会话日志的路径重定向）。此前只数
+# `src/`，这 16 条一直落在台账之外——与 term-ssh / term-tunnel 同一种漏法。
+tests_io=$(( $(count_tests crates/term-io) + $(grep -rcE '#\[(tokio::)?test\]' crates/term-io/tests --include='*.rs' 2>/dev/null | awk -F: '{s+=$2} END {print s+0}') ))
 # C4：独立配置导入模块（sessions / theme）。搬完之后 `term-runtime` 只剩再导出，
 # 单测归零——所以 `tests_runtime` 这个键**被删掉了**，不再是一个恒为 0 的噪音项。
 tests_import=$(count_tests crates/term-import)
@@ -51,7 +53,14 @@ tests_app_planned=$(grep -rcE '#\[(tokio::)?test\]' \
   2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
 tests_app=$((tests_app - tests_app_planned))
 tests_vault=$(count_tests crates/term-vault)
-tests_session=$(count_tests crates/term-session)
+# 2026-12-05 修正：`term-session/tests/` 里是整条链的端到端用例（假通道 → 会话池
+# → 内核 → 从通道读回应答），只数 `src/` 会漏掉其中 3 条。
+tests_session=$(( $(count_tests crates/term-session) + $(grep -rcE '#\[(tokio::)?test\]' crates/term-session/tests --include='*.rs' 2>/dev/null | awk -F: '{s+=$2} END {print s+0}') ))
+# term-screen（上游内核的适配层）：`src/` 是映射 / 快照 / 语义侧表的单测，
+# `tests/` 是六份集成（金样本、alt 屏、reflow、OSC 133、U6 裁剪、DECSCUSR 边界）。
+# **这个 crate 此前完全没有被任何 tests_ 键覆盖**——47 条一条都没进台账，
+# 于是 `tests_total` 名不副实。2026-12-05 补上，口径与 ssh / tunnel / desk 相同。
+tests_screen=$(( $(count_tests crates/term-screen) + $(grep -rcE '#\[(tokio::)?test\]' crates/term-screen/tests --include='*.rs' 2>/dev/null | awk -F: '{s+=$2} END {print s+0}') ))
 # term-ssh 是唯一把核心行为放在 `tests/` 里的 crate：握手、认证、退出码这些
 # 只能端到端测（进程内起一个 russh 服务端），只数 `src/` 会漏掉其中一半。
 # 同类还有 tunnel / sftp / script / desk：真握手、真 PTY、Docker 集成用例都在
@@ -77,7 +86,7 @@ tests_xfer=$(( $(count_tests crates/term-xfer) + $(grep -rcE '#\[(tokio::)?test\
 # term-zmodem 同理：帧层/扫描器在 src/，而握手时序、混流、错误恢复、联调全在 tests/。
 # 联调那两条在没装 lrzsz 的机器上静默跳过，但仍计入条数（它们是真实存在的测试）。
 tests_zmodem=$(( $(count_tests crates/term-zmodem) + $(grep -rcE '#\[(tokio::)?test\]' crates/term-zmodem/tests --include='*.rs' 2>/dev/null | awk -F: '{s+=$2} END {print s+0}') ))
-tests_total=$((tests_core + tests_paths + tests_profile + tests_io + tests_import + tests_app + tests_vault + tests_ssh + tests_store + tests_tunnel + tests_sftp + tests_script + tests_bridge + tests_session + tests_desk + tests_xfer + tests_zmodem))
+tests_total=$((tests_core + tests_paths + tests_profile + tests_io + tests_import + tests_app + tests_vault + tests_ssh + tests_store + tests_tunnel + tests_sftp + tests_script + tests_bridge + tests_session + tests_screen + tests_desk + tests_xfer + tests_zmodem))
 
 # 只数行首的 step：verify.sh 末尾那个 `  step "10. cargo clippy…"` 是缩进在
 # `if VERIFY_CLIPPY` 里的可选步骤，不计入冻结账本；旧口径把它算进去得 38，
@@ -131,6 +140,7 @@ tests_sftp=$tests_sftp
 tests_script=$tests_script
 tests_bridge=$tests_bridge
 tests_session=$tests_session
+tests_screen=$tests_screen
 tests_desk=$tests_desk
 tests_xfer=$tests_xfer
 tests_zmodem=$tests_zmodem

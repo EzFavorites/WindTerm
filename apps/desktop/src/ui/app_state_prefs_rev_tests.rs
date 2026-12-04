@@ -112,13 +112,25 @@ fn a_startup_migration_notice_and_a_save_error_are_kept_in_the_same_frame() {
         // ② 同帧的写盘冲突。
         let mut prefs = term_profile::prefs::Prefs::default();
         prefs.language = "en".into();
-        assert!(term_profile::prefs::save(&prefs));
+        // 失败原因必须进 panic 消息：这条断言曾在全仓并行下偶发红，
+        // 而 `save() -> bool` 把「IO 写不进」和「判据认为被人改过」压成同一个
+        // `false`，没有线索就只能靠猜。`last_save_error()` 是一直在维护的
+        // 一次性通道，正好用来把这两种可能分开。
+        assert!(
+            term_profile::prefs::save(&prefs),
+            "第一次 save 必须成功；失败原因 = {:?}，profile_dir = {:?}",
+            term_profile::prefs::last_save_error(),
+            term_paths::profile_dir()
+        );
         let path = term_paths::profile_dir()
             .expect("临时 profile 目录")
             .join(term_profile::prefs::PREFS_FILE);
         std::fs::write(&path, r#"{"language":"zh-CN"}"#).unwrap();
         prefs.font_size = 20.0;
-        assert!(!term_profile::prefs::save(&prefs));
+        assert!(
+            !term_profile::prefs::save(&prefs),
+            "伪造外部改动之后必须判冲突；实际却写成功了，说明冲突判据失效"
+        );
 
         win.sync_prefs_rev(&ctx);
         let note = win.log_note.as_deref().expect("两条提示都要上屏");
