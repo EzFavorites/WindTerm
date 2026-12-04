@@ -235,10 +235,15 @@ mod tests {
     /// egui 的 hover 命中用的是**上一帧**的 widget rect：先跑一帧把轨道热区
     /// 注册进 `prev_pass`，第二帧再投递滚轮，才是生产路径的真实时序。
     fn layout() -> super::super::terminal_layout::TerminalLayout {
-        super::super::terminal_layout::TerminalLayout::compute(
-            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 420.0)),
-            8.0, 16.0, &term_app::margin::MarginState::default(), 100, true, false,
-        )
+        use super::super::terminal_layout::{LayoutInput, TerminalLayout};
+        TerminalLayout::compute(LayoutInput {
+            rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 420.0)),
+            cell_w: 8.0,
+            cell_h: 16.0,
+            margin: term_app::margin::MarginState::default(),
+            last_line: 100,
+            bin: false,
+        })
     }
 
     fn wheel_after_a_warmup_frame(pointer: egui::Pos2) -> i64 {

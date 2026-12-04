@@ -359,11 +359,14 @@ pub fn paint_rows(
     // 这一帧按**本帧目标**画，不按旧快照猜——否则整行底色 / 选区宽度与鼠标命中
     // 不是同一把尺子。
     body_cols: usize,
+    // 正文行数（`TerminalLayout.rows`）：只画本帧装得下的行。resize 缩小窗口时
+    // 快照仍是旧行数，多出来的段会画到面板下方——那是「区域重叠」的纵向来源。
+    body_rows: usize,
 ) {
 
     let active = selections.active_index();
     let body_cols = body_cols.max(1);
-    for (i, seg) in segments.iter().enumerate() {
+    for (i, seg) in segments.iter().take(body_rows).enumerate() {
         // `seg.line` 是 `image.lines` 的下标。取不到就跳过：段表与图像本该是同
         // 一次投影的产物，但夹具 / resize 的中间态里没有这个保证，宁可少画一行
         // 也不许在这里 panic。

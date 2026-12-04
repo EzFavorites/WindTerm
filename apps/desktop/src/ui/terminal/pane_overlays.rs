@@ -82,7 +82,7 @@ pub(super) struct OverlayToggles {
 pub(super) fn paint_overlays(
     painter: &egui::Painter,
     ctx: &egui::Context,
-    _rect: Rect,
+    rect: Rect,
     tab: &Tab,
     view: &ViewState,
     fonts: &TerminalFonts,
@@ -95,6 +95,10 @@ pub(super) fn paint_overlays(
     // 与正文 / margin 同源的一帧折行配置（查找高亮与光标都按段表定位）。
     wrap_cfg: term_app::wrap::WrapConfig,
 ) {
+    // 叠层（查找高亮 / 光标 / 空白标记）也只画在本面板里。resize 中间态下快照
+    // 里的行号可能超出本帧行数，光标就会画到面板下方压住状态栏；这里按面板
+    // 裁剪兜住（不裁到正文，行尾折返钩子本来就在正文右缘之外的软折段里）。
+    let painter = &painter.with_clip_rect(rect);
     // 拆回两个局部的名字：下面几段各用其中一项，`hide_cursor_typing` 还要往下
     // 传给 `view::paint_cursor`。这样函数体的读法与加这个结构体之前一字不差。
     let OverlayToggles { cursor_typing: hide_cursor_typing, search: highlight_search } = toggles;

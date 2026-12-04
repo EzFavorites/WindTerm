@@ -208,6 +208,10 @@ pub(in crate::ui) fn paint(
     if met.width <= 0.0 {
         return;
     }
+    // 边栏也只画在面板内：resize 缩小窗口时快照可能还多出若干行，行号 /
+    // 时间戳会顺着往下画到面板之外（压住状态栏或相邻面板）。正文有
+    // `TerminalLayout.clip`，边栏这一侧由 area 自己兜住。
+    let painter = &painter.with_clip_rect(area);
     // 本地时区偏移每帧只取一次：行循环里逐行问 Local::now() 既白烧系统调用，
     // 也会让同一帧的几行落在夏令时切换的两侧。
     let tz_offset = crate::ui::clock::local_utc_offset_secs();

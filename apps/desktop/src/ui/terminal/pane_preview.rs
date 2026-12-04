@@ -134,6 +134,8 @@ pub(super) fn paint(
         &segments,
         &[],
         body_cols,
+        // 预览框自带裁剪（`box_rect`），行数不受真实面板限制：按快照自己的行数画。
+        image.lines.len(),
     );
 
     // 上下 1px 亮边线（设计稿 §5.4），框出取景范围。用满强度前景色、加 1px 宽度，

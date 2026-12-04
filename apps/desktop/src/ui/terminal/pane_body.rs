@@ -48,12 +48,23 @@ pub(super) fn paint_body(
     font_id: &egui::FontId,
     rect: Rect,
     geom: GridGeom,
+    // 本帧正文的裁剪区（`TerminalLayout.clip` = body ∩ 面板）。resize 中间态里
+    // 快照可能比本帧网格多出几行 / 几列，画出去就是压到滚动条或下方面板上的
+    // 「区域重叠」；这里把正文的每一笔都裁进本帧几何。
+    clip: Rect,
     hex: HexParams,
     alt_row_bg: bool,
     // 本帧折行配置：窗口级 mode / column + 当前标签的软折开关，六消费者同源。
     wrap_cfg: term_app::wrap::WrapConfig,
     bin: bool,
 ) {
+    // 裁剪只作用于正文自身：边栏 / 软折钩子 / 滚动条各有自己的绘制调用，
+    // 它们本来就不该被正文的裁剪区限制。
+    //
+    // hex 视图例外：它自带表头 / 表尾，高度由 `bin::view_rows` 单独算（不按
+    // `body.height()`），裁到 body 会切掉最后两行字节。它只按面板裁剪。
+    let clip = if bin { rect } else { clip };
+    let painter = &painter.with_clip_rect(clip);
     let image = &tab.view;
     let start = geom.start;
     let cell = geom.cell;
@@ -200,6 +211,8 @@ pub(super) fn paint_body(
             &bracket_colors,
             // 正文列数：绘制夹在这里，不许铺到软折段 / 滚动条。
             geom.cols,
+            // 正文行数：只画本帧装得下的行（快照晚一帧也不许往面板外溢）。
+            geom.rows,
         );
 
     }

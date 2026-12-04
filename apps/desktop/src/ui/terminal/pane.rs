@@ -215,10 +215,16 @@ impl TerminalWindow {
         // 行号列宽需要「最后一行」的绝对行号；先按临时行数估一版。
         let rows_guess = ((avail_h / cell_h) as usize).clamp(2, term_core::config::MAX_ROWS);
         let last_line = tab.snapshot.history as i64 + rows_guess as i64;
-        let has_history = tab.snapshot.history > 0;
-        let layout = terminal_layout::TerminalLayout::compute(
-            rect, cell_w, cell_h, &margin_state, last_line, has_history, bin,
-        );
+        // 所有变化源（窗口尺寸 / 字体 / DPI / 边栏开关）都折进这一份输入，
+        // 布局从零重算——不读上一帧、不做增量，余数不可能累积漂移。
+        let layout = terminal_layout::TerminalLayout::compute(terminal_layout::LayoutInput {
+            rect,
+            cell_w,
+            cell_h,
+            margin: margin_state,
+            last_line,
+            bin,
+        });
         let margin_met = margin::MarginMetrics::from_layout(&layout);
         let rows = layout.rows;
         let cols = layout.cols;
@@ -235,19 +241,6 @@ impl TerminalWindow {
         if self.fonts.measured() {
             tab.resize(cols, rows);
         }
-
-        // 六段布局：正文起点 = 边栏之后；软折段左缘从 TerminalLayout 读。
-        let body_origin = layout.body_origin();
-        let start_x = body_origin.x;
-        let start_y = body_origin.y;
-        let cell = Vec2::new(cell_w, cell_h);
-        let geom = GridGeom {
-            start: egui::pos2(start_x, start_y),
-            cell,
-            rows,
-            cols,
-            soft_wrap_x: layout.soft_wrap_x(),
-        };
 
         // Allocate interactive area for the terminal so it receives keyboard focus
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -792,6 +785,9 @@ impl TerminalWindow {
             &font_id,
             rect,
             geom,
+            // 本帧正文的裁剪区：resize 中间态里快照可能还多出几行 / 几列，
+            // 一律裁在 `body ∩ 面板` 里，不许压到滚动条、边栏或相邻面板上。
+            layout.clip,
             hex,
             self.alt_row_bg,
             self.wrap_settings.with(tab.word_wrap), bin,
