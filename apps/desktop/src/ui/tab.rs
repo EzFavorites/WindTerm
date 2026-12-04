@@ -27,6 +27,12 @@ pub struct Tab {
     pub(in crate::ui) pool: Arc<SessionPool>,
     /// 本 tab 绑定的会话；`None` = 已断开或夹具要静态画面（对应旧 `handle.is_some()`）。
     pub(in crate::ui) session: Option<SessionId>,
+    /// 已经送给内核的调色板；`None` = 还没送过（新会话 / 断线重连后）。
+    ///
+    /// 内核默认拿内置 xterm 的色应答 `OSC 4/10/11`，而用户选的主题只有宿主知道。
+    /// 用「送过的那份」做比对而不是听事件：稳态每帧比一次值，零命令；
+    /// 断线时 `session` 变 `None`，这里跟着清空，重连后自动补发。
+    pub(in crate::ui) sent_palette: Option<term_core::theme::Palette>,
     /// 本 tab 的**恒在逻辑身份**，独立于存活态铸造。
     ///
     /// 断连 / 重连都不改变；是窗口态 `open_order` / `active` / `pending_activation`
@@ -305,6 +311,25 @@ pub struct Tab {
 pub(in crate::ui) const TYPING_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl Tab {
+    /// 把宿主当前主题送进内核（只影响 `OSC 4/10/11` 的应答）。
+    ///
+    /// 每帧调用一次。三条判据各有用处：
+    /// - 没有会话 → 清掉「送过的那份」，重连后必然重发；
+    /// - 送过且相同 → 直接返回，稳态零命令（主题切换是低频操作）；
+    /// - 发送失败 → 不清标记，下一帧再试。
+    pub(in crate::ui) fn sync_palette(&mut self, palette: &term_core::theme::Palette) {
+        let Some(sid) = self.session else {
+            self.sent_palette = None;
+            return;
+        };
+        if self.sent_palette.as_ref() == Some(palette) {
+            return;
+        }
+        if self.pool.set_palette(sid, palette.clone()) {
+            self.sent_palette = Some(palette.clone());
+        }
+    }
+
     /// 折叠算块用的输入行（历史绝对行，升序）。
     ///
     /// 两个数据源，**优先 shell 的 OSC 133**：提示符集成报上来的 `command_start`

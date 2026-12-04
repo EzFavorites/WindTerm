@@ -439,18 +439,15 @@ impl Screen {
         self.cell_px = cell;
     }
 
-    /// 设置应答颜色查询用的调色板。
+    /// 设置应答颜色查询（`OSC 4 / 10 / 11`）用的调色板。
     ///
-    /// **当前没有调用方**（2026-11-30 审查实测：全仓 0 处）。也就是说
-    /// `OSC 4` / `OSC 10` / `OSC 11` 的查询应答今天报的是内置 xterm 那套色，
-    /// 不是用户在设置里选的主题色。这不是崩溃级缺陷——回退值本身是安全的
-    /// （见下），但「宿主传入当前主题」这句当时的设想没有落地，
-    /// 已登记为 U7（`terminal-refactor-06-open-issues.md`）。接线顺序是：
-    /// 宿主在开会话与主题切换时各发一次 → `term-io` 加 `Command::Palette`
-    /// → 监管线程里 `vt.set_palette(p)`。
+    /// 调用链（U7，2026-12-05 接通）：宿主每帧比对一次「送过的是不是当前主题」
+    /// → `SessionPool::set_palette` → `Command::Palette` → 监管线程调这里。
+    /// 稳态零命令，只在**新开会话**与**切主题**时各发一次。
     ///
     /// 不设置时用内置 xterm 回退：宁可报告一套标准色，也不要把 0,0,0 报出去
     /// ——后者会让 `vim` 的 `termguicolors` 直接把界面刷成黑底黑字。
+    /// 回退是安全兜底，不是「可以不接」的理由：答错色会让远端按错色渲染。
     pub fn set_palette(&mut self, palette: term_core::theme::Palette) {
         self.palette = palette;
     }

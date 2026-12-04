@@ -80,6 +80,71 @@ fn color_query_prefers_an_explicitly_set_value() {
     assert!(out.contains("rgb:0000/0000/ffff"), "显式设过的颜色应优先：{out:?}");
 }
 
+/// U7：宿主设过的调色板要真的出现在应答里。
+///
+/// 这条是「接线是否到位」的**内核侧**判据：`set_palette` 之前那些测试只是
+/// 证明「格式对」，不证明「报的是用户选的色」。默认回退（内置 xterm）安全，
+/// 但答错色会让 `vim --clean` 的 `termguicolors`、`tmux` 的配色探测按错色渲染。
+#[test]
+fn color_query_reports_the_host_palette_after_set_palette() {
+    use term_core::grid::Rgb;
+    use term_core::theme::Palette;
+
+    let mut s = Screen::new(80, 24, 100);
+    // 先确认基线是内置回退，不是宿主色——否则下面的断言可能因为「本来就是
+    // 这个色」而蒙对。
+    s.feed(b"\x1b]11;?\x07");
+    let before = s.take_replies();
+    assert!(before.starts_with("\x1b]11;rgb:"), "背景色应答前缀不对：{before:?}");
+
+    // 换一份可辨认的主题：背景 01/02/03、第 4 号 ANSI 色 09/08/07。
+    let mut p = Palette::builtin("default");
+    p.default_bg = Rgb::new(1, 2, 3);
+    p.default_fg = Rgb::new(4, 5, 6);
+    p.ansi[4] = Rgb::new(9, 8, 7);
+    s.set_palette(p);
+
+    s.feed(b"\x1b]11;?\x07"); // OSC 11 = 背景
+    let bg = s.take_replies();
+    assert!(
+        bg.contains("rgb:0101/0202/0303"),
+        "背景色必须报宿主主题，而不是内置回退：{bg:?}（设之前是 {before:?}）"
+    );
+
+    s.feed(b"\x1b]10;?\x07"); // OSC 10 = 前景
+    let fg = s.take_replies();
+    assert!(fg.contains("rgb:0404/0505/0606"), "前景色必须报宿主主题：{fg:?}");
+
+    s.feed(b"\x1b]4;4;?\x07"); // OSC 4 = 调色板第 4 项
+    let ansi = s.take_replies();
+    assert!(ansi.contains("rgb:0909/0808/0707"), "ANSI 4 必须报宿主主题：{ansi:?}");
+}
+
+/// 显式设过的颜色优先于宿主主题（`OSC 4;n;#rrggbb` 之后查询）。
+///
+/// 与上一条一起才构成完整判据：`set_palette` 换的是**回退值**，
+/// 不是「覆盖远端已经明确指定过的项」。上游 `Colors` 表优先级更高，
+/// 这条守住那个顺序——接反了会让程序自己设的色被主题顶掉。
+#[test]
+fn host_palette_does_not_override_explicit_colours() {
+    use term_core::grid::Rgb;
+    use term_core::theme::Palette;
+
+    let mut s = Screen::new(80, 24, 100);
+    let mut p = Palette::builtin("default");
+    p.ansi[1] = Rgb::new(1, 1, 1);
+    s.set_palette(p);
+
+    s.feed(b"\x1b]4;1;#0000ff\x07"); // 远端显式把第 1 项设成纯蓝
+    let _ = s.take_replies();
+    s.feed(b"\x1b]4;1;?\x07");
+    let out = s.take_replies();
+    assert!(
+        out.contains("rgb:0000/0000/ffff"),
+        "显式设过的颜色必须压过宿主主题：{out:?}"
+    );
+}
+
 #[test]
 fn pixel_size_query_uses_the_cell_metrics() {
     let mut s = Screen::new(80, 24, 100);

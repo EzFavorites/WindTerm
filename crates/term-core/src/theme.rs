@@ -132,6 +132,11 @@ pub const LINK_BLUE: u32 = 0x4B9EDE;
 pub const ANSI_SOURCE_BUILTIN: &str = "built-in defaults (theme file not found)";
 
 /// A theme loaded from a `.theme`-style file layout, or the fallbacks above.
+///
+/// `PartialEq` 是给宿主用的：内核那份调色板只在**切主题**时才该重发，
+/// 稳态下每帧比一次值就等于零成本。没有它，界面只能靠「本帧是否收到配色
+/// 变更事件」这种易漏的信号来推断。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub ansi: [Rgb; 16],
     pub default_fg: Rgb,

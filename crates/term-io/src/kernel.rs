@@ -72,6 +72,11 @@ impl UpstreamKernel {
         self.inner.set_cell_pixels(cell);
     }
 
+    /// 应答颜色查询（`OSC 4 / 10 / 11`）用的调色板（宿主当前主题）。
+    pub fn set_palette(&mut self, palette: term_core::theme::Palette) {
+        self.inner.set_palette(palette);
+    }
+
     pub fn cols(&self) -> usize {
         self.inner.cols()
     }

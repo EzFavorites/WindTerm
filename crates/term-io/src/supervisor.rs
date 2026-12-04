@@ -64,6 +64,11 @@ enum Command {
     /// `cols / rows / 单 cell 物理像素`。像素为 `UNKNOWN` 时 PTY 侧写 0。
     Resize(usize, usize, term_core::pixel::CellPixels),
     Clear,
+    /// 宿主当前主题的调色板：`OSC 4 / 10 / 11` 的应答要报它，而不是内置 xterm。
+    ///
+    /// 走命令而不是构造参数：主题可以在会话活着的时候换，而换主题不该重开
+    /// 会话（PTY 一断，正在跑的命令就没了）。
+    Palette(term_core::theme::Palette),
     /// 只丢历史（屏幕留着）。与 `Clear` 分开：兼容终端把「清屏 / 清历史 / 两者都清」
     /// 做成三条菜单，语义不同。
     ClearScrollback,
@@ -408,6 +413,11 @@ impl SupervisorHandle {
         self.try_send_cmd(Command::Resize(cols, rows, cell))
     }
 
+
+    /// 把宿主当前的调色板交给内核（只影响 `OSC 4/10/11` 的**应答**）。
+    pub fn set_palette(&self, palette: term_core::theme::Palette) -> bool {
+        self.try_send_cmd(Command::Palette(palette))
+    }
 
     pub fn clear(&self) {
         self.send_cmd(Command::Clear);
@@ -1195,6 +1205,11 @@ fn run(
                     vt.resize(c, r);
                     need_snapshot = true;
                 }
+                Command::Palette(palette) => {
+                    vt.set_palette(palette);
+                    // 不重发快照：调色板只改变**将来**的应答，已经画出来的格子
+                    // 是内核按字节流算好的样式，不受影响。
+                }
                 Command::Clear => {
                     vt.clear();
                     need_snapshot = true;
@@ -1668,6 +1683,12 @@ impl Session for SupervisedSession {
                 *last = (cols, rows, cell);
             }
         }
+    }
+
+    fn set_palette(&self, palette: term_core::theme::Palette) {
+        // 发送失败不重试：下一帧宿主还会比对一次「送过的 != 现在的」，
+        // 自然补发。为它记状态反而多一份可能不一致的真相。
+        self.handle.set_palette(palette);
     }
 
     fn screen(&self) -> Option<GridSnapshot> {

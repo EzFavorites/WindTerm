@@ -24,6 +24,7 @@ fn bare_tab() -> Tab {
     Tab {
         pool: std::sync::Arc::new(term_session::SessionPool::new()),
         session: None,
+        sent_palette: None,
         // ADR-0025 阶段 2：身份走铸造源，每条夹具互异——`active_slot()` 按身份反查，
         // 两条标签同为 1 会撞号（都解析到 0 号），「切到第 2 条」就验不出来了。
         identity: super::setup::mint_tab_identity(),

@@ -47,6 +47,7 @@ mod tests {
         Tab {
             pool: std::sync::Arc::new(term_session::SessionPool::new()),
             session: None,
+            sent_palette: None,
             identity: 1,
             config: SessionConfig::new(Protocol::Shell),
             term_type: term_core::term_type::TerminalType::Xterm256,

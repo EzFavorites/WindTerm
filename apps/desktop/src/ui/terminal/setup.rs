@@ -140,6 +140,8 @@ pub(in crate::ui) fn tab_from(
         let mut tab = Tab {
             pool: pool.clone(),
             session,
+            // 新会话还没收到过调色板：窗口的每帧同步会在第一帧补发一次。
+            sent_palette: None,
             identity,
             config,
             term_type,

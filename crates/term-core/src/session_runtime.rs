@@ -281,6 +281,18 @@ pub trait Session: Send {
         self.resize(cols, rows);
     }
 
+    /// 设置应答颜色查询（`OSC 4 / 10 / 11`）用的调色板。
+    ///
+    /// 宿主的主题只有宿主知道，内核默认拿内置 xterm 那套色应答——那是安全回退
+    /// （报一套标准色，总比把 `0,0,0` 报出去让 `vim` 黑底黑字强），但**不是
+    /// 用户选的色**。`vim --clean` 的 `termguicolors`、`tmux` 的状态栏配色探测
+    /// 都走这条查询；答错会让远端按错色渲染。
+    ///
+    /// 默认空实现：文件传输 / 端口转发这类会话没有终端形态，不覆写。
+    fn set_palette(&self, palette: crate::theme::Palette) {
+        let _ = palette;
+    }
+
     /// 当前屏幕快照；`None` = 会话线程已结束，没有事实可取。
     fn screen(&self) -> Option<GridSnapshot>;
 

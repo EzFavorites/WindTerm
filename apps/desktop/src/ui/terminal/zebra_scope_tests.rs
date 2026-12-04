@@ -48,6 +48,7 @@ fn hex_tab(pool: &std::sync::Arc<term_session::SessionPool>, hex: HexParams) -> 
     let mut tab = Tab {
         pool: pool.clone(),
         session: None,
+        sent_palette: None,
         identity: 1,
         config: SessionConfig::new(Protocol::Shell),
         term_type: term_core::term_type::TerminalType::Xterm256,

@@ -648,6 +648,14 @@ impl SessionPool {
         self.with(id, |s| s.clear()).is_some()
     }
 
+    /// 把宿主当前的调色板交给内核（只影响 `OSC 4/10/11` 的应答）。
+    ///
+    /// 返回 `false` = 会话不在册。发送失败**不重试**：宿主每帧会再比对一次
+    /// 「送过的是不是当前主题」，自然补发，不需要这里记状态。
+    pub fn set_palette(&self, id: SessionId, palette: term_core::theme::Palette) -> bool {
+        self.with(id, |s| s.set_palette(palette)).is_some()
+    }
+
     /// `Clear Scrollback`：只丢历史，屏幕留着。
     pub fn clear_scrollback(&self, id: SessionId) -> bool {
         self.with(id, |s| s.clear_scrollback()).is_some()

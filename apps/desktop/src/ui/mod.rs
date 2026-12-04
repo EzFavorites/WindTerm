@@ -866,6 +866,16 @@ impl TerminalWindow {
                 changed = true;
             }
         }
+        // 调色板是宿主的，内核默认不知道：`OSC 4 / 10 / 11` 的应答要报用户当前
+        // 主题，否则 `vim --clean` 的 `termguicolors`、`tmux` 的配色探测都会
+        // 按内置 xterm 那套色走。每帧比对一次，只在「新会话」与「刚切过主题」
+        // 时各发一条命令，稳态零开销。放在泵之后：新会话要先真的在册。
+        for i in 0..n {
+            self.tabs[i].sync_palette(&self.palette);
+        }
+        for tab in &mut self.shell_tabs {
+            tab.sync_palette(&self.palette);
+        }
         lifecycle_events::poll(self, crate::now_secs(), &mut run_commands, &mut note);
         // 求值与写分离：上面两处只排队 `FrameIntent`，这里统一派发到四类落点。
         trigger_intents::drain(self, &mut run_commands, &mut note);

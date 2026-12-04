@@ -220,3 +220,9 @@ mod tmux_feed_tests;
 #[cfg(test)]
 #[path = "session_tests.rs"]
 mod session_tests;
+
+/// `OSC 4 / 10 / 11` 的应答要报用户当前主题。宿主这一步只判断「该不该发」：
+/// 发失败不许记成已送、断线必须清记录，否则重连后的会话永远拿不到主题。
+#[cfg(test)]
+#[path = "palette_sync_tests.rs"]
+mod palette_sync_tests;
