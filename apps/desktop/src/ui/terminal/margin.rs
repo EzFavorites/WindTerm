@@ -331,7 +331,8 @@ pub(in crate::ui) fn paint(
             // （is_wrapped(abs) = 本行被折、下一行是它的续行）。原版口径：每条
             // 「还会继续」的显示行右端都有回环箭头，不依赖软折开关。
             let has_continuation = segments.get(i + 1).is_some_and(|next| next.line == seg.line)
-                || is_wrapped(snap, abs);
+                // 下一行是本行的续行（本行被折）→ 本行右端画回环箭头。
+                || is_wrapped(snap, abs + 1);
             if has_continuation {
                 let x = soft_wrap_x + cell_h * 0.5;
                 let (top, bot, w) = (cy - cell_h * 0.28, cy + cell_h * 0.28, cell_h * 0.18);

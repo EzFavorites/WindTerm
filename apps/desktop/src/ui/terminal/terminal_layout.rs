@@ -174,8 +174,8 @@ impl TerminalLayout {
         // 滚动条**常显**（原版口径）：不管有没有历史都占位，避免无历史时正文列数
         // 跳变、滚动条忽隐忽现。bin 模式无滚动条段（正文铺满）。
         let sb_w = if bin { 0.0 } else { SB_W };
-        // 从右锚定：滚动条贴窗口右缘，软折段紧贴滚动条左侧。
-        let sb_x = rect.max.x - GRID_PAD - sb_w;
+        // 从右锚定：滚动条贴窗口右缘（距边线 2-3px，原版口径）。软折段紧贴滚动条左侧。
+        let sb_x = rect.max.x - sb_w;
         let soft_x = sb_x - soft_w;
         let body_avail = (soft_x - body_x).max(0.0);
         let cols = ((body_avail / cell_w) as usize).clamp(2, MAX_COLS);
@@ -299,7 +299,7 @@ mod tests {
         let l = layout(&MarginState::default(), true);
         let sb = l.segments[5];
         assert_eq!(sb.kind, SegmentKind::Scrollbar);
-        assert!((sb.right() - (WIN_W - PAD)).abs() < 0.01, "滚动条右缘必须贴 rect.max.x - GRID_PAD");
+        assert!((sb.right() - (WIN_W)).abs() < 0.01, "滚动条右缘必须贴 rect.max.x（原版距边线 2-3px）");
         assert!((sb.width - SB_W).abs() < 0.01);
     }
 
@@ -326,7 +326,7 @@ mod tests {
         assert_eq!(without.body_cols(), with.body_cols(), "正文列数不随历史跳变");
         // 滚动条段右缘贴窗口右缘。
         let sb = without.segments[5];
-        assert!((sb.right() - (WIN_W - PAD)).abs() < 0.01);
+        assert!((sb.right() - (WIN_W)).abs() < 0.01);
     }
 
     #[test]
