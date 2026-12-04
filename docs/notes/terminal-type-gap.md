@@ -129,7 +129,7 @@ README `README.md:275-286` 中「vt100/220/340/420/520、vttest 除 Tektronix 40
 ### P4 · 文档与门禁同步
 
 - `docs/design/02-terminal-core.md`（终端类型如何进入内核）、`docs/design/01-sessions-and-connection.md:28`（措辞）、`README.md:286`（引用口径）、本篇状态更新。
-- 新增 `#[test]` 会改变 `docs/facts.txt` 的 `tests_core` / `tests_desk` / `tests_total`；用 `scripts/check-docs.sh --print` 取实测值后手工改台账。`scripts/verify.sh` 第 11 项调 `check-docs.sh` 做双向对账（还检查「实测值没有登记」）。
+- 新增 `#[test]` 会改变 `docs/facts.txt` 的对应键：哪个 crate 的测试变了就改哪个（`tests_core` / `tests_desk` / `tests_screen` …），`tests_total` 是求和，跟着变；用 `scripts/check-docs.sh --print` 取实测值后手工改台账。口径是**数 `#[test]` / `#[tokio::test]` 属性**，不含 doctest（现有 3 条），也不数宏展开——所以它和 `cargo test --workspace` 打印的条数不是同一个数，两者不要拿来互相校验。`scripts/verify.sh` 第 11 项调 `check-docs.sh` 做双向对账（还检查「实测值没有登记」）。
 - 代码行预算：`scripts/verify.sh` 第 4j 项规定单文件代码行（非注释/非空）上限 500，`crates/term-core/src/vt.rs` 与 `apps/desktop/src/ui/dialogs/session_form_body.rs` 都在债务表里；新增类型/测试优先放**新文件**，否则既会触发「新增超限」也会触发「债务文件未清」。`new_session.rs` 已贴着预算（约 497 行），测试走 `#[path = "..._tests.rs"]` 外挂。
 - 金样本：`apps/desktop/tests/golden/*.json` 来自固定字节流→网格快照；**不要把终端类型字段塞进 `snapshot()`**，否则 15 份 JSON 全变，需要 `GOLDEN_UPDATE=1 cargo test -p term-desk golden -- --nocapture` 重生成。
 - 截图基线：下拉项变化会影响 `apps/desktop/tests/baseline/screenshot-dialog.png` 与 `components/dialog_new_session_session.png`；用 `scripts/screenshot-baseline.sh --update`（整窗）与 `--update --components`（组件）重拍，`--all` 校验；`baselines=` 也要与张数一致。

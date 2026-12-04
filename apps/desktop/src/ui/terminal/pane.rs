@@ -217,8 +217,14 @@ impl TerminalWindow {
         // 全屏尺寸（这是 T1「alt 屏隐藏装订线」的落地）。
         let margin_state = self.view.margin.unless(tab.snapshot.alt);
         // 行号列宽需要「最后一行」的绝对行号；先按临时行数估一版。
+        //
+        // **必须用 `scroll_base()`，不能只加 `history`**：未封顶时 base 恒为 0，
+        // 两个口径数值相同，所以这个错法看不出来；一旦 scrollback 封顶（跑够
+        // `history_size` 行），`base` 才不为 0，而 `history + rows` 会把行号算小
+        // ——列宽按偏少的位数排，六位数的行号在长跑会话里会被挤掉。与 U6
+        // （侧表 base 不推进）同源，是那一刀漏下的一处换算。
         let rows_guess = ((avail_h / cell_h) as usize).clamp(2, term_core::config::MAX_ROWS);
-        let last_line = tab.snapshot.history as i64 + rows_guess as i64;
+        let last_line = tab.snapshot.scroll_base() + rows_guess as i64;
         // 所有变化源（窗口尺寸 / 字体 / DPI / 边栏开关）都折进这一份输入，
         // 布局从零重算——不读上一帧、不做增量，余数不可能累积漂移。
         let layout = terminal_layout::TerminalLayout::compute(terminal_layout::LayoutInput {

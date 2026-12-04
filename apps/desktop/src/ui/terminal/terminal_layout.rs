@@ -319,6 +319,28 @@ impl TerminalLayout {
 
 #[cfg(test)]
 mod tests {
+    /// 行号列宽跟的是「最后一行**绝对行号**」的位数，不是回看深度的位数。
+    ///
+    /// 未封顶时 `base == 0`，两个口径数值相同，这个错法完全看不出来；
+    /// scrollback 封顶之后 `base` 才推进，而 `history + rows` 会把行号算小。
+    /// 真实后果只有一格宽度：列按偏少的位数排，六位数的行号被挤掉一位。
+    /// 这条测试钉住「两种算法确实不同」，`pane.rs` 用哪个由代码审查保证。
+    #[test]
+    fn the_line_number_column_follows_the_scroll_base_not_the_history_depth() {
+        // 封顶后的典型形态：历史停在上限（5 位），base 已经推进到 9 万。
+        let history: i64 = 10_000;
+        let base: i64 = 90_000;
+        let rows: i64 = 40;
+        let scroll_base = base + history;
+
+        assert_eq!(number_cols(history + rows), 5, "只加 history：行号算成 5 位");
+        assert_eq!(number_cols(scroll_base + rows), 6, "scroll_base：真行号是 6 位");
+        assert!(
+            number_cols(scroll_base + rows) > number_cols(history + rows),
+            "封顶后按 history 排行号列会窄一格，长跑会话里六位数会被挤掉"
+        );
+    }
+
     use super::*;
 
     const CELL_W: f32 = 8.0;

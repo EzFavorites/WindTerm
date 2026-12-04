@@ -354,16 +354,22 @@ impl Tab {
     /// 夹取是必须的：resize / 恢复的中间态里 `cursor.0` 可能指到比 `rows` 更远的
     /// 地方，那样算出来的绝对行会落在内容之外，折叠块就会凭空多出一段。
     ///
+    /// **基准必须是 `scroll_base()`（= `base + history`），不能只加 `history`**：
+    /// 未封顶时 `base` 恒 0，两种写法数值相同所以看不出错；scrollback 封顶之后
+    /// `base` 才推进，只加 `history` 会把光标绝对行算小，折叠族据此判「光标落在
+    /// 哪个命令块里」就会整体错位。与 U6（侧表 `base` 不推进）同源，是那一刀
+    /// 漏下的一处换算——和 `pane.rs` 的行号列宽、`margin.rs` 的折叠头判定同一类。
+    ///
     /// 折叠族（`ui/effects/fold.rs`）也读这一份：它要判「光标落在哪个块里」，
     /// 换算口径必须与本文件逐字一致，所以那边调这个方法而不是自己再写一遍
-    /// （两份 `history + min(cursor, rows - 1)` 迟早会漂）。
+    /// （两份 `scroll_base + min(cursor, rows - 1)` 迟早会漂）。
     pub(in crate::ui) fn cursor_abs_row(&self) -> Option<term_core::coords::HistoryRow> {
         let grid = self
             .snapshot
             .cursor
             .0
             .min(self.snapshot.rows.saturating_sub(1));
-        term_core::coords::HistoryRow::new(self.snapshot.history as i64 + grid as i64)
+        term_core::coords::HistoryRow::new(self.snapshot.scroll_base() + grid as i64)
     }
 
     /// 记下「用户刚敲了回车」——命令行就在光标现在这一行。
@@ -530,3 +536,7 @@ impl Drop for Tab {
 #[cfg(test)]
 #[path = "tab_drop_tests.rs"]
 mod drop_tests;
+
+#[cfg(test)]
+#[path = "tab_abs_row_tests.rs"]
+mod abs_row_tests;

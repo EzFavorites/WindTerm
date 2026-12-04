@@ -170,8 +170,11 @@ fn is_soft_cont(seg: &term_app::wrap::VisualRow, snap: &GridSnapshot, abs: i64) 
 /// 于是屏幕上一大片没折的行都会满足它；反过来用也会把「首行」与「区间外的行」
 /// 混成一类。
 ///
-/// `abs` 是绝对历史行号（`image.history + line.row`，与 `paint` 的行循环同源），
-/// 负数（理论上不该出现）直接当非折叠头处理，不构造 `HistoryRow`。
+/// `abs` 是绝对历史行号（`image.scroll_base() + line.row`，与 `paint` 的行循环
+/// 同源），负数（理论上不该出现）直接当非折叠头处理，不构造 `HistoryRow`。
+///
+/// 注意这里是 `scroll_base()` 而不是 `history`：封顶之后两者不等，只加 `history`
+/// 会让折叠头判定整体偏移（U6）。
 fn is_fold_head(folds: &Folds, abs: i64) -> bool {
     let Some(row) = HistoryRow::new(abs) else {
         return false;
@@ -254,9 +257,9 @@ pub(in crate::ui) fn paint(
         // 就是内核给的行号：**行连续时两者逐值相等**，所以这是零行为变化的改法
         // （空折叠那条路径一个像素都没动）。
         //
-        // `image.history as i64 +` 刻意保持裸加：整段换成 `view_to_history` 会在
-        // 溢出与负历史处与旧式不等价，那是行为修正，不在「零行为变化」这一刀里。
-        // 两列共用这一次换算（见 `row_identity`）。
+        // `row_identity` 里用的是 `image.scroll_base()`（= `base + history`），
+        // 不是裸的 `image.history`：封顶之后 `base` 才不为 0，只加回看行数会把
+        // 绝对行号算小（U6）。两列共用这一次换算（见 `row_identity`）。
         let (abs, stamped) = row_identity(image, snap, line);
         let soft_cont = is_soft_cont(seg, snap, abs);
         // 两列共用的「已写到哪」判据：绝对行号在上界以内才算真有输出。
