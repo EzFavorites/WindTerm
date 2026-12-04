@@ -35,6 +35,7 @@ fn make_snap(text: &str) -> GridSnapshot {
         mouse_encoding: crate::mouse_report::MouseEncoding::X10,
         alt: false,
         history: 0,
+        base: 0,
         blocks: Vec::new(),
         row_times: Vec::new(),
         wraps: Vec::new(),
@@ -82,6 +83,7 @@ fn window_from(lines: &[&str], cols: usize, start_row: i64) -> ScreenImage {
         lines,
         cursor: None,
         history: start_row.unsigned_abs() as usize,
+        base: 0,
     }
 }
 

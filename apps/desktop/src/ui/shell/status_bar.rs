@@ -424,6 +424,7 @@ mod tests {
             lines: vec![LineSlice { row: 0, cells }],
             cursor: None,
             history: 1,
+            base: 0,
         };
         // 查找栏状态只由 reducer 写：测试也走同一条受控入口，不直接赋值（4g 门禁）。
         use term_app::{action::Action, find::FindAction};

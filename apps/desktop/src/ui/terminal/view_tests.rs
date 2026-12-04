@@ -46,6 +46,7 @@ use super::*;
             lines,
             cursor: None,
             history: 0,
+            base: 0,
         };
 
         // 与 `pane_body::paint_body` 完全相同的一条数据流。

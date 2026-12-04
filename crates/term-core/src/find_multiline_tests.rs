@@ -41,6 +41,7 @@ fn window(lines: &[&str], cols: usize) -> ScreenImage {
         lines,
         cursor: None,
         history: 0,
+        base: 0,
     }
 }
 

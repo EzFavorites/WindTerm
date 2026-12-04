@@ -762,7 +762,7 @@ impl TerminalWindow {
         // 否则用户设的 ANSI 背景色会被边栏抢走；而边栏自己的字永远不会和正文
         // 重叠（正文从 `start_x` 开始）。
         let current_row = if tab.viewport.is_bottom() {
-            Some(tab.snapshot.history as i64 + tab.snapshot.cursor.0 as i64)
+            Some(tab.snapshot.scroll_base() + tab.snapshot.cursor.0 as i64)
         } else {
             None
         };

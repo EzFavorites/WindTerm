@@ -124,7 +124,15 @@ impl RowMeta {
     /// 上滚了一截，而不是被拆开；当成上溢会让整列行号漂成负数。
     ///
     /// `now` 是本次批次的时间戳，只施加在真正新增的尾部行上。
-    pub fn sync(&mut self, history: usize, rows: usize, now: Option<u64>) {
+    ///
+    /// `scrolled_delta` 是上游**本批**把几行推出了顶部的增量（累计计数器的差值）。
+    ///
+    /// **注意它包含正常的行进历史**：还没封顶时，被推出去的行仍然留在 Grid 的
+    /// 历史里、`history_size()` 会跟着增长，侧表的正确反应是**变长**而不是丢头。
+    /// 所以要扣掉 `history` 的生长量，剩下的才是真被裁掉的那部分。
+    pub fn sync(&mut self, history: usize, rows: usize, now: Option<u64>, scrolled_delta: u64) {
+        let grew = if history >= self.history { (history - self.history) as u64 } else { 0 };
+        let dropped = scrolled_delta.saturating_sub(grew);
         if self.entries.is_empty() {
             // 冷启动：直接铺满，行号从 0 起。
             self.base = 0;
@@ -141,7 +149,11 @@ impl RowMeta {
             return;
         }
 
+        // 两条丢弃路径合起来才是「本批头部少了几条」：
+        // - `trim_history`：用户把 scrollback 上限调小了，`history` 本身变小；
+        // - `drop_front(dropped)`：已达上限，行被挤出顶部而 `history` 不变。
         self.trim_history(history);
+        self.drop_front(dropped as usize);
         self.history = history;
         self.rows = rows;
         self.fit_tail(history, rows, now);
@@ -157,7 +169,7 @@ impl RowMeta {
     ///    就会凭空多出一批「刚刚到达」的行，装订线时间列全是同一个新时刻。
     pub fn sync_reflow(&mut self, history: usize, rows: usize) {
         if self.entries.is_empty() {
-            self.sync(history, rows, None);
+            self.sync(history, rows, None, 0);
             return;
         }
 
@@ -217,7 +229,23 @@ impl RowMeta {
         if history >= self.history {
             return;
         }
-        let k = (self.history - history).min(self.entries.len());
+        self.drop_front(self.history - history);
+    }
+
+    /// 丢掉头部 `k` 条，绝对行号整体前移。
+    ///
+    /// 这是**唯一**允许改动 `base` 的路径（除 reflow 头部扩展外）。裁剪后
+    /// 保留下来的行其 `abs_row` 不变——它们本来就是绝对号，只是更老了。
+    ///
+    /// 两个调用方各管一类丢弃：`trim_history` 处理「上限被调小」，`sync` 的
+    /// `dropped` 参数处理「已达上限、行被挤出」。后者在 2026-12 之前是**不存在**
+    /// 的：上游 `history_size()` 到顶后恒定，代码只好让 `base` 永远停在原处，
+    /// 于是时间戳 / 命令块 / 软折在长会话里整体错位，错位量随会话时长增长。
+    fn drop_front(&mut self, k: usize) {
+        let k = k.min(self.entries.len());
+        if k == 0 {
+            return;
+        }
         for _ in 0..k {
             self.entries.pop_front();
         }
@@ -437,7 +465,7 @@ mod tests {
     #[test]
     fn cold_start_fills_visible_rows() {
         let mut m = RowMeta::new();
-        m.sync(0, 3, Some(100));
+        m.sync(0, 3, Some(100), 0);
         assert_eq!(m.len(), 3);
         assert_eq!(m.base(), 0);
         assert_eq!(m.newest(), 2);
@@ -448,9 +476,9 @@ mod tests {
     #[test]
     fn scroll_appends_contiguous_abs_rows() {
         let mut m = RowMeta::new();
-        m.sync(0, 3, Some(100));
+        m.sync(0, 3, Some(100), 0);
         // 滚出 2 行历史：history=2, rows=3 → 共 5 行，绝对号 0..4
-        m.sync(2, 3, Some(200));
+        m.sync(2, 3, Some(200), 0);
         assert_eq!(m.len(), 5);
         assert_eq!(m.newest(), 4);
         // 老行保留原时刻，新行拿新时刻
@@ -461,11 +489,11 @@ mod tests {
     #[test]
     fn trim_keeps_abs_rows_monotonic() {
         let mut m = RowMeta::new();
-        m.sync(0, 2, Some(10)); // 0,1
-        m.sync(4, 2, Some(20)); // 共 6 行：0..5
+        m.sync(0, 2, Some(10), 0); // 0,1
+        m.sync(4, 2, Some(20), 0); // 共 6 行：0..5
         assert_eq!(m.newest(), 5);
         // 裁掉 3 行历史 → history 4→1
-        m.sync(1, 2, None);
+        m.sync(1, 2, None, 0);
         assert_eq!(m.len(), 3);
         // 保留下来的必然是最新那 3 行：绝对号 3,4,5
         assert_eq!(m.base(), 3);
@@ -480,7 +508,7 @@ mod tests {
     #[test]
     fn reflow_overflow_inherits_time_not_batch_time() {
         let mut m = RowMeta::new();
-        m.sync(0, 2, Some(10)); // 0,1 时刻 10
+        m.sync(0, 2, Some(10), 0); // 0,1 时刻 10
         // 缩窄导致 2 行上溢进历史：history 0→2，rows 仍 2 → 共 4 行
         m.sync_reflow(2, 2);
         assert_eq!(m.len(), 4);
@@ -493,7 +521,7 @@ mod tests {
     #[test]
     fn abs_and_line0_are_inverse() {
         let mut m = RowMeta::new();
-        m.sync(3, 2, Some(1)); // 共 5 行，base=0
+        m.sync(3, 2, Some(1), 0); // 共 5 行，base=0
         for line0 in -3i32..2 {
             let abs = m.abs_of(line0, 3);
             assert_eq!(m.line0_of(abs, 3), line0, "line0={line0} abs={abs}");
@@ -504,7 +532,7 @@ mod tests {
     #[test]
     fn continuation_row_hides_its_number() {
         let mut m = RowMeta::new();
-        m.sync(0, 3, Some(1));
+        m.sync(0, 3, Some(1), 0);
         m.set_wrap(1);
         assert_eq!(m.display_no(0), Some(0));
         assert_eq!(m.display_no(1), None, "续行不重复编号");
@@ -516,7 +544,7 @@ mod tests {
     #[test]
     fn marks_aggregate_into_command_blocks() {
         let mut m = RowMeta::new();
-        m.sync(0, 4, Some(1));
+        m.sync(0, 4, Some(1), 0);
         m.note_mark(ShellMark::PromptStart, 0);
         m.note_mark(ShellMark::PromptEnd, 0);
         m.note_mark(ShellMark::CommandStart, 0);
@@ -533,13 +561,36 @@ mod tests {
     #[test]
     fn trim_drops_marks_of_evicted_rows() {
         let mut m = RowMeta::new();
-        m.sync(0, 2, Some(1));
-        m.sync(4, 2, Some(2)); // 0..5
+        m.sync(0, 2, Some(1), 0);
+        m.sync(4, 2, Some(2), 0); // 0..5
         m.note_mark(ShellMark::PromptStart, -4); // abs 0
         m.note_mark(ShellMark::CommandStart, 0); // abs 4
         assert_eq!(m.marks().len(), 2);
-        m.sync(1, 2, None); // 裁掉 3 行 → base=3
+        m.sync(1, 2, None, 0); // 裁掉 3 行 → base=3
         let kept: Vec<i64> = m.marks().iter().map(|(r, _)| *r).collect();
         assert_eq!(kept, vec![4], "只应留下仍在历史里的那条");
+    }
+
+    /// 上游的「推出顶部」计数包含**正常的行进历史**，侧表要扣掉它。
+    ///
+    /// 这条守的是「重复计数」那一侧的错误：未封顶时若把计数直接当裁剪量，
+    /// 侧表就会一边因 `history` 增长而变长、一边丢头，行号凭空翻倍。
+    #[test]
+    fn sync_subtracts_history_growth_from_the_scroll_count() {
+        let mut m = RowMeta::new();
+        m.sync(0, 3, Some(1), 0);
+        assert_eq!(m.len(), 3);
+
+        // 3 行 → 5 行：history 涨 2，本批同时推出 2 行。两者是同一件事，
+        // 净裁剪必须是 0——一条都不许丢。
+        m.sync(2, 3, Some(2), 2);
+        assert_eq!(m.base(), 0, "未封顶时的滚动不算裁剪");
+        assert_eq!(m.len(), 5, "侧表要跟着 history 变长");
+
+        // 封顶：history 不动，本批又推出 3 行 → 这 3 行是净裁剪。
+        m.sync(2, 3, Some(3), 3);
+        assert_eq!(m.base(), 3);
+        assert_eq!(m.len(), 5, "长度不变：丢 3 条、补 3 条");
+        assert_eq!(m.newest(), 7);
     }
 }

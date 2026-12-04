@@ -214,9 +214,23 @@ pub struct GridSnapshot {
     /// 不需要额外一次范围请求去「探一下还有多少历史」。
     /// 不进金样本 JSON（金样本只比对网格内容与样式）。
     pub history: usize,
+    /// 已被裁掉（滚出历史顶部）的行数：会话绝对行号 = `base + history + row`。
+    ///
+    /// 只靠 `history` 算不出绝对行号——scrollback 封顶后它恒定，行号看起来
+    /// 停住不动。`blocks` / `row_times` / `wraps` 里的行号都已包含 `base`。
+    /// 不进金样本 JSON（夹具不知道裁剪历史，只比内容与样式）。
+    pub base: i64,
 }
 
 impl GridSnapshot {
+    /// 会话绝对行号的零点：`base + history`。行下标 0..rows 加上它就是绝对行号。
+    ///
+    /// 与 `ScreenImage::scroll_base` 同源。单独用 `history` 会在 scrollback 封顶后
+    /// 停在原处——那时老行仍在被裁，只是 `history` 不再增长。
+    pub fn scroll_base(&self) -> i64 {
+        self.base + self.history as i64
+    }
+
     /// 连接尚未建立 / 已断开时的空网格，UI 仍能据此绘制。
     pub fn empty(cols: usize, rows: usize) -> Self {
         // 恶意/算错的尺寸不能让 `cols * rows` 溢出（release 下会静默截断成
@@ -242,6 +256,7 @@ impl GridSnapshot {
             mouse_encoding: MouseEncoding::X10,
             alt: false,
             history: 0,
+            base: 0,
             blocks: Vec::new(),
             row_times: Vec::new(),
             wraps: Vec::new(),
@@ -362,6 +377,7 @@ impl GridSnapshot {
             lines,
             cursor: Some((self.cursor.0 as i64, self.cursor.1)),
             history: self.history,
+            base: self.base,
         }
     }
 }
@@ -445,10 +461,29 @@ pub struct ScreenImage {
     ///
     /// 投影用它钳制滚动上限，而不是自己猜一个数字；它仍是纯值，
     /// 不暴露历史缓冲本身（事实以值传递，不给共享句柄）。
+    ///
+    /// **它只够钳制滚动，不够算绝对行号**——回看上限不会因为老行被裁掉而增长。
     pub history: usize,
+    /// 已被裁掉（滚出历史顶部）的行数。
+    ///
+    /// 会话绝对行号 = `base + history + row`。`history` 单独用会在 scrollback
+    /// 封顶后失效：那时 `history` 恒定，行号看起来停住不动。见
+    /// `vendor/alacritty_terminal/PATCH.md` 与 `RowMeta::drop_front`。
+    pub base: i64,
 }
 
 impl ScreenImage {
+    /// 会话绝对行号的零点：`base + history`。
+    ///
+    /// 窗口坐标（`self.range` / `LineSlice::row`）是以上游 Grid 为基准的，
+    /// 最老是 `-history`。会话绝对行号 = `scroll_base() + row`，**两个值缺一不可**：
+    /// `history` 只覆盖「还能回看的那一截」，被裁掉的那截在 `base` 里。
+    ///
+    /// 名字刻意不叫 `history_offset`——叫 offset 会让人以为它只是 `history`。
+    pub fn scroll_base(&self) -> i64 {
+        self.base + self.history as i64
+    }
+
     /// 空投影：模拟「投影被销毁后尚未收到事实」的占位，不持有任何权威状态。
     pub fn blank(cols: usize, version: u64, range: std::ops::Range<i64>) -> Self {
         let lines = range
@@ -465,6 +500,7 @@ impl ScreenImage {
             lines,
             cursor: None,
             history: 0,
+            base: 0,
         }
     }
 
@@ -497,6 +533,7 @@ impl ScreenImage {
             lines,
             cursor: self.cursor.filter(|(r, _)| range.contains(r)),
             history: self.history,
+            base: self.base,
         })
     }
 
@@ -601,6 +638,7 @@ impl ScreenImage {
             lines,
             cursor: self.cursor.filter(|(r, _)| view.contains(r)),
             history: self.history,
+            base: self.base,
         })
     }
 
@@ -634,6 +672,7 @@ impl ScreenImage {
                 .collect(),
             cursor: self.cursor,
             history: self.history,
+            base: self.base,
         }
     }
 }
@@ -701,6 +740,7 @@ mod tests {
             mouse_encoding: MouseEncoding::X10,
             alt: false,
             history: 0,
+            base: 0,
             blocks: Vec::new(),
             row_times: Vec::new(),
             wraps: Vec::new(),

@@ -33,6 +33,7 @@ fn window(lines: &[(&str, i64)]) -> ScreenImage {
             .map(|l| l.1.unsigned_abs() as usize)
             .max()
             .unwrap_or(0),
+        base: 0,
     }
 }
 

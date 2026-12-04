@@ -308,7 +308,10 @@ fi
 #      `winit` 一个键（apps/desktop/Cargo.toml:88-89）。
 target_misplaced=""
 target_straykey=""
-for ct in $(find . -name Cargo.toml -not -path './target/*' 2>/dev/null | sort); do
+# `vendor/` 是上游原样拷贝，它的清单不是本仓写的依赖声明——拿本仓的段序规则
+# 去量它只会得到「上游没按我们的习惯写」这种噪音。`[patch.crates-io]` 那一行
+# 才是我们要守的东西（见下面 4o 的 vendored 补丁核对）。
+for ct in $(find . -name Cargo.toml -not -path './target/*' -not -path './vendor/*' 2>/dev/null | sort); do
   m=$(awk '/^\[target/{t=NR} /^\[/ && !/^\[target/ && t && NR>t {print NR": "$0}' "$ct")
   if [ -n "$m" ]; then target_misplaced="${target_misplaced}${ct}:[$m] "; fi
   k=$(awk -v F="$ct" '/^\[target/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*[a-zA-Z0-9_-]+[[:space:]]*=/ {print F": "NR": "$0}' "$ct" | grep -vE ':[[:space:]]*winit[[:space:]]*=' || true)
@@ -812,6 +815,35 @@ if [ -n "$over_files" ] || [ -n "$stale_debt" ]; then
   bad "单文件代码行超限：${over_files}；待拆清单需更新：${stale_debt}（全仓最大的是 ${max_file}，${max_lines} 行）"
 else
   ok "文件规模合规（递归 ${n_files} 个文件；desk 6 处 + crates ${crates_over_n} 处已登记欠账，其余均 ≤ ${DESK_SZ_LIMIT}；全仓最大 $max_file = $max_lines 行，属欠账）"
+fi
+
+# ── 4t. vendored 上游的唯一补丁还在 ──────────────────────────────────────────
+#
+# `vendor/alacritty_terminal` 与上游 0.26.0 的差异只有一处：`Grid` 多一个累计
+# 「被推出顶部的行数」的计数器。没有它，scrollback 封顶后 `RowMeta` 无从知道
+# 又裁掉了几行，装订线的时间戳 / 命令块 / 软折会整体错位（U6；实测 history
+# 上限 8、喂 40 行，第 12 行起属性全部冻结）。
+#
+# 这条守两种退化：① 有人删了 `[patch.crates-io]`——编译期会红，但错误是
+# 「找不到 total_scrolled」，离原因很远；② 有人跑 `cargo vendor` 重新生成了
+# 目录，补丁被覆盖，若同时把调用点也删了，就只剩静默错位。
+step "4t. vendored 上游补丁完整（Grid 的推出顶部计数器 + [patch.crates-io]）"
+vendor_broken=""
+if ! grep -q 'alacritty_terminal = { path = "vendor/alacritty_terminal" }' Cargo.toml; then
+  vendor_broken="${vendor_broken}根 Cargo.toml 缺 [patch.crates-io]；"
+fi
+if [ ! -f vendor/alacritty_terminal/src/grid/mod.rs ]; then
+  vendor_broken="${vendor_broken}vendor 目录不见了；"
+elif ! grep -q "pub fn total_scrolled" vendor/alacritty_terminal/src/grid/mod.rs; then
+  vendor_broken="${vendor_broken}vendor 里的 total_scrolled 不见了（cargo vendor 覆盖过？）；"
+fi
+if ! grep -q "total_scrolled()" crates/term-screen/src/lib.rs; then
+  vendor_broken="${vendor_broken}term-screen 没读它（补丁等于白打）；"
+fi
+if [ -n "$vendor_broken" ]; then
+  bad "vendored 上游补丁不完整：$vendor_broken"
+else
+  ok "补丁在位：Grid 记推出行数 → 侧表扣掉 history 生长量后推进 base（U6 不回潮）"
 fi
 
 step "4i. crate 边界的错误必须分类（不得退回 String）"

@@ -87,6 +87,7 @@ mod tests {
             lines: rows,
             cursor: None,
             history: 0,
+            base: 0,
         }
     }
 

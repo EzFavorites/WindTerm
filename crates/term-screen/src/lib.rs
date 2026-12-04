@@ -104,6 +104,13 @@ pub struct Screen {
     cell_px: term_core::pixel::CellPixels,
     /// 应答颜色查询（`OSC 4/10/11`）用的调色板。宿主可覆盖成当前主题。
     palette: term_core::theme::Palette,
+    /// 上次同步时上游的「累计推出顶部行数」，用来算本批的差值。
+    ///
+    /// 为什么需要它：scrollback 封顶后 `history_size()` 恒定，上游只有自己的
+    /// 累计计数器知道又挤出去了几行——那是 `vendor/alacritty_terminal` 的唯一
+    /// 补丁（见该目录的 `PATCH.md`）。切屏时必须重设基准：主屏与备用屏是两个
+    /// 独立的 `Grid`，各自的计数器从 0 起算。
+    last_scrolled: u64,
     /// 待施加的批次时间戳（宿主 `stamp_row` 设置，`feed` 消费）。
     ///
     /// 不消费即清除是**刻意**的：自研内核的 `stamp_row` 同样会把时刻留在
@@ -120,7 +127,7 @@ impl Screen {
         let term = Term::new(config, &size, sink.clone());
         let mut meta = RowMeta::new();
         // 冷启动先铺满可见区：UI 第一帧就要有行号列，不能等到第一次输出来。
-        meta.sync(0, rows, None);
+        meta.sync(0, rows, None, 0);
         Self {
             term,
             parser: Processor::new(),
@@ -141,6 +148,7 @@ impl Screen {
             term_type: TerminalType::Xterm256,
             cell_px: term_core::pixel::CellPixels::UNKNOWN,
             palette: term_core::theme::Palette::builtin("default"),
+            last_scrolled: 0,
             pending_time: None,
         }
     }
@@ -214,8 +222,20 @@ impl Screen {
         let rows = self.term.screen_lines();
         let from = if self.meta().is_empty() { i64::MIN } else { self.meta().newest() + 1 };
 
+        // 上游本批「推出顶部」的累计增量。**其中一部分是正常的行进历史**，
+        // 由 `RowMeta::sync` 扣掉 `history` 的生长量之后才是净裁剪量。
+        //
+        // **必须减去 `history` 的生长量**：还没封顶时，滚出的行仍留在 Grid 的
+        // 历史里，`history_size()` 的增长已经表达了这件事，侧表要跟着变长而不是
+        // 丢掉头部。只有「封顶之后继续滚」才该当裁剪——那时 `history` 不动，
+        // 差值才全部是净丢弃。不减这一项的话，一条 300 字符的长行在 8 行窗口里
+        // 折行，就会把刚生成的首行当成「被裁掉」扔掉。
+        let scrolled = self.term.grid().total_scrolled();
+        let delta = scrolled.saturating_sub(self.last_scrolled);
+        self.last_scrolled = scrolled;
+
         // `now` 不传给 sync：时间戳由下面按内容补，见 `fit_tail` 的注释。
-        self.meta_mut().sync(history, rows, None);
+        self.meta_mut().sync(history, rows, None, delta);
 
         // 扫描窗口 = 「本次新增的尾部行」 ∪ 「光标可能走过的区间」。
         //
@@ -335,6 +355,10 @@ impl Screen {
         self.meta_mut().sync_reflow(history, rows_now);
         // reflow 后旧的 `WRAPLINE` 集合已不可信，全量重建。
         self.rebuild_wraps();
+        // reflow 绕开了 `sync`，本批的 `history` 增量已经由 `sync_reflow`
+        // 消化；把基准重设到当前值，免得下一次 `sync` 把 resize 期间的变化
+        // 又算成一次「推出顶部」。
+        self.last_scrolled = self.term.grid().total_scrolled();
     }
 
     /// 当前生效的那张语义表（主屏 / 备用屏）。
@@ -369,6 +393,9 @@ impl Screen {
             // 换了屏，上一批的行号不再属于这张表。
             self.last_cursor_abs = None;
         }
+        // 主屏与备用屏各有一个 `Grid`，各自的滚动计数器互不相干；不重设基准
+        // 的话，切回来那一批会算出一个巨大的差值，整张侧表被推空。
+        self.last_scrolled = self.term.grid().total_scrolled();
         self.meta_is_alt = alt;
     }
 

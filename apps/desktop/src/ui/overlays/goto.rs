@@ -33,7 +33,7 @@ impl TerminalWindow {
                     crate::ui::panels::outline_items(
                         &t.snapshot.blocks,
                         &t.view.lines,
-                        t.snapshot.history,
+                        t.snapshot.scroll_base(),
                         &needle,
                         &t.command_texts.borrow(),
                     )

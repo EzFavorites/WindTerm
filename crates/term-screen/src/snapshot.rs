@@ -190,6 +190,7 @@ impl Screen {
             mouse_encoding: map_mouse_encoding(mode),
             alt: mode.contains(TermMode::ALT_SCREEN),
             history: grid.history_size(),
+            base: self.meta().base(),
             blocks: self.meta().blocks(),
             row_times: self.meta().row_times(),
             wraps: self.meta().wraps(),

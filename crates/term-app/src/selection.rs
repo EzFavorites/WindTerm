@@ -235,7 +235,7 @@ impl Selection {
             };
             // 绝对行号 = 回看行数 + 视口行号，与 `ui/terminal/marks_paint.rs::abs_row`
             // 同一套换算；`line.row` 是视口行，`image.history` 是 `scrollback.len()`。
-            if !first && !term_core::grid::is_continued(wraps, image.history as i64 + line.row) {
+            if !first && !term_core::grid::is_continued(wraps, image.scroll_base() + line.row) {
                 out.push('\n');
             }
             first = false;
@@ -291,6 +291,7 @@ mod tests {
             lines: rows,
             cursor: None,
             history: 0,
+            base: 0,
         }
     }
 
@@ -481,6 +482,7 @@ mod tests {
             lines: rows,
             cursor: None,
             history: 0,
+            base: 0,
         }
     }
 

@@ -22,6 +22,22 @@ members = [
     "apps/desktop",
 ]
 
+# 上游 `alacritty_terminal` 的唯一一处本地补丁：给 `Grid` 加一个「累计滚出
+# 顶部的行数」计数器。
+#
+# 为什么必须改上游：scrollback 到达上限后 `history_size()` 恒定，`Grid` 既
+# 不暴露 `Storage::zero`（而且它是模长度回绕的），也不发任何滚动事件。于是
+# 「这一批字节把几行推出了历史」在应用层**不可观测**——`RowMeta` 的绝对行号
+# 只能停在原处，装订线的时间戳 / 命令块 / 软折会整体错位，而且错位量随会话
+# 时长无界增长（实测 history 上限 8、喂 40 行后，第 12 行起的属性全部冻结）。
+#
+# 补丁只有三处：`Grid` 多一个 `scrolled` 字段、`scroll_up` 里在「区域从第 0 行
+# 开始」那条分支上累加、加一个 getter。`region.start != 0` 的部分滚动影响不到
+# 历史，`clear_viewport` / resize / reflow 都不清零（它要的是单调递增）。
+# 详见 `vendor/alacritty_terminal/PATCH.md`。
+[patch.crates-io]
+alacritty_terminal = { path = "vendor/alacritty_terminal" }
+
 # workspace 的 profile 必须写在根，写在 member 里会被 cargo 忽略。
 #
 # 2026-11-13：1.0 之前 release profile 只有 `opt-level = 2`，没有任何

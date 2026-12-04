@@ -130,7 +130,7 @@ fn row_identity(
     snap: &GridSnapshot,
     line: &term_core::grid::LineSlice,
 ) -> (i64, Option<u64>) {
-    let abs = image.history as i64 + line.row;
+    let abs = image.scroll_base() + line.row;
     (abs, stamp_at(snap, abs))
 }
 

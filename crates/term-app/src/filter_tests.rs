@@ -28,6 +28,7 @@ fn window(texts: &[&str]) -> ScreenImage {
         lines,
         cursor: None,
         history: 10,
+        base: 0,
     }
 }
 

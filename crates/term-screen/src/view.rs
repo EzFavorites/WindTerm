@@ -71,6 +71,7 @@ impl Screen {
             lines,
             cursor,
             history: grid.history_size(),
+            base: self.meta().base(),
         }
     }
 

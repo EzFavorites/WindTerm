@@ -116,7 +116,7 @@ pub(in crate::ui) fn draw_outline(win: &mut TerminalWindow, ui: &mut egui::Ui) {
         let items = super::outline::outline_items(
             &tab.snapshot.blocks,
             &tab.view.lines,
-            tab.snapshot.history,
+            tab.snapshot.scroll_base(),
             &filter,
             &texts,
         );
@@ -124,7 +124,7 @@ pub(in crate::ui) fn draw_outline(win: &mut TerminalWindow, ui: &mut egui::Ui) {
             .view
             .lines
             .iter()
-            .map(|line| (tab.snapshot.history as i64 + line.row, line.text()))
+            .map(|line| (tab.snapshot.scroll_base() + line.row, line.text()))
             .collect();
         (items, screen_lines)
     };

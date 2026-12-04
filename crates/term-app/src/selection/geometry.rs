@@ -671,6 +671,7 @@ mod tests {
             lines: rows,
             cursor: None,
             history,
+            base: 0,
         }
     }
 

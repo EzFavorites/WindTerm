@@ -217,7 +217,7 @@ fn shift_mark(mark: Mark, by: usize) -> Mark {
 /// 与 `margin.rs` 里那一句同源：`image.history`（回看行数）+ 窗口内行号。
 /// 两处必须一致，否则边栏的 `~` 与这里的折行标记会错开整整一屏。
 fn abs_row(image: &ScreenImage, line: &LineSlice) -> i64 {
-    image.history as i64 + line.row
+    image.scroll_base() + line.row
 }
 
 /// 单个标记 → 像素。

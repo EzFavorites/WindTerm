@@ -37,7 +37,7 @@ pub(in crate::ui) fn fold_click_at(
     }
     let row = ((p.y - geom_start.y) / geom_cell.y).floor().max(0.0) as usize;
     let line = image.lines.get(row)?;
-    let abs = HistoryRow::new(image.history as i64 + line.row)?;
+    let abs = HistoryRow::new(image.scroll_base() + line.row)?;
     if folds.regions().iter().any(|r| r.start() == abs) || block_at(inputs, abs).is_some() {
         Some(fold_cmd_for_modifiers(mods, folds.is_empty(), abs))
     } else {

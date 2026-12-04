@@ -13,7 +13,7 @@ use term_core::osc133::CommandBlock;
 pub(in crate::ui) fn outline_items(
     blocks: &[CommandBlock<i64>],
     lines: &[LineSlice],
-    history: usize,
+    scroll_base: i64,
     filter: &str,
     command_texts: &[(i64, String)],
 ) -> Vec<(i64, String)> {
@@ -43,7 +43,7 @@ pub(in crate::ui) fn outline_items(
             .or_else(|| {
                 lines
                     .iter()
-                    .find(|line| history as i64 + line.row == abs)
+                    .find(|line| scroll_base + line.row == abs)
                     .map(|line| line.text().trim().to_string())
             })
             .unwrap_or_default();
