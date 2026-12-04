@@ -1,0 +1,145 @@
+//! 上游类型 → 本 crate / `term-core` 值类型的映射。
+//!
+//! 全部是纯函数：没有状态、没有 IO，可以逐条单测。集中在一处是为了让
+//! 「位序对齐」这类容易悄悄写错的约定只有一份实现——属性位必须与
+//! `term-core::grid::Attrs` 同序，否则双内核对照会退化成「位序比对」。
+
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
+use term_core::grid::{Attrs, Colour};
+use term_core::mouse_report::{MouseEncoding, MouseMode};
+
+use crate::snapshot::{
+    CellColour, CursorKind, ATTR_BLINK, ATTR_BOLD, ATTR_DIM, ATTR_HIDDEN, ATTR_INVERSE,
+    ATTR_ITALIC, ATTR_STRIKE, ATTR_UNDERLINE,
+};
+
+pub(crate) fn map_cursor(shape: CursorShape) -> CursorKind {
+    match shape {
+        CursorShape::Block => CursorKind::Block,
+        CursorShape::Underline => CursorKind::Underline,
+        CursorShape::Beam => CursorKind::Beam,
+        CursorShape::HollowBlock => CursorKind::HollowBlock,
+        CursorShape::Hidden => CursorKind::Hidden,
+    }
+}
+
+/// `CellColour`（本 crate 值类型）→ `term_core::grid::Colour`。
+///
+/// 两个枚举定义在各层自带一份，这里显式桥接：只有一处转换，才不会出现
+/// 「快照里颜色对了、切片接口里颜色错了」的两套口径。
+pub(crate) fn to_core_colour(c: CellColour) -> Colour {
+    match c {
+        CellColour::Default => Colour::Default,
+        CellColour::Indexed(i) => Colour::Indexed(i),
+        CellColour::Rgb(r, g, b) => Colour::Rgb(r, g, b),
+    }
+}
+
+/// 属性位（`u16`）→ `term_core::grid::Attrs`。位序已严格对齐，逐位搬运即可。
+pub(crate) fn to_core_attrs(bits: u16) -> Attrs {
+    let mut a = Attrs::EMPTY;
+    for (bit, flag) in [
+        (ATTR_BOLD, Attrs::BOLD),
+        (ATTR_DIM, Attrs::DIM),
+        (ATTR_ITALIC, Attrs::ITALIC),
+        (ATTR_UNDERLINE, Attrs::UNDERLINE),
+        (ATTR_BLINK, Attrs::BLINK),
+        (ATTR_INVERSE, Attrs::INVERSE),
+        (ATTR_HIDDEN, Attrs::HIDDEN),
+        (ATTR_STRIKE, Attrs::STRIKE),
+    ] {
+        if bits & bit != 0 {
+            a.insert(flag);
+        }
+    }
+    a
+}
+
+/// 上游鼠标报告档位 → term-core 枚举。
+///
+/// 判定顺序按「最具体的先」：1003 蕴含 1002 与 1000 的位，1002 又蕴含 1000，
+/// 先判窄的才不会把 1003 误读成 1000。
+pub(crate) fn map_mouse_mode(mode: TermMode) -> MouseMode {
+    if mode.contains(TermMode::MOUSE_MOTION) {
+        MouseMode::AllMotion
+    } else if mode.contains(TermMode::MOUSE_DRAG) {
+        MouseMode::CellMotion
+    } else if mode.contains(TermMode::MOUSE_REPORT_CLICK) {
+        MouseMode::Clicks
+    } else {
+        MouseMode::Off
+    }
+}
+
+/// 上游鼠标编码 → term-core 枚举。
+///
+/// 1015（Urxvt 编码）上游没有对应位，落到默认 X10；这是已知差距，
+/// 记录在 `terminal-refactor-b-debt.md`，不影响主路径（现代程序用 1006）。
+pub(crate) fn map_mouse_encoding(mode: TermMode) -> MouseEncoding {
+    if mode.contains(TermMode::SGR_MOUSE) {
+        MouseEncoding::Sgr
+    } else if mode.contains(TermMode::UTF8_MOUSE) {
+        MouseEncoding::Utf8
+    } else {
+        MouseEncoding::X10
+    }
+}
+
+/// 颜色映射。上游用 `Named(Foreground/Background)` 表示默认色，
+/// 其余 named 色按索引 0–15 折算，与 terminfo 的 16 色语义一致。
+pub(crate) fn map_colour(color: Color, is_fg: bool) -> CellColour {
+    match color {
+        Color::Spec(rgb) => CellColour::Rgb(rgb.r, rgb.g, rgb.b),
+        Color::Indexed(i) => CellColour::Indexed(i),
+        Color::Named(named) => match named {
+            NamedColor::Foreground | NamedColor::Background => CellColour::Default,
+            NamedColor::Cursor => CellColour::Default,
+            other => {
+                let idx = named_index(other, is_fg);
+                match idx {
+                    Some(i) => CellColour::Indexed(i),
+                    None => CellColour::Default,
+                }
+            },
+        },
+    }
+}
+
+/// `NamedColor` 的判别值：0–15 是标准/亮色，256+ 是语义色。
+pub(crate) fn named_index(color: NamedColor, _is_fg: bool) -> Option<u8> {
+    let raw = color as i32;
+    if (0..16).contains(&raw) {
+        u8::try_from(raw).ok()
+    } else {
+        None
+    }
+}
+
+/// 属性位映射。上游 `Flags` 含组合位（BOLD_ITALIC / DIM_BOLD），逐位判定。
+pub(crate) fn map_attrs(flags: Flags) -> u16 {
+    let mut bits = 0u16;
+    if flags.contains(Flags::INVERSE) {
+        bits |= ATTR_INVERSE;
+    }
+    if flags.contains(Flags::BOLD) {
+        bits |= ATTR_BOLD;
+    }
+    if flags.contains(Flags::ITALIC) {
+        bits |= ATTR_ITALIC;
+    }
+    if flags.intersects(Flags::ALL_UNDERLINES) {
+        bits |= ATTR_UNDERLINE;
+    }
+    if flags.contains(Flags::DIM) {
+        bits |= ATTR_DIM;
+    }
+    if flags.contains(Flags::HIDDEN) {
+        bits |= ATTR_HIDDEN;
+    }
+    if flags.contains(Flags::STRIKEOUT) {
+        bits |= ATTR_STRIKE;
+    }
+    bits
+}

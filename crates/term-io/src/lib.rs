@@ -48,6 +48,7 @@ pub mod channel;
 pub mod error;
 pub mod host;
 pub mod host_shells;
+pub mod kernel;
 pub mod local_dir;
 pub mod log;
 pub mod pre_session_log;

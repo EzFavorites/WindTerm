@@ -34,7 +34,7 @@ use term_core::session_runtime::{
     Cancel, ClipboardRequest, ExitKind, FacetKind, OutputReader, Session, SessionState, WaitError,
     WaitMatch, WaitRegistration,
 };
-use term_core::vt::Terminal;
+use crate::kernel::Kernel;
 use term_core::keys::KeyPolicy;
 use term_core::session::{Protocol, SessionConfig};
 use std::path::PathBuf;
@@ -869,10 +869,33 @@ fn initial_size(config: &SessionConfig, cols: usize, rows: usize) -> (usize, usi
 ///
 /// 只有内核真有的状态才接受配置：LNM / DECSCNM / DECNKM 没有对应字段，
 /// 所以那三行在会话页仍按灰显画，不会把「存了却没生效」的假开关带进来。
-fn apply_initial_modes(vt: &mut Terminal, config: &SessionConfig) {
-    vt.autowrap = config.initial_auto_wrap;
-    vt.application_cursor_keys = config.initial_cursor_keys_application;
-    vt.application_keypad_keys = config.initial_application_keypad;
+fn apply_initial_modes(vt: &mut dyn Kernel, config: &SessionConfig) {
+    vt.set_autowrap(config.initial_auto_wrap);
+    vt.set_application_cursor_keys(config.initial_cursor_keys_application);
+    vt.set_application_keypad_keys(config.initial_application_keypad);
+}
+
+/// 造一个内核实例。走哪个实现由编译期 feature 决定：
+///
+/// - 默认：自研 `term_core::vt::Terminal`（既有路径，行为零变化）
+/// - `kernel-upstream`：上游 `alacritty_terminal` 适配器
+///
+/// 返回 `Box<dyn Kernel>` 而不是泛型，是为了让 `run` 不必因为换内核而变成
+/// 泛型函数——它会污染整条调用链（`spawn` / `start` / 句柄都要跟着泛型化），
+/// 而这里的热路径是「每批字节一次」，虚调用开销远小于维护成本。
+fn new_kernel(cols: usize, rows: usize, scrollback: usize) -> Box<dyn Kernel> {
+    #[cfg(feature = "kernel-upstream")]
+    {
+        Box::new(crate::kernel::UpstreamKernel::new(term_screen::Screen::new(
+            cols, rows, scrollback,
+        )))
+    }
+    #[cfg(not(feature = "kernel-upstream"))]
+    {
+        Box::new(crate::kernel::CoreKernel::new(term_core::vt::Terminal::new(
+            cols, rows, scrollback,
+        )))
+    }
 }
 
 fn start(
@@ -928,11 +951,11 @@ fn start(
             // 用户能看懂「这条会话内部出错」而不是「莫名其妙掉线」。
             // 初始 DEC 模式在造 VT 时一次写入：远端随后发来的 DECSET/DECRST
             // 照常覆盖，这里只决定「还没收到任何转义序列时」的状态。
-            let mut vt = Terminal::new(init_cols, init_rows, scrollback);
+            let mut vt = new_kernel(init_cols, init_rows, scrollback);
             // 会话配置的 `TERM` 值决定这一端的按键预设与 DA 应答档位
             // （`term_type`）：远端按自己的 terminfo 绑键，这里发同一套。
             vt.set_term_type(term_core::term_type::from_term(&config.term));
-            apply_initial_modes(&mut vt, &config);
+            apply_initial_modes(&mut *vt, &config);
             let bell = crate::bell::BellPolicy::from_config(&config).gate();
             let note = Arc::clone(&worker_exit_note);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1086,7 +1109,7 @@ fn run(
     ev_tx: Sender<Event>,
     mailbox: Arc<Mailbox>,
     exit_note: Arc<Mutex<Option<String>>>,
-    mut vt: Terminal,
+    mut vt: Box<dyn Kernel>,
     mut bell: crate::bell::BellGate,
     exit_kind: ExitKind,
     mut decoder: CharsetDecoder,
@@ -1180,7 +1203,7 @@ fn run(
                     if let Some(mut old) = log.take() {
                         old.finish();
                     }
-                    match SessionLog::create_for(&dir, &session, &host, vt.cols, vt.rows, &opts) {
+                    match SessionLog::create_for(&dir, &session, &host, vt.cols(), vt.rows(), &opts) {
                         Ok(l) => {
                             let _ = ev_tx.send(Event::Log(l.status()));
                             log_failure_reported = false;
@@ -1376,19 +1399,19 @@ fn run(
                 // 打在 `process` 之前，因为「第几行」只有在喂字节之前才是确定的——
                 // 一批字节可能写穿好几行，事后再问光标在哪，问到的已经是最后一行。
                 vt.stamp_row(now_secs());
-                let bells_before = vt.bell_seq;
+                let bells_before = vt.bell_count();
                 vt.process(&visible);
                 // 一个 chunk 里多个 BEL 只算一次：去重门按「这批里有没有 BEL」
                 // 触发，而不是逐字节问——终端一次提示常常连发两三声。
-                if vt.bell_seq != bells_before {
+                if vt.bell_count() != bells_before {
                     bell.on_bell();
                 }
                 // `OSC 52` 的请求只在这里取走一次：剪贴板归 UI 线程，这里只
                 // 把意图送出去，绝不自己读窗口系统。
-                if let Some(text) = vt.clipboard_request.take() {
+                if let Some(text) = vt.take_clipboard_request() {
                     let _ = ev_tx.send(Event::Clipboard(ClipboardRequest::Write(text)));
                 }
-                if vt.clipboard_query.take().is_some() {
+                if vt.take_clipboard_query() {
                     let _ = ev_tx.send(Event::Clipboard(ClipboardRequest::Read));
                 }
                 let replies = vt.take_replies();
@@ -1810,27 +1833,27 @@ mod tests {
     fn initial_dec_modes_come_from_the_session_config() {
         // 出厂配置必须与 `Terminal::new` 的出厂态一致，否则升级一次就把所有
         // 已有会话的换行 / 方向键行为改掉了。
-        let mut vt = Terminal::new(80, 24, 100);
+        let mut vt = crate::kernel::CoreKernel::new(term_core::vt::Terminal::new(80, 24, 100));
         let default = SessionConfig::new(Protocol::Shell);
         apply_initial_modes(&mut vt, &default);
-        assert!(vt.autowrap);
-        assert!(!vt.application_cursor_keys);
-        assert!(!vt.application_keypad_keys, "出厂 DECNKM = Normal 档");
+        assert!(vt.autowrap());
+        assert!(!vt.application_cursor_keys());
+        assert!(!vt.application_keypad_keys(), "出厂 DECNKM = Normal 档");
 
         let mut custom = default.clone();
         custom.initial_auto_wrap = false;
         custom.initial_cursor_keys_application = true;
         custom.initial_application_keypad = true;
         apply_initial_modes(&mut vt, &custom);
-        assert!(!vt.autowrap, "关掉 DECAWM 要真的落到 VT 上");
-        assert!(vt.application_cursor_keys, "DECCKM 应用模式要真的落到 VT 上");
-        assert!(vt.application_keypad_keys, "DECNKM 应用模式要真的落到 VT 上");
+        assert!(!vt.autowrap(), "关掉 DECAWM 要真的落到 VT 上");
+        assert!(vt.application_cursor_keys(), "DECCKM 应用模式要真的落到 VT 上");
+        assert!(vt.application_keypad_keys(), "DECNKM 应用模式要真的落到 VT 上");
     }
 
     /// 会话配置的 `TERM` 值必须真的落到内核类型上（否则按键预设与 DA 都不对）。
     #[test]
     fn term_type_comes_from_the_session_config() {
-        let mut vt = Terminal::new(80, 24, 100);
+        let mut vt = crate::kernel::CoreKernel::new(term_core::vt::Terminal::new(80, 24, 100));
         let mut config = SessionConfig::new(Protocol::Shell);
         config.term = "vt220".to_string();
         vt.set_term_type(term_core::term_type::from_term(&config.term));
@@ -2742,7 +2765,9 @@ mod tests {
     fn range_cost_is_proportional_to_window_not_history() {
         // 宪章 §11 的传输成本验证：构造大历史，只请求一屏窗口，
         // 返回的 Cell 数恒等于窗口大小，不随历史总量增长。
-        let mut t = Terminal::new(80, 24, 1_000_000);
+        // 这条测的是**自研内核**的传输成本特性（要看 `scrollback.len()`），
+        // 不属于 `Kernel` 抽象的验收范围，因此直接构造具体类型。
+        let mut t = term_core::vt::Terminal::new(80, 24, 1_000_000);
         let mut bytes = Vec::new();
         for i in 0..20_000 {
             bytes.extend_from_slice(format!("L{i}\r\n").as_bytes());

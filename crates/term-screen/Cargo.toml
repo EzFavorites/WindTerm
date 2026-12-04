@@ -15,10 +15,16 @@ edition = "2021"
 [dependencies]
 alacritty_terminal = { version = "0.26", default-features = false }
 vte = { version = "0.15", features = ["ansi"] }
+# 只取**值类型**（GridSnapshot / Cell / Colour / CommandBlock），不取任何行为。
+#
+# 为什么方向是 term-screen → term-core 而不是反过来：`GridSnapshot` 是
+# 宿主与 UI 之间的既有契约（supervisor 已经在发它、UI 已经在读它）。让新内核
+# 产出同一份类型，接线时 supervisor 只需换持有类型，下游一行不改。若反过来
+# 由 term-core 认识 alacritty，纯语义层就会被污染，直接撞 4b 零副作用门禁。
+term-core = { path = "../term-core" }
 
 # 双内核对照：同一批输入同时喂给自研 `term-core::vt::Terminal` 与上游内核，
 # 断言两边的可见网格 / 光标 / 模式一致。这是迁移的**唯一判据**——没有它，
 # 「换内核」就只是换了一份代码，无法证明语义没变。
-# 只在 dev 依赖里出现，不进生产依赖图。
 [dev-dependencies]
 term-core = { path = "../term-core" }

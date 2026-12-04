@@ -5136,6 +5136,7 @@ dependencies = [
  "socket2",
  "term-core",
  "term-paths",
+ "term-screen",
 ]
 
 [[package]]

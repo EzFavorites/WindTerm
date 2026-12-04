@@ -13,102 +13,19 @@
 //! 且模式、光标、标题分散在多个访问器上。直接让 UI 认识这些类型，会把上游的
 //! 版本细节粘到渲染层；先在本层收口成 `Snapshot` 值类型，UI 只依赖快照。
 
-use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::TermMode;
-use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor};
-use std::cell::RefCell;
-use std::rc::Rc;
+use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::vte::ansi::Processor;
+use term_core::term_type::TerminalType;
 
 pub mod osc133;
 pub use osc133::{MarkAt, MarkHit, Osc133, ShellMark};
 
-/// 单次喂字节过程中收集到的事件，转成值返回给调用方。
-///
-/// 上游用 `EventListener::send_event(&self, Event)` 回调；`&self` 决定了内部
-/// 必须是可变共享容器。用 `Rc<RefCell<…>>` 而非 `Mutex`：终端状态天然单线程
-/// 驱动（PTY 读线程把字节喂进来，UI 读快照），跨线程同步应由调用方在边界处做，
-/// 不该在这一层引入锁。
-#[derive(Clone, Default)]
-pub struct EventSink {
-    inner: Rc<RefCell<Captured>>,
-}
-
-#[derive(Default)]
-struct Captured {
-    replies: String,
-    title: Option<String>,
-    bell: bool,
-    clipboard_store: Option<String>,
-    clipboard_query: bool,
-    exited: bool,
-    child_exit: Option<i32>,
-    cursor_blinking_changed: bool,
-}
-
-impl EventSink {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 取出并清空本次累积的应答字节（DA / DECRQM / DSR 等）。
-    pub fn take_replies(&self) -> String {
-        std::mem::take(&mut self.inner.borrow_mut().replies)
-    }
-
-    pub fn title(&self) -> Option<String> {
-        self.inner.borrow().title.clone()
-    }
-
-    pub fn take_bell(&self) -> bool {
-        std::mem::take(&mut self.inner.borrow_mut().bell)
-    }
-
-    pub fn take_clipboard_store(&self) -> Option<String> {
-        self.inner.borrow_mut().clipboard_store.take()
-    }
-
-    pub fn take_clipboard_query(&self) -> bool {
-        std::mem::take(&mut self.inner.borrow_mut().clipboard_query)
-    }
-
-    pub fn exited(&self) -> bool {
-        self.inner.borrow().exited
-    }
-
-    pub fn child_exit(&self) -> Option<i32> {
-        self.inner.borrow().child_exit
-    }
-
-    pub fn cursor_blinking_changed(&self) -> bool {
-        std::mem::take(&mut self.inner.borrow_mut().cursor_blinking_changed)
-    }
-}
-
-impl EventListener for EventSink {
-    fn send_event(&self, event: Event) {
-        let mut c = self.inner.borrow_mut();
-        match event {
-            Event::PtyWrite(text) => c.replies.push_str(&text),
-            Event::Title(title) => c.title = Some(title),
-            Event::ResetTitle => c.title = None,
-            Event::Bell => c.bell = true,
-            Event::ClipboardStore(_, text) => c.clipboard_store = Some(text),
-            Event::ClipboardLoad(..) => c.clipboard_query = true,
-            Event::Exit => c.exited = true,
-            Event::ChildExit(status) => {
-                c.child_exit = Some(status.code().unwrap_or(-1));
-            },
-            Event::CursorBlinkingChange => c.cursor_blinking_changed = true,
-            // 其余（MouseCursorDirty / Wakeup / ColorRequest / TextAreaSizeRequest）
-            // 是 UI 侧提示或需要宿主选择内容后再写回，本层不消费。
-            _ => {},
-        }
-    }
-}
+pub mod semantics;
+pub use semantics::{RowEntry, RowMeta, RowRole};
 
 /// 屏幕尺寸：实现上游 `Dimensions`。
 #[derive(Clone, Copy, Debug)]
@@ -138,75 +55,14 @@ impl Dimensions for ScreenSize {
     }
 }
 
-/// 光标形状（与 `term-core::grid::CursorShape` 对齐的值类型）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CursorKind {
-    Block,
-    Underline,
-    Beam,
-    HollowBlock,
-    Hidden,
-}
+pub mod mapping;
+pub mod event;
+pub use event::EventSink;
+pub mod snapshot;
+pub mod modes;
+pub mod view;
+pub use snapshot::{CellColour, CellSnap, CursorKind, RowSnap, Snapshot};
 
-/// 颜色（与 `term-core::grid::Colour` 对齐的值类型）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CellColour {
-    Default,
-    Indexed(u8),
-    Rgb(u8, u8, u8),
-}
-
-/// 单元格属性位，**位序与 `term-core::grid::Attrs` 严格一致**。
-///
-/// 这不是审美选择：双内核对照测试要逐位比较两边的 `attrs`，位序一旦不同，
-/// 同一组 SGR 会在两边算出不同整数，测试就变成在报「位序不一致」而不是
-/// 「语义不一致」——那是最难排查的一类假失败。
-pub const ATTR_BOLD: u16 = 1 << 0;
-pub const ATTR_DIM: u16 = 1 << 1;
-pub const ATTR_ITALIC: u16 = 1 << 2;
-pub const ATTR_UNDERLINE: u16 = 1 << 3;
-/// `Attrs::BLINK` 在 term-core 里占位；上游 `Flags` 无对应位（不支持闪烁），
-/// 因此本适配器永不置位——保留常量只为让位序对齐一目了然。
-pub const ATTR_BLINK: u16 = 1 << 4;
-pub const ATTR_INVERSE: u16 = 1 << 5;
-pub const ATTR_HIDDEN: u16 = 1 << 6;
-pub const ATTR_STRIKE: u16 = 1 << 7;
-
-/// 单格快照。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CellSnap {
-    pub ch: char,
-    pub fg: CellColour,
-    pub bg: CellColour,
-    pub attrs: u16,
-    pub wide: bool,
-    /// 该格右侧软折（本行末 cell 的下一个字符在同一逻辑行内）。
-    pub wrapline: bool,
-}
-
-/// 行快照。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RowSnap {
-    pub cells: Vec<CellSnap>,
-}
-
-/// 整屏快照（可见区 + 光标 + 模式）。
-#[derive(Clone, Debug)]
-pub struct Snapshot {
-    pub cols: usize,
-    pub rows: usize,
-    pub history: usize,
-    pub cursor_row: usize,
-    pub cursor_col: usize,
-    pub cursor_kind: CursorKind,
-    pub cursor_visible: bool,
-    pub alt_screen: bool,
-    pub title: Option<String>,
-    /// 从可见区顶部起的行；`Vec` 长度 == rows。
-    pub lines: Vec<RowSnap>,
-    /// 可见区左侧对应的绝对行号（`display_offset` 为 0 时为 0）。
-    pub display_offset: usize,
-}
 
 /// 屏幕适配器：持有上游 `Term` 与解析器。
 pub struct Screen {
@@ -216,8 +72,37 @@ pub struct Screen {
     size: ScreenSize,
     /// OSC 133 前置解析器：旁路观察，不改字节流。
     osc133: Osc133,
-    /// 已识别的命令块标记（按识别顺序）。UI 的折叠头 / 提示符符号列读它。
+    /// 已识别的命令块标记（按识别顺序，**相对行号**）。
+    /// 语义层用 `meta`，这里保留是给「只关心有无标记」的轻量调用方。
     marks: Vec<MarkAt>,
+    /// 主屏的绝对行号侧表。
+    meta_primary: RowMeta,
+    /// 备用屏的绝对行号侧表。
+    ///
+    /// **必须与主屏分开**：上游切 alt screen 时交换 `grid` 与 `inactive_grid`，
+    /// 两块屏幕的内容本来就不一样。若共用一张侧表，vim 全屏时的行号/时间戳
+    /// 会写到主屏的行上，退出 vim 后整列都是串的。
+    meta_alt: RowMeta,
+    /// 当前是否在用备用屏那张表。
+    meta_is_alt: bool,
+    /// 上一批字节结束时的光标绝对行（用于圈定「本批可能写过的行」）。
+    last_cursor_abs: Option<i64>,
+    /// 累计喂入的字节数（状态栏 "Bytes received"）。
+    received: u64,
+    /// 自动换行开关（DECAWM 的宿主侧镜像，实际状态在上游 `TermMode`）。
+    autowrap: bool,
+    /// 应用光标键（DECSET 1）的宿主侧镜像。
+    app_cursor_keys: bool,
+    /// 应用小键盘（DECNKM）的宿主侧镜像。
+    app_keypad_keys: bool,
+    /// 声明的终端类型。只作记录，不改变解析行为（见 `set_term_type`）。
+    term_type: TerminalType,
+    /// 待施加的批次时间戳（宿主 `stamp_row` 设置，`feed` 消费）。
+    ///
+    /// 不消费即清除是**刻意**的：自研内核的 `stamp_row` 同样会把时刻留在
+    /// `now` 里供后续行沿用（`vt.rs:517` 的 `touch_row`）。一次喂进来的多行
+    /// 输出属于同一批到达，理应共享同一个时刻，否则时间列会出现锯齿。
+    pending_time: Option<u64>,
 }
 
 impl Screen {
@@ -226,6 +111,9 @@ impl Screen {
         let size = ScreenSize::new(cols, rows, history);
         let config = Config { scrolling_history: history, ..Config::default() };
         let term = Term::new(config, &size, sink.clone());
+        let mut meta = RowMeta::new();
+        // 冷启动先铺满可见区：UI 第一帧就要有行号列，不能等到第一次输出来。
+        meta.sync(0, rows, None);
         Self {
             term,
             parser: Processor::new(),
@@ -233,19 +121,51 @@ impl Screen {
             size,
             osc133: Osc133::new(),
             marks: Vec::new(),
+            meta_primary: meta,
+            meta_alt: RowMeta::new(),
+            meta_is_alt: false,
+            // 初始锚点必须是 0（光标起始行），不能留 `None`：
+            // 首批字节可能一次写穿十几行，若只从「新增尾部行」开始判定，
+            // 中间那些行既不是新增、又没被光标区间覆盖，软折标记就全丢了。
+            last_cursor_abs: Some(0),
+            received: 0,
+            autowrap: true,
+            app_cursor_keys: false,
+            app_keypad_keys: false,
+            term_type: TerminalType::Xterm256,
+            pending_time: None,
         }
     }
 
-    /// 喂字节。
+    /// 设置下一批字节的到达时刻（宿主在 `feed` 之前调用）。
+    ///
+    /// 与自研内核 `stamp_row` 同义：时刻留在槽里，后续批次沿用，直到宿主
+    /// 再次设置。这样「一次喂进来的多行」共享同一时刻，不会出现时间列锯齿。
+    pub fn set_pending_time(&mut self, epoch_secs: u64) {
+        self.pending_time = Some(epoch_secs);
+    }
+
+    /// 喂字节（不带时间戳；夹具与单测用）。
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.feed_with_time(bytes, self.pending_time);
+    }
+
+    /// 喂字节并为本批新产生的行打时间戳。
+    ///
+    /// `now` 是**整批共用**的一个时刻，不是每行一次。上游一万行输出若每行
+    /// 取一次钟，就是一万次系统调用；按批取时误差在毫秒级，装订线上根本
+    /// 看不出差别，却把开销从 O(行) 降到 O(批)。
     ///
     /// 先让 OSC 133 前置解析器旁听（**不改字节流**），再按标记偏移把同一段输入
     /// 分段推进给上游。分段而不是整段推进，是为了让每条标记的锚点取到
     /// 「它出现那一刻」的光标行——整段推进后光标可能已被若干 `\r\n` 推走。
     /// 字节顺序与原始输入完全一致，因此显示结果不受影响。
-    pub fn feed(&mut self, bytes: &[u8]) {
+    pub fn feed_with_time(&mut self, bytes: &[u8], now: Option<u64>) {
+        self.received += bytes.len() as u64;
         let hits = self.osc133.scan(bytes);
         if hits.is_empty() {
             self.parser.advance(&mut self.term, bytes);
+            self.sync_meta(now);
             return;
         }
 
@@ -256,11 +176,132 @@ impl Screen {
                 self.parser.advance(&mut self.term, &bytes[prev..off]);
                 prev = off;
             }
+            // 先让侧表追上「此刻」的 Grid 尺寸，再换算绝对行号：
+            // 这一步之前若发生过裁剪，base 还没推进，标记会算到错误的号上。
+            self.sync_meta(now);
             let line = self.term.grid().cursor.point.line.0;
+            self.meta_mut().note_mark(hit.mark, line);
             self.marks.push(MarkAt { mark: hit.mark, grid_line: line });
         }
         if prev < bytes.len() {
             self.parser.advance(&mut self.term, &bytes[prev..]);
+        }
+        self.sync_meta(now);
+    }
+
+    /// 把语义侧表对齐到当前 Grid 状态，并对新增行打时间戳、做软折判定。
+    ///
+    /// 三件事的顺序不能换：
+    /// 1. 先切表（若这批字节切了 alt screen，后面的行号都要算到新表上）；
+    /// 2. 再同步行数（裁剪 / 追加）；
+    /// 3. 最后给**有内容的**新增行打时间戳。空行不打——`rows` 里绝大多数
+    ///    格子还没被写过，一律盖时间会让时间列变成「整屏都有时间」。
+    fn sync_meta(&mut self, now: Option<u64>) {
+        self.switch_meta_side();
+
+        let history = self.term.grid().history_size();
+        let rows = self.term.screen_lines();
+        let from = if self.meta().is_empty() { i64::MIN } else { self.meta().newest() + 1 };
+
+        // `now` 不传给 sync：时间戳由下面按内容补，见 `fit_tail` 的注释。
+        self.meta_mut().sync(history, rows, None);
+
+        // 扫描窗口 = 「本次新增的尾部行」 ∪ 「光标可能走过的区间」。
+        //
+        // 只用新增行是不够的：往**已有行**里写字（回显、`CSI H` 定位后重绘）
+        // 不产生新行，此时窗口是空的，那一行就永远没有时间戳——界面上就是
+        // 「有内容但没有时间」。光标区间补上这一段。
+        let base = self.meta().base();
+        let newest = self.meta().newest();
+        let cursor_abs = Some(self.meta().abs_of(self.term.grid().cursor.point.line.0, history));
+        let mut lo = from.max(base);
+        let mut hi = newest;
+        if let Some(c) = cursor_abs {
+            lo = lo.min(c.max(base));
+            hi = hi.max(c);
+        }
+        if let Some(p) = self.last_cursor_abs {
+            lo = lo.min(p.max(base));
+            hi = hi.max(p);
+        }
+        hi = hi.min(newest);
+        lo = lo.max(base);
+
+        for abs in lo..=hi {
+            if now.is_some() && self.row_has_content(abs, history) {
+                if let Some(t) = now {
+                    self.meta_mut().stamp(abs, t);
+                }
+            }
+            if self.row_continues(abs, history) {
+                self.meta_mut().set_wrap(abs);
+            }
+        }
+        self.last_cursor_abs = cursor_abs;
+    }
+
+    /// 该绝对行是否有可打印内容（判定「这一行真的被写过」）。
+    fn row_has_content(&self, abs_row: i64, history: usize) -> bool {
+        let grid = self.term.grid();
+        let line0 = self.meta().line0_of(abs_row, history);
+        if line0 < grid.topmost_line().0 || line0 > grid.bottommost_line().0 {
+            return false;
+        }
+        let cols = self.term.columns();
+        let line = Line(line0);
+        (0..cols).any(|c| grid[Point::new(line, Column(c))].c != ' ')
+    }
+
+    /// 判断绝对行 `abs_row` 是否是上一条逻辑行的软折续行。
+    ///
+    /// 判据与复制口径同源：**上一行最后一个 cell 带 `WRAPLINE`**，说明下一行
+    /// 是同一条逻辑行的延续。用 cell 标志而不是「行宽是否写满」，因为写满
+    /// 恰好换行的那一行不带该标志。
+    fn row_continues(&self, abs_row: i64, history: usize) -> bool {
+        let grid = self.term.grid();
+        let line0 = self.meta().line0_of(abs_row, history);
+        if line0 <= grid.topmost_line().0 {
+            return false;
+        }
+        let cols = self.term.columns();
+        if cols == 0 {
+            return false;
+        }
+        let prev = &grid[Point::new(Line(line0 - 1), Column(cols - 1))];
+        prev.flags.contains(Flags::WRAPLINE)
+    }
+
+    /// resize 后全量重建软折表。
+    ///
+    /// reflow 会重新拼/拆行，旧的 `WRAPLINE` 集合整体失效；增量判定只能覆盖
+    /// 新增的尾部行，所以这里必须扫一遍全部行。代价是 O(行数)——但 resize 时
+    /// 上游 `Grid::resize` 本身也是 O(行数)，同量级。
+    fn rebuild_wraps(&mut self) {
+        let grid = self.term.grid();
+        let history = grid.history_size();
+        let rows = self.term.screen_lines();
+        let top = grid.topmost_line().0;
+        let cols = self.term.columns();
+        if cols == 0 {
+            return;
+        }
+        // 先把「哪些行是续行」算成一张纯数据表，再写回侧表——否则
+        // `grid` 的不可变借用与 `meta_mut()` 的可变借用会打架。
+        let mut continuations: Vec<i32> = Vec::new();
+        for line0 in top..rows as i32 {
+            if line0 <= top {
+                continue;
+            }
+            let prev = &grid[Point::new(Line(line0 - 1), Column(cols - 1))];
+            if prev.flags.contains(Flags::WRAPLINE) {
+                continuations.push(line0);
+            }
+        }
+        let meta = self.meta_mut();
+        meta.clear_wraps();
+        for line0 in continuations {
+            let abs_row = meta.abs_of(line0, history);
+            meta.set_wrap(abs_row);
         }
     }
 
@@ -277,6 +318,53 @@ impl Screen {
     pub fn resize(&mut self, cols: usize, rows: usize) {
         self.size = ScreenSize::new(cols, rows, self.size.history);
         self.term.resize(self.size);
+        // reflow 走**专用入口**：它让 `history` 变大，但那是旧行被拆开上溢，
+        // 不是新输出。用 `sync` 会把整列绝对行号漂成负数。
+        let history = self.term.grid().history_size();
+        let rows_now = self.term.screen_lines();
+        self.meta_mut().sync_reflow(history, rows_now);
+        // reflow 后旧的 `WRAPLINE` 集合已不可信，全量重建。
+        self.rebuild_wraps();
+    }
+
+    /// 当前生效的那张语义表（主屏 / 备用屏）。
+    pub fn meta(&self) -> &RowMeta {
+        if self.meta_is_alt {
+            &self.meta_alt
+        } else {
+            &self.meta_primary
+        }
+    }
+
+    fn meta_mut(&mut self) -> &mut RowMeta {
+        if self.meta_is_alt {
+            &mut self.meta_alt
+        } else {
+            &mut self.meta_primary
+        }
+    }
+
+    /// 若屏幕在上一批字节里切换过，切到对应的语义表。
+    ///
+    /// 进入备用屏时清空那张表：上游进入 alt screen 会清屏，残留的旧行号
+    /// 会让第二次开 vim 时看到上一次的折叠头。切回主屏**不清**——主屏内容
+    /// 是原样恢复的（这正是 alt screen 的意义），语义表也该原样恢复。
+    fn switch_meta_side(&mut self) {
+        let alt = self.in_alt_screen();
+        if alt == self.meta_is_alt {
+            return;
+        }
+        if alt {
+            self.meta_alt.reset();
+            // 换了屏，上一批的行号不再属于这张表。
+            self.last_cursor_abs = None;
+        }
+        self.meta_is_alt = alt;
+    }
+
+    /// 累计喂入的字节数。
+    pub fn received(&self) -> u64 {
+        self.received
     }
 
     pub fn sink(&self) -> &EventSink {
@@ -312,56 +400,6 @@ impl Screen {
 
     pub fn cursor_col(&self) -> usize {
         self.term.grid().cursor.point.column.0
-    }
-
-    /// 整屏快照。`history` 只用于在快照里带上尺寸信息，不复制历史行。
-    pub fn snapshot(&self) -> Snapshot {
-        let grid = self.term.grid();
-        let cols = self.term.columns();
-        let rows = self.term.screen_lines();
-        let offset = grid.display_offset() as i32;
-
-        let mut lines = Vec::with_capacity(rows);
-        for r in 0..rows {
-            let line = Line(r as i32 - offset);
-            let mut cells = Vec::with_capacity(cols);
-            for c in 0..cols {
-                let cell = &grid[Point::new(line, Column(c))];
-                cells.push(CellSnap {
-                    // Tab 归一：上游 `put_tab` 会把跳过的第一个 cell 存成字面 `\t`
-                    // （`src/term/mod.rs:1378` `charsets[..].map('\t')`），其余位置留空格。
-                    // 这是**布局标记**而非可打印字符——它自身的渲染是空白，复制时由
-                    // `line_to_string` 重新展开为空格（同文件 588–602 的 `tab_mode` 分支）。
-                    // 快照是给渲染层直接画 `ch` 用的，若原样透出 `\t`，UI 会把它当字形画成
-                    // 一个方框。因此在此归一并空格：与自研内核的表示一致，也不影响复制。
-                    ch: if cell.c == '\t' { ' ' } else { cell.c },
-                    fg: map_colour(cell.fg, true),
-                    bg: map_colour(cell.bg, false),
-                    attrs: map_attrs(cell.flags),
-                    wide: cell.flags.contains(Flags::WIDE_CHAR),
-                    wrapline: cell.flags.contains(Flags::WRAPLINE),
-                });
-            }
-            lines.push(RowSnap { cells });
-        }
-
-        let style = self.term.cursor_style();
-        let visible = self.term.mode().contains(TermMode::SHOW_CURSOR)
-            && style.shape != CursorShape::Hidden;
-
-        Snapshot {
-            cols,
-            rows,
-            history: self.size.history,
-            cursor_row: self.cursor_visible_row(),
-            cursor_col: self.cursor_col(),
-            cursor_kind: map_cursor(style.shape),
-            cursor_visible: visible,
-            alt_screen: self.in_alt_screen(),
-            title: self.sink.title(),
-            lines,
-            display_offset: grid.display_offset(),
-        }
     }
 
     /// 可见区 + scrollback 的非空格字符总数。
@@ -434,69 +472,3 @@ impl Screen {
     }
 }
 
-fn map_cursor(shape: CursorShape) -> CursorKind {
-    match shape {
-        CursorShape::Block => CursorKind::Block,
-        CursorShape::Underline => CursorKind::Underline,
-        CursorShape::Beam => CursorKind::Beam,
-        CursorShape::HollowBlock => CursorKind::HollowBlock,
-        CursorShape::Hidden => CursorKind::Hidden,
-    }
-}
-
-/// 颜色映射。上游用 `Named(Foreground/Background)` 表示默认色，
-/// 其余 named 色按索引 0–15 折算，与 terminfo 的 16 色语义一致。
-fn map_colour(color: Color, is_fg: bool) -> CellColour {
-    match color {
-        Color::Spec(rgb) => CellColour::Rgb(rgb.r, rgb.g, rgb.b),
-        Color::Indexed(i) => CellColour::Indexed(i),
-        Color::Named(named) => match named {
-            NamedColor::Foreground | NamedColor::Background => CellColour::Default,
-            NamedColor::Cursor => CellColour::Default,
-            other => {
-                let idx = named_index(other, is_fg);
-                match idx {
-                    Some(i) => CellColour::Indexed(i),
-                    None => CellColour::Default,
-                }
-            },
-        },
-    }
-}
-
-/// `NamedColor` 的判别值：0–15 是标准/亮色，256+ 是语义色。
-fn named_index(color: NamedColor, _is_fg: bool) -> Option<u8> {
-    let raw = color as i32;
-    if (0..16).contains(&raw) {
-        u8::try_from(raw).ok()
-    } else {
-        None
-    }
-}
-
-/// 属性位映射。上游 `Flags` 含组合位（BOLD_ITALIC / DIM_BOLD），逐位判定。
-fn map_attrs(flags: Flags) -> u16 {
-    let mut bits = 0u16;
-    if flags.contains(Flags::INVERSE) {
-        bits |= ATTR_INVERSE;
-    }
-    if flags.contains(Flags::BOLD) {
-        bits |= ATTR_BOLD;
-    }
-    if flags.contains(Flags::ITALIC) {
-        bits |= ATTR_ITALIC;
-    }
-    if flags.intersects(Flags::ALL_UNDERLINES) {
-        bits |= ATTR_UNDERLINE;
-    }
-    if flags.contains(Flags::DIM) {
-        bits |= ATTR_DIM;
-    }
-    if flags.contains(Flags::HIDDEN) {
-        bits |= ATTR_HIDDEN;
-    }
-    if flags.contains(Flags::STRIKEOUT) {
-        bits |= ATTR_STRIKE;
-    }
-    bits
-}
