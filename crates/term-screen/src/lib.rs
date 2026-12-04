@@ -23,6 +23,9 @@ use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+pub mod osc133;
+pub use osc133::{MarkAt, MarkHit, Osc133, ShellMark};
+
 /// 单次喂字节过程中收集到的事件，转成值返回给调用方。
 ///
 /// 上游用 `EventListener::send_event(&self, Event)` 回调；`&self` 决定了内部
@@ -211,6 +214,10 @@ pub struct Screen {
     parser: Processor,
     sink: EventSink,
     size: ScreenSize,
+    /// OSC 133 前置解析器：旁路观察，不改字节流。
+    osc133: Osc133,
+    /// 已识别的命令块标记（按识别顺序）。UI 的折叠头 / 提示符符号列读它。
+    marks: Vec<MarkAt>,
 }
 
 impl Screen {
@@ -219,12 +226,52 @@ impl Screen {
         let size = ScreenSize::new(cols, rows, history);
         let config = Config { scrolling_history: history, ..Config::default() };
         let term = Term::new(config, &size, sink.clone());
-        Self { term, parser: Processor::new(), sink, size }
+        Self {
+            term,
+            parser: Processor::new(),
+            sink,
+            size,
+            osc133: Osc133::new(),
+            marks: Vec::new(),
+        }
     }
 
-    /// 喂字节。返回本次是否收到了「需要 UI 立即重绘」的事件。
+    /// 喂字节。
+    ///
+    /// 先让 OSC 133 前置解析器旁听（**不改字节流**），再按标记偏移把同一段输入
+    /// 分段推进给上游。分段而不是整段推进，是为了让每条标记的锚点取到
+    /// 「它出现那一刻」的光标行——整段推进后光标可能已被若干 `\r\n` 推走。
+    /// 字节顺序与原始输入完全一致，因此显示结果不受影响。
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut self.term, bytes);
+        let hits = self.osc133.scan(bytes);
+        if hits.is_empty() {
+            self.parser.advance(&mut self.term, bytes);
+            return;
+        }
+
+        let mut prev = 0usize;
+        for hit in hits {
+            let off = hit.offset.min(bytes.len()).max(prev);
+            if off > prev {
+                self.parser.advance(&mut self.term, &bytes[prev..off]);
+                prev = off;
+            }
+            let line = self.term.grid().cursor.point.line.0;
+            self.marks.push(MarkAt { mark: hit.mark, grid_line: line });
+        }
+        if prev < bytes.len() {
+            self.parser.advance(&mut self.term, &bytes[prev..]);
+        }
+    }
+
+    /// 已识别的 OSC 133 命令块标记。
+    pub fn marks(&self) -> &[MarkAt] {
+        &self.marks
+    }
+
+    /// 取走已识别的标记（供语义层消费后清空，避免无限增长）。
+    pub fn take_marks(&mut self) -> Vec<MarkAt> {
+        std::mem::take(&mut self.marks)
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
