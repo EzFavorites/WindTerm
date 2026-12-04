@@ -2,7 +2,7 @@
   "id": "cursor-shape-visibility",
   "title": "DECSCUSR 形状与 DECTCEM 可见性",
   "priority": "P1",
-  "rationale": "T6：产品决策是「用户配置优先于远端要求」，但 DECSCUSR 收到的形状仍要留在快照里（`cursor_kind`），否则切内核后这一路数据直接丢失，以后想支持「跟随应用」就没了依据。取值 0/1/2→块、3/4→下划线、5/6→竖线。**7..9（hollow block）上游未实现**，发了会被忽略并沿用上一次的形状——登记为债务，不影响本终端（形状取用户配置）。",
+  "rationale": "T6：产品决策是「用户配置优先于远端要求」，但 DECSCUSR 收到的形状仍要留在快照里（`cursor_kind`），否则切内核后这一路数据直接丢失，以后想支持「跟随应用」就没了依据。取值 0/1/2→块、3/4→下划线、5/6→竖线。**7..9 不是 xterm-ctlseqs / VT520 定义的参数**（规范只到 6），vte 按规范走 `unhandled!()` 丢弃并沿用上一次的形状——2026-12 逐层核实过：这不是上游缺形状，`CursorShape::HollowBlock` 枚举、`map_cursor` 分支、`caret.rs` 的描边绘制本仓都有，只是它仅由配置 `caretStyle=2` 到达，DECSCUSR 这条路到不了。完整证据与回归哨兵见 `crates/term-screen/tests/cursor_style.rs`。",
   "setup": {
     "term": "xterm-256color",
     "cols": 80,

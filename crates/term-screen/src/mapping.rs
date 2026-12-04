@@ -15,6 +15,16 @@ use crate::snapshot::{
     ATTR_ITALIC, ATTR_STRIKE, ATTR_UNDERLINE,
 };
 
+/// 上游光标形状 → 本仓 `CursorKind`。
+///
+/// 五个变体各有一条独立分支，**没有 wildcard 兜底**——上游将来加形状会编译失败，
+/// 这正是想要的（相比静默落到 `Block`）。
+///
+/// `HollowBlock` 的到达路径只有**配置**一条：`caretStyle = 2`（设置页「Rectangle」）
+/// 经 `config::caret_style_to_shape_blink` 映射而来。DECSCUSR（`CSI Ps SP q`）
+/// 到不了它——xterm-ctlseqs/VT520 只定义 `Ps = 0..6`，vte 对 7..9 走
+/// `_ => { unhandled!(); return; }`（合规的无害忽略）。边界与证据见
+/// `tests/cursor_style.rs` 的文件头，不要凭「枚举里有」推断它可达。
 pub(crate) fn map_cursor(shape: CursorShape) -> CursorKind {
     match shape {
         CursorShape::Block => CursorKind::Block,
