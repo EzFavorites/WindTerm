@@ -96,6 +96,16 @@ pub trait TermChannel: Send {
     /// 写回终端（键盘输入、设备应答）。
     fn write(&mut self, bytes: &[u8]);
     fn resize(&mut self, cols: usize, rows: usize);
+    /// 调整尺寸，并带上单 cell 的物理像素。
+    ///
+    /// 默认实现退化为 [`resize`](Self::resize)：绝大多数通道（串口、Telnet、
+    /// 测试替身）根本没有「格子」这个概念，强求它们实现一份空转没有意义。
+    /// 只有真正能把像素交出去的通道（本地 PTY 的 `TIOCSWINSZ`、SSH 的
+    /// `window-change`）才覆写它。
+    fn resize_pixels(&mut self, cols: usize, rows: usize, cell: crate::pixel::CellPixels) {
+        let _ = cell;
+        self.resize(cols, rows);
+    }
     /// 子进程刚退出时返回一次状态文本。
     fn poll(&mut self) -> Option<String>;
     fn finished(&self) -> bool;

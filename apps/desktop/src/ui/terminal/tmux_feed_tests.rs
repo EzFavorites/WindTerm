@@ -40,6 +40,7 @@ fn bare_tab() -> Tab {
         id: egui::Id::new("tmux_feed_test"),
         auth: None,
         input_line: term_core::input_line::InputLine::new(),
+            ime: crate::ui::terminal::ime::ImeOverlay::new(),
         last_input_at: std::cell::Cell::new(None),
         mode: term_runtime::prefs::DisplayMode::Text,
         hex: HexParams::default(),

@@ -5,9 +5,11 @@
 //! 线程喂字节，UI 读快照），跨线程同步应由调用方在边界处做，不该在这一层
 //! 引入锁。
 
-use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::vte::ansi::Rgb;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// 单次喂字节过程中收集到的事件，转成值返回给调用方。
 ///
@@ -34,7 +36,20 @@ struct Captured {
     exited: bool,
     child_exit: Option<i32>,
     cursor_blinking_changed: bool,
+    /// `OSC 4/10/11` 颜色查询：带 index 与上游给的格式化闭包。
+    ///
+    /// **不能当场应答**：应答内容取决于「本终端实际用什么颜色」，那是宿主
+    /// 的调色板，事件代理不该假装自己知道。收下来，由 `Screen::take_replies`
+    /// 用真实配色填。
+    color_requests: Vec<(usize, ColorFormatter)>,
+    /// `CSI 14t` 文本区像素尺寸查询：应答取决于 cell 像素，同样由宿主提供。
+    size_requests: Vec<SizeFormatter>,
 }
+
+/// `Event::ColorRequest` 携带的闭包类型。
+pub type ColorFormatter = Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>;
+/// `Event::TextAreaSizeRequest` 携带的闭包类型。
+pub type SizeFormatter = Arc<dyn Fn(WindowSize) -> String + Sync + Send + 'static>;
 
 impl EventSink {
     pub fn new() -> Self {
@@ -78,6 +93,16 @@ impl EventSink {
     pub fn cursor_blinking_changed(&self) -> bool {
         std::mem::take(&mut self.inner.borrow_mut().cursor_blinking_changed)
     }
+
+    /// 取走待应答的颜色查询。
+    pub fn take_color_requests(&self) -> Vec<(usize, ColorFormatter)> {
+        std::mem::take(&mut self.inner.borrow_mut().color_requests)
+    }
+
+    /// 取走待应答的文本区尺寸查询。
+    pub fn take_size_requests(&self) -> Vec<SizeFormatter> {
+        std::mem::take(&mut self.inner.borrow_mut().size_requests)
+    }
 }
 
 impl EventListener for EventSink {
@@ -98,8 +123,10 @@ impl EventListener for EventSink {
                 c.child_exit = Some(status.code().unwrap_or(-1));
             },
             Event::CursorBlinkingChange => c.cursor_blinking_changed = true,
-            // 其余（MouseCursorDirty / Wakeup / ColorRequest / TextAreaSizeRequest）
-            // 是 UI 侧提示或需要宿主选择内容后再写回，本层不消费。
+            // 这两支要宿主给内容（配色 / cell 像素）才能生成应答，先收着。
+            Event::ColorRequest(index, formatter) => c.color_requests.push((index, formatter)),
+            Event::TextAreaSizeRequest(formatter) => c.size_requests.push(formatter),
+            // 其余（MouseCursorDirty / Wakeup）是 UI 侧提示，本层不消费。
             _ => {},
         }
     }

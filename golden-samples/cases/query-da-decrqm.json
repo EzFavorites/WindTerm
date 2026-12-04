@@ -1,0 +1,59 @@
+{
+  "id": "query-da-decrqm",
+  "title": "DA / DSR / CPR / DECRQM / 尺寸查询应答",
+  "priority": "P1",
+  "rationale": "S3：查询应答的失败形态是静默降级——程序收不到应答就退回 16 色、退回按字符排版，屏幕上不报错，只「看起来不太对」。已实测过的四条字节写死；DA2 带版本串、`CSI 14t` 依赖宿主像素，二者登记为待捕获，不伪造。",
+  "setup": {
+    "term": "xterm-256color",
+    "cols": 80,
+    "rows": 24,
+    "history_size": 1000
+  },
+  "actions": [
+    {
+      "type": "feed",
+      "bytes": "\u001b[c"
+    },
+    {
+      "type": "feed",
+      "bytes": "\u001b[5n"
+    },
+    {
+      "type": "feed",
+      "bytes": "\u001b[?1$p"
+    },
+    {
+      "type": "feed",
+      "bytes": "\u001b[18t"
+    },
+    {
+      "type": "feed",
+      "bytes": "\u001b[10;20H"
+    },
+    {
+      "type": "feed",
+      "bytes": "\u001b[6n"
+    }
+  ],
+  "expect": {
+    "pty_writes": [
+      "\u001b[?6c",
+      "\u001b[0n",
+      "\u001b[?1;2$y",
+      "\u001b[8;24;80t",
+      "\u001b[10;20R"
+    ],
+    "pending_upstream_capture": [
+      "da2_reply",
+      "csi14t_reply",
+      "ocolor_reply"
+    ],
+    "assertions": [
+      {
+        "op": "pty_write_count_at_least",
+        "n": 5
+      }
+    ]
+  },
+  "schema": "windterm-golden/1"
+}

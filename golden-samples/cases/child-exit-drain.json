@@ -1,0 +1,278 @@
+{
+  "id": "child-exit-drain",
+  "title": "chunk 边界与子进程退出后尾部输出不丢",
+  "priority": "P0",
+  "rationale": "06 号文档 U2：子进程退出瞬间的最后一屏最容易丢——要么读循环先看到 EOF、要么 chunk 尾巴被当成半条序列丢掉。夹具按 64 字节硬切喂入，再核对字符总数与末屏内容，任何「吃字节」的实现都会立刻红。",
+  "setup": {
+    "term": "xterm-256color",
+    "cols": 80,
+    "rows": 24,
+    "history_size": 1000
+  },
+  "actions": [
+    {
+      "type": "feed",
+      "bytes": "line-000\r\nline-001\r\nline-002\r\nline-003\r\nline-004\r\nline-005\r\nline"
+    },
+    {
+      "type": "feed",
+      "bytes": "-006\r\nline-007\r\nline-008\r\nline-009\r\nline-010\r\nline-011\r\nline-012"
+    },
+    {
+      "type": "feed",
+      "bytes": "\r\nline-013\r\nline-014\r\nline-015\r\nline-016\r\nline-017\r\nline-018\r\nli"
+    },
+    {
+      "type": "feed",
+      "bytes": "ne-019\r\nline-020\r\nline-021\r\nline-022\r\nline-023\r\nline-024\r\nline-0"
+    },
+    {
+      "type": "feed",
+      "bytes": "25\r\nline-026\r\nline-027\r\nline-028\r\nline-029\r\nline-030\r\nline-031\r\n"
+    },
+    {
+      "type": "feed",
+      "bytes": "line-032\r\nline-033\r\nline-034\r\nline-035\r\nline-036\r\nline-037\r\nline"
+    },
+    {
+      "type": "feed",
+      "bytes": "-038\r\nline-039\r\nline-040\r\nline-041\r\nline-042\r\nline-043\r\nline-044"
+    },
+    {
+      "type": "feed",
+      "bytes": "\r\nline-045\r\nline-046\r\nline-047\r\nline-048\r\nline-049\r\nline-050\r\nli"
+    },
+    {
+      "type": "feed",
+      "bytes": "ne-051\r\nline-052\r\nline-053\r\nline-054\r\nline-055\r\nline-056\r\nline-0"
+    },
+    {
+      "type": "feed",
+      "bytes": "57\r\nline-058\r\nline-059\r\nline-060\r\nline-061\r\nline-062\r\nline-063\r\n"
+    },
+    {
+      "type": "feed",
+      "bytes": "line-064\r\nline-065\r\nline-066\r\nline-067\r\nline-068\r\nline-069\r\nline"
+    },
+    {
+      "type": "feed",
+      "bytes": "-070\r\nline-071\r\nline-072\r\nline-073\r\nline-074\r\nline-075\r\nline-076"
+    },
+    {
+      "type": "feed",
+      "bytes": "\r\nline-077\r\nline-078\r\nline-079\r\nline-080\r\nline-081\r\nline-082\r\nli"
+    },
+    {
+      "type": "feed",
+      "bytes": "ne-083\r\nline-084\r\nline-085\r\nline-086\r\nline-087\r\nline-088\r\nline-0"
+    },
+    {
+      "type": "feed",
+      "bytes": "89\r\nline-090\r\nline-091\r\nline-092\r\nline-093\r\nline-094\r\nline-095\r\n"
+    },
+    {
+      "type": "feed",
+      "bytes": "line-096\r\nline-097\r\nline-098\r\nline-099\r\nline-100\r\nline-101\r\nline"
+    },
+    {
+      "type": "feed",
+      "bytes": "-102\r\nline-103\r\nline-104\r\nline-105\r\nline-106\r\nline-107\r\nline-108"
+    },
+    {
+      "type": "feed",
+      "bytes": "\r\nline-109\r\nline-110\r\nline-111\r\nline-112\r\nline-113\r\nline-114\r\nli"
+    },
+    {
+      "type": "feed",
+      "bytes": "ne-115\r\nline-116\r\nline-117\r\nline-118\r\nline-119\r\nline-120\r\nline-1"
+    },
+    {
+      "type": "feed",
+      "bytes": "21\r\nline-122\r\nline-123\r\nline-124\r\nline-125\r\nline-126\r\nline-127\r\n"
+    },
+    {
+      "type": "feed",
+      "bytes": "line-128\r\nline-129\r\nline-130\r\nline-131\r\nline-132\r\nline-133\r\nline"
+    },
+    {
+      "type": "feed",
+      "bytes": "-134\r\nline-135\r\nline-136\r\nline-137\r\nline-138\r\nline-139\r\nline-140"
+    },
+    {
+      "type": "feed",
+      "bytes": "\r\nline-141\r\nline-142\r\nline-143\r\nline-144\r\nline-145\r\nline-146\r\nli"
+    },
+    {
+      "type": "feed",
+      "bytes": "ne-147\r\nline-148\r\nline-149\r\nline-150\r\nline-151\r\nline-152\r\nline-1"
+    },
+    {
+      "type": "feed",
+      "bytes": "53\r\nline-154\r\nline-155\r\nline-156\r\nline-157\r\nline-158\r\nline-159\r\n"
+    },
+    {
+      "type": "feed",
+      "bytes": "line-160\r\nline-161\r\nline-162\r\nline-163\r\nline-164\r\nline-165\r\nline"
+    },
+    {
+      "type": "feed",
+      "bytes": "-166\r\nline-167\r\nline-168\r\nline-169\r\nline-170\r\nline-171\r\nline-172"
+    },
+    {
+      "type": "feed",
+      "bytes": "\r\nline-173\r\nline-174\r\nline-175\r\nline-176\r\nline-177\r\nline-178\r\nli"
+    },
+    {
+      "type": "feed",
+      "bytes": "ne-179\r\nline-180\r\nline-181\r\nline-182\r\nline-183\r\nline-184\r\nline-1"
+    },
+    {
+      "type": "feed",
+      "bytes": "85\r\nline-186\r\nline-187\r\nline-188\r\nline-189\r\nline-190\r\nline-191\r\n"
+    },
+    {
+      "type": "feed",
+      "bytes": "line-192\r\nline-193\r\nline-194\r\nline-195\r\nline-196\r\nline-197\r\nline"
+    },
+    {
+      "type": "feed",
+      "bytes": "-198\r\nline-199\r\n"
+    }
+  ],
+  "expect": {
+    "visible_lines": [
+      {
+        "row": 0,
+        "text": "line-177",
+        "wrap": false
+      },
+      {
+        "row": 1,
+        "text": "line-178",
+        "wrap": false
+      },
+      {
+        "row": 2,
+        "text": "line-179",
+        "wrap": false
+      },
+      {
+        "row": 3,
+        "text": "line-180",
+        "wrap": false
+      },
+      {
+        "row": 4,
+        "text": "line-181",
+        "wrap": false
+      },
+      {
+        "row": 5,
+        "text": "line-182",
+        "wrap": false
+      },
+      {
+        "row": 6,
+        "text": "line-183",
+        "wrap": false
+      },
+      {
+        "row": 7,
+        "text": "line-184",
+        "wrap": false
+      },
+      {
+        "row": 8,
+        "text": "line-185",
+        "wrap": false
+      },
+      {
+        "row": 9,
+        "text": "line-186",
+        "wrap": false
+      },
+      {
+        "row": 10,
+        "text": "line-187",
+        "wrap": false
+      },
+      {
+        "row": 11,
+        "text": "line-188",
+        "wrap": false
+      },
+      {
+        "row": 12,
+        "text": "line-189",
+        "wrap": false
+      },
+      {
+        "row": 13,
+        "text": "line-190",
+        "wrap": false
+      },
+      {
+        "row": 14,
+        "text": "line-191",
+        "wrap": false
+      },
+      {
+        "row": 15,
+        "text": "line-192",
+        "wrap": false
+      },
+      {
+        "row": 16,
+        "text": "line-193",
+        "wrap": false
+      },
+      {
+        "row": 17,
+        "text": "line-194",
+        "wrap": false
+      },
+      {
+        "row": 18,
+        "text": "line-195",
+        "wrap": false
+      },
+      {
+        "row": 19,
+        "text": "line-196",
+        "wrap": false
+      },
+      {
+        "row": 20,
+        "text": "line-197",
+        "wrap": false
+      },
+      {
+        "row": 21,
+        "text": "line-198",
+        "wrap": false
+      },
+      {
+        "row": 22,
+        "text": "line-199",
+        "wrap": false
+      },
+      {
+        "row": 23,
+        "text": "",
+        "wrap": false
+      }
+    ],
+    "cursor": {
+      "line": 23,
+      "col": 0
+    },
+    "display_offset": 0,
+    "content_chars": 1600,
+    "assertions": [
+      {
+        "op": "abs_row_align"
+      }
+    ]
+  },
+  "schema": "windterm-golden/1"
+}

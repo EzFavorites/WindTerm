@@ -72,6 +72,9 @@ impl TermChannel for LocalPty {
     fn resize(&mut self, cols: usize, rows: usize) {
         self.inner.resize(cols, rows)
     }
+    fn resize_pixels(&mut self, cols: usize, rows: usize, cell: term_core::pixel::CellPixels) {
+        self.inner.resize_px(cols, rows, cell)
+    }
     fn poll(&mut self) -> Option<String> {
         self.inner.poll()
     }
@@ -95,6 +98,9 @@ impl TermChannel for ExternalProc {
     }
     fn resize(&mut self, cols: usize, rows: usize) {
         self.inner.resize(cols, rows)
+    }
+    fn resize_pixels(&mut self, cols: usize, rows: usize, cell: term_core::pixel::CellPixels) {
+        self.inner.resize_px(cols, rows, cell)
     }
     fn poll(&mut self) -> Option<String> {
         self.inner.poll()

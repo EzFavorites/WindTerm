@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn kernel_stamps_reach_the_margin_as_text() {
         // 写时刻 → 快照带出 → 真画一帧：三跳一条断言钉住，任何一跳断了都红。
-        let mut vt = term_core::vt::Terminal::new(20, 4, 100);
+        let mut vt = term_io::kernel::UpstreamKernel::with_size(20, 4, 100);
         vt.stamp_row(3_723);
         vt.process(b"first\r\n");
         vt.stamp_row(3_724);
@@ -476,7 +476,7 @@ mod tests {
 
         // 原版实拍定稿：软折续段时间戳照常、行号画 `-`、符号列全空（无 `~` /
         // 无连接线）；未结束行尾画青色折返箭头，真换行行尾空白。
-        let mut v = term_core::vt::Terminal::new(80, 4, 100);
+        let mut v = term_io::kernel::UpstreamKernel::with_size(80, 4, 100);
         v.stamp_row(3_723);
         v.process(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n");
         v.stamp_row(3_724);
@@ -650,5 +650,43 @@ mod tests {
         // Ctrl：无折 → 全折，有折 → 全展开。
         assert_eq!(fold_cmd_for_modifiers(ctrl, true, abs), FoldCmd::FoldAll);
         assert_eq!(fold_cmd_for_modifiers(ctrl, false, abs), FoldCmd::UnfoldAll);
+    }
+
+    #[test]
+    fn hard_wrap_continuations_get_dash_when_soft_wrap_is_off() {
+        // 软折关掉时内核仍按 cols 硬折，`wraps` 表照记每个续段。边栏必须只在
+        // **逻辑行首行**发数字行号、续行一律画 `-`——否则「软折关」会让一条长行
+        // 冒出 13 个独立行号。这条从已失效的 `margin_tests.rs` 里救回来（那份
+        // 外挂文件早已没有任何 `mod` 声明，从未被编译过）。
+        let mut v = term_io::kernel::UpstreamKernel::with_size(40, 20, 100);
+        v.stamp_row(3_723);
+        let mut line = b"echo ".to_vec();
+        line.extend(std::iter::repeat_n(b'a', 500));
+        line.push(b'\n');
+        v.process(&line);
+        let s = v.snapshot(1);
+        // 505 字节 / 40 列 = 13 行 → 12 条续行（行号 1..=12，第 0 行是首段）。
+        assert_eq!(s.wraps, (1..=12).collect::<Vec<i64>>(), "内核按 40 列硬折出 13 行");
+        let img = s.to_screen_image();
+        let m = MarginState::default();
+        let met = MarginMetrics::new(&m, 10.0, s.rows as i64 - 1);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0))),
+            ..Default::default()
+        };
+        let font = egui::FontId::proportional(14.0);
+        // 预热一帧：egui 首帧量不到字体度量，直接断言会拿到空字形。
+        let _warm = ctx_run_margin(&img, &s, &m, &met, &font, raw.clone(), term_app::wrap::WrapConfig::char_default(false));
+        let out = ctx_run_margin(&img, &s, &m, &met, &font, raw, term_app::wrap::WrapConfig::char_default(false));
+        let texts: Vec<String> = out.shapes.iter().filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        }).collect();
+        let nums: Vec<&String> = texts.iter()
+            .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))
+            .collect();
+        assert_eq!(nums, vec!["1"], "只有逻辑行首行显示数字行号");
+        assert_eq!(texts.iter().filter(|t| t.as_str() == "-").count(), 12, "12 个硬折续行一律画 `-`");
+        assert!(!texts.iter().any(|t| t == "~"), "续行不再画 `~`");
     }
 }

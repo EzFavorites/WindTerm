@@ -34,7 +34,6 @@ use term_core::session_runtime::{
     Cancel, ClipboardRequest, ExitKind, FacetKind, OutputReader, Session, SessionState, WaitError,
     WaitMatch, WaitRegistration,
 };
-use crate::kernel::Kernel;
 use term_core::keys::KeyPolicy;
 use term_core::session::{Protocol, SessionConfig};
 use std::path::PathBuf;
@@ -62,7 +61,8 @@ enum Command {
     Write(Vec<u8>),
     /// UI 批准 `OSC 52` 读取后回送的剪贴板文本；VT 负责编码成应答写回 PTY。
     ClipboardAnswer(String),
-    Resize(usize, usize),
+    /// `cols / rows / 单 cell 物理像素`。像素为 `UNKNOWN` 时 PTY 侧写 0。
+    Resize(usize, usize, term_core::pixel::CellPixels),
     Clear,
     /// 只丢历史（屏幕留着）。与 `Clear` 分开：兼容终端把「清屏 / 清历史 / 两者都清」
     /// 做成三条菜单，语义不同。
@@ -261,7 +261,12 @@ pub struct SupervisorHandle {
     pub log: LogStatus,
     /// 本帧累积的 `OSC 52` 请求，UI 取走后按会话策略处理。
     clipboard_requests: Vec<ClipboardRequest>,
-    last_size: (usize, usize),
+    /// 布局去重键：行列 + 单 cell 像素。
+    ///
+    /// 像素必须进这个键：DPI 从 1x 换到 2x 时行列可以不变（字号是逻辑点），
+    /// 但物理像素翻倍。只看行列就永远不会重发，PTY 的 `ws_xpixel` 与内核的
+    /// `CSI 14t` 应答会一直停在旧值。
+    last_size: (usize, usize, term_core::pixel::CellPixels),
     /// 退出原因的最后落点（与监管者线程共享）。
     ///
     /// 为什么不能只用线程里的局部变量：进程退出后监管者线程**会结束**，
@@ -367,11 +372,22 @@ impl SupervisorHandle {
     /// （两者都不需要重试）；`false` = 发送失败，`last_size` **未更新**，
     /// 下一帧会再试。
     pub fn resize(&mut self, cols: usize, rows: usize) -> bool {
-        if self.last_size != (cols, rows) {
-            if !self.send_resize(cols, rows) {
+        // 沿用上一次已知的像素：调用方没有更好的来源时不该把像素"清成未知"。
+        self.resize_pixels(cols, rows, self.last_size.2)
+    }
+
+    /// 带像素的去重下发。像素参与去重键，理由见 `last_size` 的注释。
+    pub fn resize_pixels(
+        &mut self,
+        cols: usize,
+        rows: usize,
+        cell: term_core::pixel::CellPixels,
+    ) -> bool {
+        if self.last_size != (cols, rows, cell) {
+            if !self.send_resize_pixels(cols, rows, cell) {
                 return false;
             }
-            self.last_size = (cols, rows);
+            self.last_size = (cols, rows, cell);
         }
         true
     }
@@ -379,7 +395,17 @@ impl SupervisorHandle {
     /// 不去重的直发（`Session::resize` 的 `&self` 路径用；去重由调用方做）。
     /// 返回是否真正送进监管线程邮箱。
     pub fn send_resize(&self, cols: usize, rows: usize) -> bool {
-        self.try_send_cmd(Command::Resize(cols, rows))
+        self.send_resize_pixels(cols, rows, self.last_size.2)
+    }
+
+    /// 同上，带像素。
+    pub fn send_resize_pixels(
+        &self,
+        cols: usize,
+        rows: usize,
+        cell: term_core::pixel::CellPixels,
+    ) -> bool {
+        self.try_send_cmd(Command::Resize(cols, rows, cell))
     }
 
 
@@ -869,33 +895,20 @@ fn initial_size(config: &SessionConfig, cols: usize, rows: usize) -> (usize, usi
 ///
 /// 只有内核真有的状态才接受配置：LNM / DECSCNM / DECNKM 没有对应字段，
 /// 所以那三行在会话页仍按灰显画，不会把「存了却没生效」的假开关带进来。
-fn apply_initial_modes(vt: &mut dyn Kernel, config: &SessionConfig) {
+fn apply_initial_modes(vt: &mut crate::kernel::UpstreamKernel, config: &SessionConfig) {
     vt.set_autowrap(config.initial_auto_wrap);
     vt.set_application_cursor_keys(config.initial_cursor_keys_application);
     vt.set_application_keypad_keys(config.initial_application_keypad);
 }
 
-/// 造一个内核实例。走哪个实现由编译期 feature 决定：
+/// 造一个内核实例。
 ///
-/// - 默认：自研 `term_core::vt::Terminal`（既有路径，行为零变化）
-/// - `kernel-upstream`：上游 `alacritty_terminal` 适配器
-///
-/// 返回 `Box<dyn Kernel>` 而不是泛型，是为了让 `run` 不必因为换内核而变成
-/// 泛型函数——它会污染整条调用链（`spawn` / `start` / 句柄都要跟着泛型化），
-/// 而这里的热路径是「每批字节一次」，虚调用开销远小于维护成本。
-fn new_kernel(cols: usize, rows: usize, scrollback: usize) -> Box<dyn Kernel> {
-    #[cfg(feature = "kernel-upstream")]
-    {
-        Box::new(crate::kernel::UpstreamKernel::new(term_screen::Screen::new(
-            cols, rows, scrollback,
-        )))
-    }
-    #[cfg(not(feature = "kernel-upstream"))]
-    {
-        Box::new(crate::kernel::CoreKernel::new(term_core::vt::Terminal::new(
-            cols, rows, scrollback,
-        )))
-    }
+/// 阶段 5 之后只有上游实现，`Box` 保留下来不是为了多态——`run` 的签名里它已经是
+/// 具体类型，这里仍然返回 `Box` 只是为了让 `run` 不必按值搬一个近 1 KB 的结构
+/// （`Screen` 里带着 `Term` 与两张 `RowMeta`）。装箱开销发生在「一次会话」的
+/// 尺度上，与「每批字节」无关。
+fn new_kernel(cols: usize, rows: usize, scrollback: usize) -> Box<crate::kernel::UpstreamKernel> {
+    Box::new(crate::kernel::UpstreamKernel::with_size(cols, rows, scrollback))
 }
 
 fn start(
@@ -1004,7 +1017,7 @@ fn start(
         },
         log: LogStatus::default(),
         clipboard_requests: Vec::new(),
-        last_size: (init_cols, init_rows),
+        last_size: (init_cols, init_rows, term_core::pixel::CellPixels::UNKNOWN),
         exit_note,
     }
 }
@@ -1109,7 +1122,7 @@ fn run(
     ev_tx: Sender<Event>,
     mailbox: Arc<Mailbox>,
     exit_note: Arc<Mutex<Option<String>>>,
-    mut vt: Box<dyn Kernel>,
+    mut vt: Box<crate::kernel::UpstreamKernel>,
     mut bell: crate::bell::BellGate,
     exit_kind: ExitKind,
     mut decoder: CharsetDecoder,
@@ -1173,8 +1186,12 @@ fn run(
                         ch.write(&replies);
                     }
                 }
-                Command::Resize(c, r) => {
-                    ch.resize(c, r);
+                Command::Resize(c, r, cell) => {
+                    // 通道与内核都要拿到像素：PTY 用它填 `ws_xpixel`，
+                    // 内核用它回答 `CSI 14t`。只给一边就会出现"远端知道、
+                    // 屏幕不知道"或反过来。
+                    ch.resize_pixels(c, r, cell);
+                    vt.set_cell_pixels(cell);
                     vt.resize(c, r);
                     need_snapshot = true;
                 }
@@ -1601,15 +1618,26 @@ impl ActiveReader {
 pub struct SupervisedSession {
     handle: SupervisorHandle,
     /// `Session::resize` 是 `&self`，去重在这层做（handle 的去重要 `&mut`）。
-    last_size: Mutex<(usize, usize)>,
+    /// 三字段与 handle 同义：行列 + 单 cell 像素。
+    last_size: Mutex<(usize, usize, term_core::pixel::CellPixels)>,
 }
 
 impl SupervisedSession {
     pub fn new(handle: SupervisorHandle) -> Self {
         Self {
             handle,
-            last_size: Mutex::new((0, 0)),
+            last_size: Mutex::new((0, 0, term_core::pixel::CellPixels::UNKNOWN)),
         }
+    }
+
+    /// 取 `last_size` 锁，**容忍中毒**。
+    ///
+    /// 这张表只是「上次下发的尺寸」缓存：别的线程持锁时 panic 过，登记值最多
+    /// 比实际旧一档，下一帧会重新下发；没有任何需要回滚的一致性约束。为一个
+    /// 可以自愈的缓存把整个 GUI 一起 abort，代价完全不对等（与 `term-session`
+    /// 的 `lock_or_recover` 同一条理由）。
+    fn last_size(&self) -> std::sync::MutexGuard<'_, (usize, usize, term_core::pixel::CellPixels)> {
+        self.last_size.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn handle(&self) -> &SupervisorHandle {
@@ -1627,12 +1655,17 @@ impl Session for SupervisedSession {
     }
 
     fn resize(&self, cols: usize, rows: usize) {
-        let mut last = self.last_size.lock().expect("last_size 锁");
-        if *last != (cols, rows) {
+        let cell = self.last_size().2;
+        self.resize_pixels(cols, rows, cell);
+    }
+
+    fn resize_pixels(&self, cols: usize, rows: usize, cell: term_core::pixel::CellPixels) {
+        let mut last = self.last_size();
+        if *last != (cols, rows, cell) {
             // 发送成功才记账：失败（监管线程已死）时 `last_size` 保持旧值，
             // 下一帧 UI 会再试一次，而不是把尺寸永久错开。
-            if self.handle.send_resize(cols, rows) {
-                *last = (cols, rows);
+            if self.handle.send_resize_pixels(cols, rows, cell) {
+                *last = (cols, rows, cell);
             }
         }
     }
@@ -1833,7 +1866,7 @@ mod tests {
     fn initial_dec_modes_come_from_the_session_config() {
         // 出厂配置必须与 `Terminal::new` 的出厂态一致，否则升级一次就把所有
         // 已有会话的换行 / 方向键行为改掉了。
-        let mut vt = crate::kernel::CoreKernel::new(term_core::vt::Terminal::new(80, 24, 100));
+        let mut vt = crate::kernel::UpstreamKernel::new(term_screen::Screen::new(80, 24, 100));
         let default = SessionConfig::new(Protocol::Shell);
         apply_initial_modes(&mut vt, &default);
         assert!(vt.autowrap());
@@ -1853,7 +1886,7 @@ mod tests {
     /// 会话配置的 `TERM` 值必须真的落到内核类型上（否则按键预设与 DA 都不对）。
     #[test]
     fn term_type_comes_from_the_session_config() {
-        let mut vt = crate::kernel::CoreKernel::new(term_core::vt::Terminal::new(80, 24, 100));
+        let mut vt = crate::kernel::UpstreamKernel::new(term_screen::Screen::new(80, 24, 100));
         let mut config = SessionConfig::new(Protocol::Shell);
         config.term = "vt220".to_string();
         vt.set_term_type(term_core::term_type::from_term(&config.term));
@@ -2765,27 +2798,37 @@ mod tests {
     fn range_cost_is_proportional_to_window_not_history() {
         // 宪章 §11 的传输成本验证：构造大历史，只请求一屏窗口，
         // 返回的 Cell 数恒等于窗口大小，不随历史总量增长。
-        // 这条测的是**自研内核**的传输成本特性（要看 `scrollback.len()`），
-        // 不属于 `Kernel` 抽象的验收范围，因此直接构造具体类型。
-        let mut t = term_core::vt::Terminal::new(80, 24, 1_000_000);
+        //
+        // 这段直接构造内核本体（不经监管线程）：要看的是切片成本，
+        // 与线程、通道、生命周期都无关。
+        let mut k = crate::kernel::UpstreamKernel::new(term_screen::Screen::new(
+            80, 24, 1_000_000,
+        ));
         let mut bytes = Vec::new();
         for i in 0..20_000 {
             bytes.extend_from_slice(format!("L{i}\r\n").as_bytes());
         }
-        t.process(&bytes);
-        assert!(t.scrollback.len() > 1_000, "需要大历史");
+        k.process(&bytes);
+        let history = k.snapshot(0).history;
+        assert!(history > 1_000, "需要大历史，实际 {history}");
+        // 20000 行内容 + 末尾空行 = 20001 行，可见 24 行，其余进历史；
+        // 配置上限 100 万行，因此一行都没被裁掉。
+        assert_eq!(k.snapshot(0).history, 20_001 - 24, "未到上限，历史应等于总行数减一屏");
 
         let started = Instant::now();
-        let img = t.slice_range(1, -24..0);
+        let img = k.slice_view(
+            1,
+            term_core::coords::ViewRange::new(
+                term_core::coords::ViewRow::new(-24),
+                term_core::coords::ViewRow::new(0),
+            ),
+        );
         let elapsed = started.elapsed();
         let cells: usize = img.lines.iter().map(|l| l.cells.len()).sum();
         assert_eq!(img.lines.len(), 24);
-        assert_eq!(cells, 24 * 80);
+        assert_eq!(cells, 24 * 80, "只传窗口那一屏，不随历史增长");
         println!(
-            "spike: scrollback={} 行, 窗口=24 行, 传输={} Cell, 切片耗时={:?}",
-            t.scrollback.len(),
-            cells,
-            elapsed
+            "spike: history={history} 行, 窗口=24 行, 传输={cells} Cell, 切片耗时={elapsed:?}"
         );
     }
 

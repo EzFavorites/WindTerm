@@ -61,6 +61,7 @@ fn hex_tab(pool: &std::sync::Arc<term_session::SessionPool>, hex: HexParams) -> 
         preview_last_request: None,
         auth: None,
         input_line: term_core::input_line::InputLine::new(),
+            ime: crate::ui::terminal::ime::ImeOverlay::new(),
         id: egui::Id::new("zebra-scope-test"),
         last_input_at: std::cell::Cell::new(None),
         // 必须是 Bin：这一帧要走 `bin::paint` 那条分支。

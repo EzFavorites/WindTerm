@@ -60,6 +60,7 @@ mod tests {
             preview_last_request: None,
             auth: None,
             input_line: term_core::input_line::InputLine::new(),
+            ime: crate::ui::terminal::ime::ImeOverlay::new(),
             id: egui::Id::new("paste_test"),
             last_input_at: std::cell::Cell::new(None),
             // 合并 ws-b1 时这里补上的三个字段：`ws-hex1` 给 `Tab` 加了三项，

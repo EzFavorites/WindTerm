@@ -4,7 +4,7 @@
 //! 浮标都在滚动之后才出现——没有基线，改动渲染时只能靠肉眼，等于没有回归。
 //!
 //! 为什么不用真实的 shell：PTY 输出、shell 提示符、字体回退都会让两次运行的
-//! 字节不一致。这里直接用 `term-core` 的 `Terminal` 处理固定字节流，
+//! 字节不一致。这里直接用内核本体处理固定字节流，
 //! 再把快照 / 范围窗口 / 选区一次性拼成静态画面，跑两次像素必然相同。
 //!
 //! 只由 `--demo scroll` / `--demo find` / `--demo word` / `--demo block` 触发；
@@ -20,7 +20,7 @@ use term_app::scrollbar::preview_range;
 use term_app::selection::{word_at, Pos, Selection};
 use term_app::viewport::Viewport;
 use term_core::grid::{GridSnapshot, ScreenImage};
-use term_core::vt::Terminal;
+use term_io::kernel::UpstreamKernel;
 
 /// 选区夹具：不选 / 跨三行的拖动选区 / 双击选词。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -610,7 +610,7 @@ const DEMO_CLOCK_BASE: u64 = 20 * 3600 + 60 + 48;
 /// 按当前可见行列数构造画面。行列由窗口决定，所以基线图与窗口尺寸绑定——
 /// 与既有的 `screenshot-round64.png` 一样，是「这台机器 + 这个窗口尺寸」的基线。
 pub fn build(spec: DemoSpec, cols: usize, rows: usize) -> Fixture {
-    let mut vt = Terminal::new(cols, rows, 10_000);
+    let mut vt = UpstreamKernel::with_size(cols, rows, 10_000);
     let chunks = if spec.glyph {
         glyph_bytes(cols)
     } else if spec.rainbow_brackets {
@@ -630,7 +630,7 @@ pub fn build(spec: DemoSpec, cols: usize, rows: usize) -> Fixture {
     let snapshot = vt.snapshot(version);
 
     let mut viewport = Viewport::new();
-    viewport.scroll_up(spec.scroll, vt.scrollback.len() as i64);
+    viewport.scroll_up(spec.scroll, snapshot.history as i64);
     let view = viewport.rows(rows);
     let first_row = view.start().get();
     let screen = vt.slice_view(version, view);

@@ -49,6 +49,13 @@ mod highlights;
 mod history_scope;
 /// 悬停浮层的帧间锚点锁存（不追指针，指针进浮层继续 show）。
 mod hover_anchor;
+/// S1：IME 预编辑串 overlay（状态 + 事件摘取；绘制在 `pane_overlays` 里调）。
+///
+/// 单独成文件的两个理由：它是**策略**（什么时候拦事件、什么时候清 overlay），
+/// 与绘制分开才能不拉 egui 上下文单测；`pane.rs` 也已经贴着单文件上限。
+pub(in crate::ui) mod ime;
+/// S1 的接线：焦点 / 备用屏 / 只读态判断 + 把事件落到那条会话上。
+mod ime_wire;
 /// 鼠标 → 选区的全部手势与它要的窗格几何（`pointer_selection` / `GridGeom`）。
 ///
 /// 2026-11-13 从 `pane.rs` 拆出——栅格可视化接线往那边塞进两处

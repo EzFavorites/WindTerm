@@ -1,0 +1,70 @@
+{
+  "id": "ascii-basic-print",
+  "title": "基础输出与光标推进",
+  "priority": "P0",
+  "rationale": "最小可信基线：三行文本、两次 CRLF 之后光标必须停在第四行行首左一格。任何内核迁移若连这条都不对，后面 15 条都没有判别力。",
+  "setup": {
+    "term": "xterm-256color",
+    "cols": 80,
+    "rows": 24,
+    "history_size": 1000
+  },
+  "actions": [
+    {
+      "type": "feed",
+      "bytes": "abc"
+    },
+    {
+      "type": "feed",
+      "bytes": "\r\n"
+    },
+    {
+      "type": "feed",
+      "bytes": "def"
+    },
+    {
+      "type": "feed",
+      "bytes": "\r\n"
+    },
+    {
+      "type": "feed",
+      "bytes": "xyz"
+    }
+  ],
+  "expect": {
+    "visible_lines": [
+      {
+        "row": 0,
+        "text": "abc",
+        "wrap": false
+      },
+      {
+        "row": 1,
+        "text": "def",
+        "wrap": false
+      },
+      {
+        "row": 2,
+        "text": "xyz",
+        "wrap": false
+      }
+    ],
+    "cursor": {
+      "line": 2,
+      "col": 3
+    },
+    "cursor_visible": true,
+    "display_offset": 0,
+    "modes": [
+      "SHOW_CURSOR",
+      "LINE_WRAP"
+    ],
+    "alt": false,
+    "assertions": [
+      {
+        "op": "abs_row_align"
+      }
+    ]
+  },
+  "schema": "windterm-golden/1"
+}

@@ -24,7 +24,7 @@
 //! - `action`：**兼容门面**，只再导出 `Action` / `Effect` / `reduce`（保 `term_app::action::…` 路径）
 //! - `shell`：外壳能力（窗口 chrome / 模式开关 / 对话框 / 连接）
 //! - `find`：会话内查找（匹配是 `(query, 窗口)` 的纯函数值，不作为状态缓存）
-//! - `clipboard`：复制 / 粘贴，只声明意图，编码留给 `term-core::vt`
+//! - `clipboard`：复制 / 粘贴，只声明意图，编码留给 `term-core::keys`
 //! - `selection`：选区几何 + 17 条选择命令的位移规则
 //! - `log`：会话日志的七条命令，只翻状态 / 发意图，不碰文件
 //! - `palette`：命令面板的注册表与过滤，条目取自菜单树，不另建清单

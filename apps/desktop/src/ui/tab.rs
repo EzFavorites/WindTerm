@@ -86,6 +86,14 @@ pub struct Tab {
     /// 本 tab 的输入行缓冲。把按键字节重建成「回车前那一行」，
     /// 回车时吐出，由窗口级 `CommandHistory` 记录。纯内存，不落盘（落盘见后续）。
     pub(in crate::ui) input_line: term_core::input_line::InputLine,
+    /// S1：IME 预编辑串（中文输入的「拼音串」，尚未提交）。
+    ///
+    /// 归 tab 而不是窗口：每条会话各有自己的输入行，切标签时各自的预编辑串
+    /// 该跟着自己的光标。归窗口会让「在 A 标签打了一半拼音就切到 B」时，
+    /// 那半截串漂到 B 的光标上。
+    ///
+    /// 它**不进 Grid**——提交前内核一无所知，所以取消不需要任何回滚。
+    pub(in crate::ui) ime: crate::ui::terminal::ime::ImeOverlay,
     /// Focus id so keyboard events reach this tab only.
     pub(in crate::ui) id: egui::Id,
     /// 最近一次往 PTY 写字（＝一次输入）的时刻。

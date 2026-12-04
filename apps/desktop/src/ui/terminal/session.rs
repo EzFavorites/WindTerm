@@ -466,6 +466,22 @@ impl Tab {
         }
     }
 
+    /// 调整尺寸并带上单 cell 的物理像素。
+    ///
+    /// 为什么像素要一直传到这里：`CSI 14t`（文本区像素尺寸）的应答由内核
+    /// 用「列数 × 单格像素」算出来，`TIOCSWINSZ` 的 `ws_xpixel` 也一样。
+    /// 中间任何一层把它丢掉，远端拿到的就是 0×0。
+    pub(in crate::ui) fn resize_px(
+        &self,
+        cols: usize,
+        rows: usize,
+        cell: term_core::pixel::CellPixels,
+    ) {
+        if let Some(id) = self.session {
+            self.pool.resize_pixels(id, cols, rows, cell);
+        }
+    }
+
     /// 请求一段回看窗口；结果下一帧从 [`screen_window`](Tab::screen_window) 取。
     ///
     /// 收 [`ViewRange`] 而不是裸 `Range<i64>`：调用方说的是视口行，这个语义一直

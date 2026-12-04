@@ -154,6 +154,7 @@ pub(in crate::ui) fn tab_from(
             id,
             auth: None,
             input_line: term_core::input_line::InputLine::new(),
+            ime: crate::ui::terminal::ime::ImeOverlay::new(),
             // 新标签还没敲过键盘：`Hide cursor when typing` 一开就能正常画光标。
             last_input_at: std::cell::Cell::new(None),
             // 出厂恒为文本：模式不落盘，就没有「上次那个模式」可回读。
@@ -260,7 +261,12 @@ pub(in crate::ui) static BLANK_FRAME_COUNT: std::sync::atomic::AtomicU64 =
 
 fn ensure_view_core(tab: &mut Tab, rows: usize) -> ScreenImage {
     // 空折叠 = 老路径（下面整段未改动）。只有真的有折叠才进新分支。
-    if !tab.folds.is_empty() {
+    //
+    // **备用屏不参与折叠**：`Folds` 存的是主屏的绝对行号，而 alt 屏的行号
+    // 来自另一张 `RowMeta`（进 alt 时清空、从 0 重新起算），两套号会重叠——
+    // 直接按主屏折叠藏行，会把 vim 的画面切掉几段。主屏的折叠集合在此
+    // 原样保留，退出 alt 后自然重现。
+    if !tab.snapshot.alt && !tab.folds.is_empty() {
         return folded_view(tab, rows);
     }
     if tab.viewport.is_bottom() {
@@ -944,6 +950,61 @@ mod tests {
             view,
             tab.snapshot.to_screen_image(),
             "事实没到 = 不折的画面"
+        );
+    }
+
+    /// 备用屏**不参与折叠**：折叠集合原样留着，但这一帧不按它藏行。
+    ///
+    /// 两套行号会撞车：`Folds` 存的是主屏绝对行号，alt 屏的行号来自另一张
+    /// `RowMeta`（进 alt 清空、从 0 重新起算）。按主屏折叠藏行会把 vim 的画面
+    /// 切掉几段——而且 `folded_view` 还要发范围请求去补被藏的行，那范围在主屏
+    /// 世界里才有意义，alt 屏下取回来的是错的内容。
+    ///
+    /// 所以断言两件事：**画面退回未折叠**，且**一个范围请求都不发**
+    /// （`last_request` 必须仍是 `None`）。后半句比前半句更要紧——它排除了
+    /// 「折了但事实没到所以看起来一样」这种假绿。
+    #[test]
+    fn alt_screen_is_never_folded() {
+        use term_app::folds::FoldRegion;
+        use term_core::coords::HistoryRow;
+
+        let pool = std::sync::Arc::new(term_session::SessionPool::new());
+        let ctx = egui::Context::default();
+        let mut tab = tab_from(
+            &pool,
+            SessionConfig::new(Protocol::Shell),
+            None,
+            egui::Id::new("fold-alt-guard"),
+            &ctx,
+        );
+
+        let region = FoldRegion::new(
+            HistoryRow::new(0).expect("行号 0 合法"),
+            HistoryRow::new(3).expect("行号 3 合法"),
+        )
+        .expect("区间正序");
+        tab.folds.add(region).expect("空集合插入必成功");
+        tab.snapshot.alt = true;
+
+        let view = ensure_view(&mut tab, 24);
+        assert_eq!(
+            view,
+            tab.snapshot.to_screen_image(),
+            "alt 屏必须走未折叠路径"
+        );
+        assert!(
+            tab.last_request.is_none(),
+            "alt 屏不发范围请求：主屏行号窗口在 alt 屏下取不到要补的行"
+        );
+        assert_eq!(tab.folds.len(), 1, "折叠集合只是不生效，不许被清掉");
+
+        // 退出 alt 后折叠自然重现：同一帧的折叠集合立刻重新参与计算。
+        tab.viewport.scroll_up(5, 100);
+        tab.snapshot.alt = false;
+        let _ = ensure_view(&mut tab, 24);
+        assert!(
+            tab.last_request.is_some(),
+            "主屏回看必须重新发范围请求"
         );
     }
 

@@ -211,7 +211,11 @@ impl TerminalWindow {
         let cell_w = self.fonts.cell_w.max(4.0);
         let cell_h = self.fonts.cell_h.max(8.0);
         let avail_h = (rect.height() - GRID_PAD * 2.0).max(cell_h * 4.0);
-        let margin_state = self.view.margin;
+        // 备用屏不画装订线，也不给它留宽度：vim / less 全屏时那五列
+        // （行号 / 时间戳 / 折叠 / 符号 / 空白）说的都是「主屏的命令输出」，
+        // alt 屏里没有这些语义。让出宽度后 `cols` 变大，远端因此拿到真正的
+        // 全屏尺寸（这是 T1「alt 屏隐藏装订线」的落地）。
+        let margin_state = self.view.margin.unless(tab.snapshot.alt);
         // 行号列宽需要「最后一行」的绝对行号；先按临时行数估一版。
         let rows_guess = ((avail_h / cell_h) as usize).clamp(2, term_core::config::MAX_ROWS);
         let last_line = tab.snapshot.history as i64 + rows_guess as i64;
@@ -239,7 +243,16 @@ impl TerminalWindow {
         // 就**不 resize PTY**——用占位值 resize 一次，程序输出会按错误的行列
         // 排一版，实测少 3 行。推迟到量到的那一帧再 resize，首帧就按真实度量。
         if self.fonts.measured() {
-            tab.resize(cols, rows);
+            // 像素与行列同一帧提交：`cell_w` / `cell_h` 是**逻辑点**，
+            // 内核与 PTY 只认物理像素，所以在这里过一次 DPI。
+            // 两处必须同源——从不同来源各算一次像素，DPI 一变就会
+            // 「行列对了、像素错了」，而 `CSI 14t` 只暴露后一半。
+            let cell_px = term_core::pixel::CellPixels::from_points(
+                cell_w,
+                cell_h,
+                ui.ctx().pixels_per_point(),
+            );
+            tab.resize_px(cols, rows, cell_px);
         }
 
         // Allocate interactive area for the terminal so it receives keyboard focus
@@ -250,6 +263,8 @@ impl TerminalWindow {
         // 覆盖前一个，但只有真正 `has_focus` 的才算（见 `dispatchable` 判据），
         // 所以这里总是记，判断方再对照 `ctx.memory.focused()`。
         self.pane_focus_id = Some(resp.id);
+        // 与 id 同一次赋值：只有配对才能把焦点翻译回会话（见字段注释）。
+        self.pane_focus_slot = Some(slot);
         if resp.clicked() || resp.gained_focus() {
             resp.request_focus();
             // 分屏时点哪个窗格，哪个就是活动标签（键盘随之过去）。

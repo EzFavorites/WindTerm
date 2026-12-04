@@ -276,5 +276,19 @@ pub(super) fn paint_overlays(
             hide_cursor_typing,
             wrap_cfg,
         );
+        // S1：IME 预编辑串画在光标**之后**——它要盖住底下那一格，
+        // 而光标本身在预编辑期间是不该出现的（用户还没确认输入什么）。
+        // 顺序反过来会出现「方块光标压在拼音上」。
+        view::paint_ime(
+            painter,
+            ctx,
+            tab,
+            egui::pos2(start_x, start_y),
+            Vec2::new(cell_w, cell_h),
+            &fonts.font_id(),
+            to_color32(palette.default_fg),
+            to_color32(palette.default_bg),
+            wrap_cfg,
+        );
     }
 }

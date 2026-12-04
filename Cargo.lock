@@ -5202,6 +5202,7 @@ name = "term-screen"
 version = "0.0.1-beta5c"
 dependencies = [
  "alacritty_terminal",
+ "serde_json",
  "term-core",
  "vte",
 ]

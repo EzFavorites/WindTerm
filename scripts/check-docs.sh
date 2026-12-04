@@ -90,7 +90,7 @@ commands_wired=$(grep -oE 'assert_eq!\(implemented, *[0-9]+' crates/term-app/src
 commands_planned=$(grep -oE 'assert_eq!\(planned, *[0-9]+' crates/term-app/src/capability.rs | grep -oE '[0-9]+$')
 
 baselines=$(ls apps/desktop/tests/baseline/screenshot-*.png 2>/dev/null | wc -l | tr -d ' ')
-golden_cases=$(ls apps/desktop/tests/golden/*.json 2>/dev/null | wc -l | tr -d ' ')
+golden_cases=$(ls golden-samples/cases/*.json 2>/dev/null | wc -l | tr -d ' ')
 # 按目录数，不按 workspace 成员数：`apps/` 也在 members 里，
 # 用引号数会把 6 个成员全算成 crate，于是「4 个 crate」这句话就假了。
 crates=$(ls -d crates/*/ 2>/dev/null | wc -l | tr -d ' ')

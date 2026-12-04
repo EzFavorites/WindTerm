@@ -49,6 +49,34 @@ impl Default for MarginState {
 }
 
 impl MarginState {
+    /// 一列都不开。
+    ///
+    /// 备用屏（vim / less / tmux 全屏）用它：装订线是「这段输出什么时候到的、
+    /// 是第几行」的信息栏，而 alt 屏的内容由远端程序自己排版，那些信息既
+    /// 不存在也没有意义。让出整条宽度是正确行为——不是「顺便省点地方」：
+    /// vim 拿到的 `cols` 因此多出装订线那几列，全屏才是真全屏。
+    pub const NONE: Self = Self {
+        blank: false,
+        number: false,
+        fold: false,
+        symbol: false,
+        timestamp: false,
+    };
+
+    /// 条件成立时整条关掉，否则原样返回。
+    ///
+    /// 给调用方省掉一处 `if / else` 分支：判据（「此刻是不是备用屏」）属于会话
+    /// 状态，不该和「五列怎么排」挤在同一个表达式里。这样调用点只写一句
+    /// `self.view.margin.unless(tab.snapshot.alt)`，备用屏的语义一目了然。
+    pub const fn unless(self, hide: bool) -> Self {
+        if hide {
+            Self::NONE
+        } else {
+            self
+        }
+    }
+
+
     /// 这一列开没开。`Fold` 恒为 `false`——没有任何命令 ID 映射到它（见模块头）。
     pub fn get(&self, part: MarginPart) -> bool {
         match part {

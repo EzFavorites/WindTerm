@@ -23,8 +23,14 @@ vte = { version = "0.15", features = ["ansi"] }
 # 由 term-core 认识 alacritty，纯语义层就会被污染，直接撞 4b 零副作用门禁。
 term-core = { path = "../term-core" }
 
-# 双内核对照：同一批输入同时喂给自研 `term-core::vt::Terminal` 与上游内核，
-# 断言两边的可见网格 / 光标 / 模式一致。这是迁移的**唯一判据**——没有它，
-# 「换内核」就只是换了一份代码，无法证明语义没变。
+# 2026-11-30（阶段 5）：原来 [dev-dependencies] 里还有一份 term-core，是给
+# `tests/kernel_diff.rs`「同一批输入同时喂自研与上游、逐位比对」用的；自研内核
+# 删除后那份对照测试一并删除，这里也就没有第二份 term-core 的必要了——
+# `[dependencies]` 里那份本来就对 tests 可见。
+#
+# 替代判据在别处，不在本文件：`golden-samples/`（16 份手算期望值的夹具，
+# verify step 3 同时查契约与语义）+ `tests/{reflow,queries,alt_screen}.rs`。
 [dev-dependencies]
-term-core = { path = "../term-core" }
+# 金样本夹具是 JSON（`golden-samples/cases/*.json`，规范 §3）。
+# 只在 tests 里用：解码夹具、按 `expect` 逐字段比对。生产路径不碰这一层。
+serde_json = "1"

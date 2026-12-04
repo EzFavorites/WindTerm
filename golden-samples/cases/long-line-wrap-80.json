@@ -1,0 +1,81 @@
+{
+  "id": "long-line-wrap-80",
+  "title": "长行软折行（80 列）",
+  "priority": "P0",
+  "rationale": "用户实测指令 `echo aaaa…`（300 个 a）。这是「区域重叠、缩放乱码」被第一次看见的那条输入，也是 WRAPLINE 链与复制无断点的验证起点。",
+  "setup": {
+    "term": "xterm-256color",
+    "cols": 80,
+    "rows": 24,
+    "history_size": 1000
+  },
+  "actions": [
+    {
+      "type": "feed",
+      "bytes": "echo "
+    },
+    {
+      "type": "feed",
+      "bytes": "a",
+      "repeat": 300
+    }
+  ],
+  "expect": {
+    "visible_lines": [
+      {
+        "row": 0,
+        "text": "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": true
+      },
+      {
+        "row": 1,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": true
+      },
+      {
+        "row": 2,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": true
+      },
+      {
+        "row": 3,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": false
+      }
+    ],
+    "cursor": {
+      "line": 3,
+      "col": 65
+    },
+    "display_offset": 0,
+    "modes": [
+      "LINE_WRAP",
+      "SHOW_CURSOR"
+    ],
+    "assertions": [
+      {
+        "op": "cell_flag",
+        "line": 0,
+        "col": 79,
+        "flag": "WRAPLINE"
+      },
+      {
+        "op": "cell_flag",
+        "line": 2,
+        "col": 79,
+        "flag": "WRAPLINE"
+      },
+      {
+        "op": "cell_flag",
+        "line": 3,
+        "col": 64,
+        "flag": "WRAPLINE",
+        "absent": true
+      },
+      {
+        "op": "abs_row_align"
+      }
+    ]
+  },
+  "schema": "windterm-golden/1"
+}

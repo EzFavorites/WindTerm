@@ -1,0 +1,100 @@
+{
+  "id": "osc133-preparse",
+  "title": "前置解析器：A/B/C/D + BEL/ST 两种终止 + chunk 切断",
+  "priority": "P0",
+  "rationale": "06 号文档 U1：前置解析器只能旁听、**不许改字节流**，且必须扛住 chunk 边界（PTY 一次 read 不保证完整序列）。这里把 A 切成两段喂，再分别用 BEL 与 ST 终止，最后核对屏幕内容一个字符都没被吃掉。",
+  "setup": {
+    "term": "xterm-256color",
+    "cols": 80,
+    "rows": 24,
+    "history_size": 1000
+  },
+  "actions": [
+    {
+      "type": "feed",
+      "bytes": "\u001b]133;A"
+    },
+    {
+      "type": "check",
+      "expect": {
+        "command_block_count": 0
+      }
+    },
+    {
+      "type": "feed",
+      "bytes": "\u0007"
+    },
+    {
+      "type": "check",
+      "expect": {
+        "command_block_count": 1,
+        "row_roles": [
+          {
+            "line": 0,
+            "role": "prompt"
+          }
+        ]
+      }
+    },
+    {
+      "type": "feed",
+      "bytes": "$ "
+    },
+    {
+      "type": "feed",
+      "bytes": "\u001b]133;B\u001b\\"
+    },
+    {
+      "type": "feed",
+      "bytes": "x\r\n"
+    },
+    {
+      "type": "feed",
+      "bytes": "\u001b]133;C\u0007"
+    },
+    {
+      "type": "feed",
+      "bytes": "out\r\n"
+    },
+    {
+      "type": "feed",
+      "bytes": "\u001b]133;D;1\u0007"
+    }
+  ],
+  "expect": {
+    "visible_lines": [
+      {
+        "row": 0,
+        "text": "$ x",
+        "wrap": false
+      },
+      {
+        "row": 1,
+        "text": "out",
+        "wrap": false
+      },
+      {
+        "row": 2,
+        "text": "",
+        "wrap": false
+      }
+    ],
+    "cursor": {
+      "line": 2,
+      "col": 0
+    },
+    "command_block_count": 1,
+    "row_roles": [
+      {
+        "line": 0,
+        "role": "prompt"
+      }
+    ],
+    "assertions": [
+      {
+        "op": "abs_row_align"
+      }
+    ]
+  },
+  "schema": "windterm-golden/1"
+}

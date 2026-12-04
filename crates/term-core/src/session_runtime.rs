@@ -272,6 +272,15 @@ pub trait Session: Send {
     /// 调整终端尺寸。重复的同尺寸调用由实现方去重。
     fn resize(&self, cols: usize, rows: usize);
 
+    /// 调整尺寸，并带上单 cell 的物理像素（`CSI 14t` / `TIOCSWINSZ` 用）。
+    ///
+    /// 与 [`TermChannel::resize_pixels`](crate::channel::TermChannel::resize_pixels)
+    /// 同一条理由：默认退化为不带像素的 resize，只有真正能交出去的实现才覆写。
+    fn resize_pixels(&self, cols: usize, rows: usize, cell: crate::pixel::CellPixels) {
+        let _ = cell;
+        self.resize(cols, rows);
+    }
+
     /// 当前屏幕快照；`None` = 会话线程已结束，没有事实可取。
     fn screen(&self) -> Option<GridSnapshot>;
 

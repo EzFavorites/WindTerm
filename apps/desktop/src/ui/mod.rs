@@ -107,7 +107,7 @@ use term_app::action::{reduce, Action}; use term_app::capability;
 use term_app::dock::{DockZone, PanelId}; use term_app::find::{self, current_index}; use term_app::log::LogAction;
 use term_app::menu::{menus, BarGlyph, DockItem, Item, BAR_TOOLS, DOCK_ITEMS}; use term_app::selection::{line_span_at, word_at_with, Cmd, Op, Pos, Selection, Selections}; use term_app::viewport::Viewport; use term_core::grid::{Rgb, GridSnapshot, ScreenImage};
 use term_core::session::{AuthMethod, Protocol, SessionConfig}; use term_core::session_runtime::SessionId;
-use term_core::theme::Palette; use term_core::vt::paste_bytes_for;
+use term_core::theme::Palette; use term_core::keys::paste_bytes_for;
 
 /// Cell padding around the grid, in points.
 const GRID_PAD: f32 = 4.0;
@@ -397,6 +397,13 @@ pub struct TerminalWindow {
     /// 方向键就到不了 PTY。存 id 而不是 bool：同一窗口里有分屏与 Shell 面板
     /// 多个 surface，只有**正持有焦点**的那一个才算「终端有焦点」。
     pane_focus_id: Option<egui::Id>,
+    /// 与 `pane_focus_id` **同一次赋值**的槽位：那一帧最后画的终端属于谁。
+    ///
+    /// 只有它俩配对才能把「焦点在哪个 egui 控件」翻译成「焦点在哪条会话」——
+    /// `pane_focus_id` 是 `ui.allocate_rect` 自动生成的 id，与 `Tab.id` 不是
+    /// 同一个值，光靠它找不到 tab。IME 的预编辑串必须落到**持焦点的那条会话**
+    /// 上，落到「最后画的那条」就会在分屏时把拼音打进旁边那个窗格。
+    pane_focus_slot: Option<crate::ui::terminal::TabSlot>,
     /// R4：Find 输入框的编辑缓冲（控件状态，不是领域状态）。
     ///
     /// 为什么不能每帧用临时 `String` 喂 `TextEdit`：输入法的预编辑文本是写进

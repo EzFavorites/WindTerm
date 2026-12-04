@@ -360,6 +360,7 @@ impl TerminalWindow {
             restore_focus: false,
             restore_focus_shell: false,
             pane_focus_id: None,
+            pane_focus_slot: None,
             pending_select: None,
             find_input: String::new(),
             palette_input: String::new(),

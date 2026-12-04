@@ -160,7 +160,12 @@ impl SshOptions {
 /// Supervisor → 工作线程。
 enum Command {
     Write(Vec<u8>),
-    Resize(u32, u32),
+    /// `cols / rows / pixel_width / pixel_height`。
+    ///
+    /// 后两项是**文本区**像素（列 × 单格宽），与 RFC 4254 的
+    /// `window-change` 前四个字段一一对应。为 0 = 不知道，服务端的少数程序
+    /// （图像协议、`CSI 14t` 的应答消费方）会据此退化为不做像素级布局。
+    Resize(u32, u32, u32, u32),
     Close,
 }
 
@@ -487,9 +492,9 @@ async fn pump(
                         return finish_lost(exit_status);
                     }
                 }
-                Some(Command::Resize(cols, rows)) => {
+                Some(Command::Resize(cols, rows, pw, ph)) => {
                     // 改尺寸失败不该杀掉会话：窗口拉一下不成功，画面还是能看。
-                    let _ = channel.window_change(cols, rows, 0, 0).await;
+                    let _ = channel.window_change(cols, rows, pw, ph).await;
                 }
                 Some(Command::Close) | None => {
                     let _ = channel.eof().await;
@@ -555,9 +560,22 @@ impl TermChannel for SshChannel {
     }
 
     fn resize(&mut self, cols: usize, rows: usize) {
-        let _ = self
-            .cmd
-            .send(Command::Resize(cols as u32, rows as u32));
+        let _ = self.cmd.send(Command::Resize(cols as u32, rows as u32, 0, 0));
+    }
+
+    /// 带像素的 resize：`window-change` 的 `width_px` / `height_px`。
+    ///
+    /// 与本地 PTY 同口径——文本区像素 = 列数 × 单格宽，不是窗口像素。
+    fn resize_pixels(&mut self, cols: usize, rows: usize, cell: term_core::pixel::CellPixels) {
+        let (pw, ph) = if cell.is_known() {
+            (
+                (cols as u32).saturating_mul(u32::from(cell.width)),
+                (rows as u32).saturating_mul(u32::from(cell.height)),
+            )
+        } else {
+            (0, 0)
+        };
+        let _ = self.cmd.send(Command::Resize(cols as u32, rows as u32, pw, ph));
     }
 
     fn poll(&mut self) -> Option<String> {

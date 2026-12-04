@@ -9,7 +9,7 @@
 //!
 //! - `Text.Copy` / `Cmd+C` → `Effect::CopySelection`，UI 从当前事实窗口取选区文本写入剪贴板；
 //! - `Text.Paste` / `Cmd+V` → `Effect::Paste`，UI 请框架读剪贴板，拿到文本后
-//!   经 `term_core::vt::paste_bytes_for` 编码再写给 PTY；
+//!   经 `term_core::keys::paste_bytes_for` 编码再写给 PTY；
 //! - `Terminal.PasteSelectedText` → `Effect::PasteSelection`，UI 取当前选区文本
 //!   （与 `CopySelection` 同源），同样经 `paste_bytes_for` 编码后写给 PTY——
 //!   「粘贴」这件事只差一个来源（剪贴板 vs 选区），编码与写出路径完全一致。

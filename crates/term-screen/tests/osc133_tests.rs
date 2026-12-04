@@ -133,7 +133,7 @@ fn does_not_alter_screen_content() {
 
     // 但同时必须识别出 4 条标记
     assert_eq!(a.marks().len(), 4, "应识别 4 条命令块标记");
-    let kinds: Vec<ShellMark> = a.marks().iter().map(|m| m.mark).collect();
+    let kinds: Vec<ShellMark> = a.marks().iter().map(|(_, m)| *m).collect();
     assert_eq!(
         kinds,
         vec![
@@ -174,5 +174,5 @@ fn mark_carries_grid_line_anchor() {
     let marks = s.marks();
     assert_eq!(marks.len(), 1);
     // 两行输出后光标在第 2 行（0 基），标记应锚在该行
-    assert_eq!(marks[0].grid_line, 2, "标记应锚定在光标所在逻辑行");
+    assert_eq!(marks[0].0, 2, "标记锚定在光标所在逻辑行的绝对行号（base=0、history=0 时即 2）");
 }

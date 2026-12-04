@@ -1,0 +1,59 @@
+{
+  "id": "wide-char-boundary",
+  "title": "宽字符落在行末（78 个 x + 中）",
+  "priority": "P0",
+  "rationale": "评审错误 1 / A1：宽字符占两格，写在第 78、79 列时必须主体+spacer 相邻。主体留在行末、spacer 掉到下一行，就是屏幕上那半个字。",
+  "setup": {
+    "term": "xterm-256color",
+    "cols": 80,
+    "rows": 24,
+    "history_size": 1000
+  },
+  "actions": [
+    {
+      "type": "feed",
+      "bytes": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx中"
+    },
+    {
+      "type": "feed",
+      "bytes": "\r\n"
+    },
+    {
+      "type": "feed",
+      "bytes": "ab中中cd"
+    }
+  ],
+  "expect": {
+    "visible_lines": [
+      {
+        "row": 0,
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx中",
+        "wrap": false
+      },
+      {
+        "row": 1,
+        "text": "ab中中cd",
+        "wrap": false
+      }
+    ],
+    "cursor": {
+      "line": 1,
+      "col": 8
+    },
+    "assertions": [
+      {
+        "op": "cell_flag",
+        "line": 0,
+        "col": 78,
+        "flag": "WIDE_CHAR"
+      },
+      {
+        "op": "no_split_wide_char"
+      },
+      {
+        "op": "abs_row_align"
+      }
+    ]
+  },
+  "schema": "windterm-golden/1"
+}

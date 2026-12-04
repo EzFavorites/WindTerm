@@ -59,8 +59,6 @@ mod xfer_run;
 // 任何一个 crate 里：`term-xfer` 零依赖、`term-sftp` 不认识 `SyncOp`，映射只能在
 // 认识两边的这一层做。纯逻辑，不碰 IO 也不画。
 mod sync_job;
-#[cfg(test)]
-mod golden; // 金样本回归集，只在 cargo test 下编译
 
 /// 进程级 `WINDTERM_PROFILE_DIR` 的全局锁。
 ///
@@ -320,6 +318,14 @@ impl eframe::App for WindTermApp {
     // 这里把根 `ui` 原样往下传（`TerminalWindow::draw` 现在收 `&mut Ui`），
     // 只有确实需要 `Context` 的调用点才取一份克隆——`Context` 内部是 Arc，
     // 克隆不复制状态。
+    /// 帧首接管 IME：预编辑串不进 Grid，提交时才把最终文本写 PTY。
+    ///
+    /// 必须在 `ui` 之前——`begin_pass` 里 egui 会先跑一遍内建 IME 逻辑，
+    /// 那时事件已经被消费过了。见 `ui/terminal/ime.rs` 与 `ime_wire.rs`。
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.ui.consume_ime(ctx, raw);
+    }
+
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
         let ctx = &ctx;

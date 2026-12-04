@@ -56,7 +56,7 @@
 use crate::ui::*;
 use eframe::egui;
 use term_core::theme::CHROME_SCALE;
-use term_core::vt::paste_bytes_for;
+use term_core::keys::paste_bytes_for;
 
 use super::tools_sender_menu::{
     picked_menu_id, picked_popup, targets_menu_id, targets_popup, PickRow,

@@ -1,0 +1,91 @@
+{
+  "id": "long-line-wrap-40",
+  "title": "长行软折行（40 列）",
+  "priority": "P0",
+  "rationale": "同一字节流在窄网格下的折行点必须与 80 列那条自洽——两条并排比对，才能把「折行位置算错」与「折行位置对但行号漂了」区分开。",
+  "setup": {
+    "term": "xterm-256color",
+    "cols": 40,
+    "rows": 24,
+    "history_size": 1000
+  },
+  "actions": [
+    {
+      "type": "feed",
+      "bytes": "echo "
+    },
+    {
+      "type": "feed",
+      "bytes": "a",
+      "repeat": 300
+    }
+  ],
+  "expect": {
+    "visible_lines": [
+      {
+        "row": 0,
+        "text": "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": true
+      },
+      {
+        "row": 1,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": true
+      },
+      {
+        "row": 2,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": true
+      },
+      {
+        "row": 3,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": true
+      },
+      {
+        "row": 4,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": true
+      },
+      {
+        "row": 5,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": true
+      },
+      {
+        "row": 6,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": true
+      },
+      {
+        "row": 7,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": false
+      }
+    ],
+    "cursor": {
+      "line": 7,
+      "col": 25
+    },
+    "display_offset": 0,
+    "assertions": [
+      {
+        "op": "cell_flag",
+        "line": 6,
+        "col": 39,
+        "flag": "WRAPLINE"
+      },
+      {
+        "op": "cell_flag",
+        "line": 7,
+        "col": 24,
+        "flag": "WRAPLINE",
+        "absent": true
+      },
+      {
+        "op": "abs_row_align"
+      }
+    ]
+  },
+  "schema": "windterm-golden/1"
+}

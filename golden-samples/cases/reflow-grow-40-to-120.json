@@ -1,0 +1,74 @@
+{
+  "id": "reflow-grow-40-to-120",
+  "title": "扩宽后续行拉回（40 → 120 列）",
+  "priority": "P0",
+  "rationale": "评审错误 1：扩宽时被拆开的长行必须重新拼回，物理行数从 8 降到 3。拼不回来就是用户说的「缩放之后内容碎成一地」。",
+  "setup": {
+    "term": "xterm-256color",
+    "cols": 40,
+    "rows": 24,
+    "history_size": 1000
+  },
+  "actions": [
+    {
+      "type": "feed",
+      "bytes": "echo "
+    },
+    {
+      "type": "feed",
+      "bytes": "a",
+      "repeat": 300
+    },
+    {
+      "type": "resize",
+      "cols": 120,
+      "rows": 24
+    }
+  ],
+  "expect": {
+    "visible_lines": [
+      {
+        "row": 0,
+        "text": "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": true
+      },
+      {
+        "row": 1,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": true
+      },
+      {
+        "row": 2,
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "wrap": false
+      }
+    ],
+    "cursor": {
+      "line": 2,
+      "col": 65
+    },
+    "display_offset": 0,
+    "assertions": [
+      {
+        "op": "no_split_wide_char"
+      },
+      {
+        "op": "cell_flag",
+        "line": 1,
+        "col": 119,
+        "flag": "WRAPLINE"
+      },
+      {
+        "op": "cell_flag",
+        "line": 2,
+        "col": 64,
+        "flag": "WRAPLINE",
+        "absent": true
+      },
+      {
+        "op": "abs_row_align"
+      }
+    ]
+  },
+  "schema": "windterm-golden/1"
+}

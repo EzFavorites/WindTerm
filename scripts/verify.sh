@@ -130,23 +130,34 @@ else
   bad "单测或金样本失败"
 fi
 
-step "3. 金样本显式复核（固定字节流 → 网格 JSON）"
-# `cargo test <filter>` 匹配 0 个用例时返回 0——filter 拼错、用例改名、或整批被
-# `#[ignore]` 之后，这一步会变成永远绿的假检查。先看匹配数，再看退出码。
-# 注意：一条 filter 会跑多个 test binary，`term-desk` 下前几个是 0 passed、第三个才是
-# 金样本本身——所以必须**求和**，取第一个会永远读到 0。
-golden_out=$(cargo test -p term-desk --target-dir "$TARGET" golden -- --nocapture 2>&1)
-golden_rc=$?
-golden_n=$(printf '%s\n' "$golden_out" \
-  | grep -oE 'test result: ok\. [0-9]+ passed' \
-  | grep -oE '[0-9]+' \
-  | awk '{ s += $1 } END { print s + 0 }')
-if [ "$golden_rc" -ne 0 ]; then
-  bad "金样本 diff 非空 —— 语义被改动，必须回滚本阶段"
-elif [ "${golden_n:-0}" -lt 1 ]; then
-  bad "金样本 filter 匹配 ${golden_n:-0} 个用例 —— filter 失效就是假绿"
+step "3. 金样本（契约 + 语义两道）"
+# 两件事分开查，因为它们的失效方式不同：
+#   ① `validate.py` 管**契约**：16 份夹具结构合法、与规范清单一致、
+#      且 SHA256SUMS 逐字节对得上。夹具被改过而没重签，这里就红。
+#   ② `--test golden_samples` 管**语义**：把夹具按 actions 喂给内核，
+#      与手算的 expect 逐字段 diff。
+# 只跑 ② 会漏掉「夹具被偷偷改了、内核恰好也变了」这种两错相抵；
+# 只跑 ① 会漏掉「契约没错、内核实现偏了」。两件必须都绿。
+#
+# 这一项取代了原来的「`apps/desktop/tests/golden/*.json` 与本 VT 行为一致」：
+# 那套夹具的期望值由 `GOLDEN_UPDATE=1` 从自研内核自己导出，等于把 bug 写成
+# 契约；自研内核在阶段 5 删除时一并删掉。新夹具的期望值全部手算自规范。
+if ! command -v python3 >/dev/null 2>&1; then
+  bad "缺 python3 —— 金样本契约校验无法执行（不许静默跳过）"
+elif contract_out=$(python3 golden-samples/validate.py 2>&1); then
+  ok "$(printf '%s\n' "$contract_out" | head -1)"
 else
-  ok "apps/desktop/tests/golden/*.json 与当前 VT 行为一致（${golden_n} 个用例）"
+  bad "金样本契约校验失败：$(printf '%s\n' "$contract_out" | tr '\n' ' ')"
+fi
+gs_out=$(cargo test -p term-screen --target-dir "$TARGET" --test golden_samples --quiet 2>&1)
+gs_rc=$?
+gs_n=$(printf '%s\n' "$gs_out" | grep -oE 'test result: ok\. [0-9]+ passed' | grep -oE '[0-9]+' | awk '{ s += $1 } END { print s + 0 }')
+if [ "$gs_rc" -ne 0 ]; then
+  bad "金样本与内核不一致 —— 期望值手算自规范，对不上就是语义偏了，不是夹具错了"
+elif [ "${gs_n:-0}" -lt 1 ]; then
+  bad "golden_samples 匹配 ${gs_n:-0} 个用例 —— 测试没跑起来就是假绿"
+else
+  ok "16 份夹具按 actions 驱动内核，expect 逐字段对齐"
 fi
 
 step "4. 架构硬边界：term-core 内不得出现 egui / eframe / epaint / winit"
@@ -734,14 +745,15 @@ DESK_SZ_DEBT="apps/desktop/src/xfer_run.rs apps/desktop/src/session_open.rs apps
 # 三处回落到 495 / 499 / 475，已从表中删除。欠账只记现状，不做永久豁免。
 # 2026-11-15（架构审查 §5-6 扩面）：4j 原来只扫 apps/desktop/src，crates/ 下
 # 190 个 .rs **一次都没被量过**——supervisor.rs 1677 代码行、vt.rs 1605 行，
-# 不是「合规」而是没被看见。这里把现存 27 个超限文件登记为**可见基线**：
+# 不是「合规」而是没被看见。这里把现存超限文件登记为**可见基线**：
+# 2026-11-30（阶段 5）：自研 VT 内核 vt.rs 整文件删除，表项同步删除。这条
+# stale_debt 断言正是为了逼出这一步——文件没了却留在表里，基线就会漂成幽灵条目。
 #   · 第 28 个超限文件出现即红；
 #   · 谁把某个文件拆到 ≤500，必须从这张表里删掉（下面 stale_debt 断言），
 #     否则基线会悄悄变成永久豁免。与 4p/4q 同一口径：基线是现状事实，不是许可额度。
 # 排除 `*/tests/*`：4j 的 desk 口径本来就不含 apps/desktop/tests，两边保持一致，
 # 测试文件长不算架构债。
 CRATES_SZ_DEBT="crates/term-io/src/supervisor.rs
-crates/term-core/src/vt.rs
 crates/term-app/src/selection.rs
 crates/term-zmodem/src/frame.rs
 crates/term-profile/src/prefs.rs
@@ -926,9 +938,9 @@ step "4p. 生产路径 panic 冻结（只许减不许增，基线 22）"
 #   +10 生产路径 `panic!` / `unreachable!` 一直在预算之外
 #     （`term-xfer/src/packet.rs:95` 的 `encode_frame` 直接 panic、
 #      `apps/desktop/src/ui/comp/mod.rs` 3 处、各对话框 5 处等）；
-#    -3 `apps/desktop/src/golden.rs` 由 `main.rs:43` 的 `#[cfg(test)] mod golden;`
-#       引入，文件内**没有** `#[cfg(test)]` 行，awk 截断对它无效，白占 3 处
-#       `.unwrap()`（另有 1 处 `panic!` 同属测试，一并排除）。
+#    -3 `apps/desktop/src/golden.rs`（阶段 5 已随自研内核删除）曾由
+#       `main.rs` 的 `#[cfg(test)] mod golden;` 引入，文件内**没有** `#[cfg(test)]`
+#       行，awk 截断对它无效，白占 3 处 `.unwrap()`（另有 1 处 `panic!` 同属测试）。
 #   37 + 10 − 3 = 44。仍是「只许减不许增」，第 4 刀会把它降下来。
 #
 # 44 → 22（2026-11-15，架构审查 §5-4 真正减掉 22 处）：

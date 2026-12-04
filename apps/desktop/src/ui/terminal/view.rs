@@ -554,6 +554,12 @@ pub fn paint_cursor(
     if tab.local_mode {
         return;
     }
+    // IME 预编辑期间不画光标：光标的意思是「下一个字符插在这里」，而此刻
+    // 下一个字符是预编辑串的首字，它自己就在画。两者叠在一起会出现
+    // 「方块压在拼音第一格上」，读起来像第一个字被选中了。
+    if tab.ime.is_active() {
+        return;
+    }
 
     let snap = &tab.snapshot; let cr = snap.cursor.0.min(snap.rows.saturating_sub(1)); let cc = snap.cursor.1.min(snap.cols.saturating_sub(1));
     // `cursor.0` 是**网格行**（0 = 屏首），不是屏内下标：折叠后两者不再相等。
@@ -579,6 +585,12 @@ pub fn paint_cursor(
 
     // 会话偏好 `caret_style`（0-7）现在真正生效——映射到
     // (形状, 是否闪烁)。此前这里硬编码成空心描边，八种样式名存实亡。
+    //
+    // **形状只认配置，不认远端的 `DECSCUSR`（`CSI Ps SP q`）**。这是产品决策，
+    // 不是漏接线：WindTerm 原版把光标外观归到 `window.caretStyle` 会话属性，
+    // 与 `backspace_sends` / `delete_sends` 同一类——「用户设的」优先于
+    // 「远端要的」。远端确实设了形状的话，`term-screen` 的 `Snapshot`
+    // 里有 `cursor_kind`，将来要加「跟随终端」档时从那里取，不必动内核。
     let (shape, blink) = term_core::config::caret_style_to_shape_blink(tab.config.caret_style);
     // 闪烁：用墙钟相位切方波；开启时持续请求重绘，否则光标会卡在某一帧。
     // 2026-11-19：周期改由 `SessionConfig.caret_period` 决定（此前硬编码 1 Hz）。
@@ -599,6 +611,91 @@ pub fn paint_cursor(
             cell.y,
             term_core::config::clamp_caret_width(tab.config.caret_width),
         );
+    }
+}
+
+/// 画 IME 预编辑串（S1）。
+///
+/// 与 `paint_cursor` 同一套锚点换算：都从「网格行 → 段表 → 段内列」走一遍，
+/// 因为软折之后「网格行 + 列」到「屏幕 x/y」不是一次乘法能算的。两份各算一次
+/// 而不是抽公共函数，是因为光标要额外处理闪烁相位与形状，抽出来只会让两边
+/// 都多一层参数。
+///
+/// **底下的 Grid 字符被直接盖掉**（S1 §4.2 的方案 a）：预编辑串出现的位置
+/// 通常是命令行光标处，那里是空白；盖掉比「半透明叠字」实现少一半而视觉更干净。
+///
+/// 候选框定位用 `ViewportCommand::IMERect`（逻辑点，由后端换算 DPI）：
+/// 坐标与预编辑串首字**同源**，不会出现「候选框贴在前一列」。
+#[allow(clippy::too_many_arguments)]
+pub fn paint_ime(
+    painter: &Painter,
+    ctx: &egui::Context,
+    tab: &crate::ui::Tab,
+    origin: egui::Pos2,
+    cell: Vec2,
+    font: &FontId,
+    fg: Color32,
+    bg: Color32,
+    wrap_cfg: term_app::wrap::WrapConfig,
+) {
+    if !tab.ime.is_active() {
+        return;
+    }
+    // 回看历史时不画：预编辑串属于「命令行输入行」，用户正在翻历史时它
+    // 应当暂时消失而不是叠在某条旧输出上。滚回底部自然重现。
+    if !tab.viewport.is_bottom() {
+        return;
+    }
+    let snap = &tab.snapshot;
+    let (anchor_row, anchor_col) = tab.ime.anchor();
+    let cr = anchor_row.min(snap.rows.saturating_sub(1));
+    let Some(line_idx) = super::pane::screen_index_of_grid_row(&tab.view, cr) else {
+        return;
+    };
+    let segments = term_app::wrap::segments_for_wrap(&tab.view, wrap_cfg);
+    let cc = anchor_col.min(snap.cols.saturating_sub(1));
+    let Some(seg_idx) = segments.cell_to_segment(line_idx, cc) else {
+        return;
+    };
+    let local_col = cc.saturating_sub(segments.rows[seg_idx].start_col);
+    let start = egui::pos2(
+        origin.x + (local_col as f32) * cell.x,
+        origin.y + (seg_idx as f32) * cell.y,
+    );
+
+    // 候选框贴首字，宽高各一格。`IMEAllowed(true)` 与它同帧发：
+    // 只发 rect 而不允许 IME 的话，部分后端不会移动已有的候选框。
+    ctx.send_viewport_cmd(egui::ViewportCommand::IMERect(Rect::from_min_size(start, cell)));
+    ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(true));
+
+    let active = tab.ime.active_range();
+    let mut x = start.x;
+    for (idx, ch) in tab.ime.text().chars().enumerate() {
+        // 宽字符占两列：与正文的宽字符排版同源（`term_core::width::is_wide`），
+        // 否则「你」会画在一格宽里、后面的字整体左移半个字。
+        let cols = if term_core::width::is_wide(ch) { 2.0 } else { 1.0 };
+        let w = cols * cell.x;
+        let crect = Rect::from_min_size(egui::pos2(x, start.y), Vec2::new(w, cell.y));
+        // 盖掉底下的 Grid 字符（方案 a）。
+        painter.rect_filled(crect, 0.0, bg);
+        painter.text(
+            egui::pos2(x, start.y),
+            egui::Align2::LEFT_TOP,
+            ch,
+            font.clone(),
+            fg,
+        );
+        // 转换段（正在选词的那几个字）画下划线；拼写中但未进入转换段的那部分
+        // 不画——ecolor 没有「虚线笔画」，用不同颜色区分在深色主题下容易被
+        // 当成正文。两者都不画也无妨：预编辑串本身就与 Grid 内容不同源。
+        if active.as_ref().is_some_and(|r| r.contains(&idx)) {
+            let bar = Rect::from_min_size(
+                egui::pos2(x, start.y + cell.y - 1.5),
+                Vec2::new(w, 1.5),
+            );
+            painter.rect_filled(bar, 0.0, fg);
+        }
+        x += w;
     }
 }
 

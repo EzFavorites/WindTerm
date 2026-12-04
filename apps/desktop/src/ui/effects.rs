@@ -16,7 +16,7 @@ use term_app::selection::{Pos, Selection};
 use term_app::shell::ShellAction;
 use term_app::tab::TabAction;
 use term_core::session::{Protocol, SessionConfig};
-use term_core::vt::paste_bytes_for;
+use term_core::keys::paste_bytes_for;
 
 // 折叠族九条的决策与落地在子模块里：它自带约 280 行（含注释），留在本文件
 // 会把这里顶过 500 代码行上限。

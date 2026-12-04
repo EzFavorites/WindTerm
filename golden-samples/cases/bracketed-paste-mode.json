@@ -1,0 +1,58 @@
+{
+  "id": "bracketed-paste-mode",
+  "title": "括号粘贴模式位",
+  "priority": "P1",
+  "rationale": "T2：内核这一侧只负责模式位；`200~`/`201~` 的包裹与「剥掉载荷里的控制字符」都是宿主行为，已在 `term-core::vt::paste_bytes_for` 的单测里钉住。这条夹具守的是「模式位别丢」——丢了就会往 vim 里粘一堆被当成命令的文本。",
+  "setup": {
+    "term": "xterm-256color",
+    "cols": 80,
+    "rows": 24,
+    "history_size": 1000
+  },
+  "actions": [
+    {
+      "type": "feed",
+      "bytes": "\u001b[?2004h"
+    },
+    {
+      "type": "check",
+      "expect": {
+        "modes": [
+          "BRACKETED_PASTE"
+        ]
+      }
+    },
+    {
+      "type": "feed",
+      "bytes": "中文粘贴"
+    },
+    {
+      "type": "check",
+      "expect": {
+        "modes": [
+          "BRACKETED_PASTE"
+        ]
+      }
+    },
+    {
+      "type": "feed",
+      "bytes": "\u001b[?2004l"
+    }
+  ],
+  "expect": {
+    "visible_lines": [
+      {
+        "row": 0,
+        "text": "中文粘贴",
+        "wrap": false
+      }
+    ],
+    "assertions": [
+      {
+        "op": "mode_unset",
+        "mode": "BRACKETED_PASTE"
+      }
+    ]
+  },
+  "schema": "windterm-golden/1"
+}

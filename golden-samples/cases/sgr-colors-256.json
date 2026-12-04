@@ -1,0 +1,58 @@
+{
+  "id": "sgr-colors-256",
+  "title": "256 色索引与 truecolor",
+  "priority": "P1",
+  "rationale": "xterm 主路径：调色板索引与 truecolor 必须各走各的通道，且 `SGR 0` 后回到默认色。这条同时是 `Snapshot` 颜色映射（上游 `Color` → 本 crate `CellColour`）的守卫——映射写错时屏幕只是「颜色不太对」，没有断言就永远发现不了。",
+  "setup": {
+    "term": "xterm-256color",
+    "cols": 80,
+    "rows": 24,
+    "history_size": 1000
+  },
+  "actions": [
+    {
+      "type": "feed",
+      "bytes": "\u001b[38;5;196mA\u001b[48;5;21mB\u001b[38;2;1;2;3mC\u001b[0mD"
+    }
+  ],
+  "expect": {
+    "visible_lines": [
+      {
+        "row": 0,
+        "text": "ABCD",
+        "wrap": false
+      }
+    ],
+    "cursor": {
+      "line": 0,
+      "col": 4
+    },
+    "assertions": [
+      {
+        "op": "cell_fg",
+        "line": 0,
+        "col": 0,
+        "value": "indexed:196"
+      },
+      {
+        "op": "cell_bg",
+        "line": 0,
+        "col": 1,
+        "value": "indexed:21"
+      },
+      {
+        "op": "cell_fg",
+        "line": 0,
+        "col": 2,
+        "value": "rgb:1,2,3"
+      },
+      {
+        "op": "cell_fg",
+        "line": 0,
+        "col": 3,
+        "value": "default"
+      }
+    ]
+  },
+  "schema": "windterm-golden/1"
+}

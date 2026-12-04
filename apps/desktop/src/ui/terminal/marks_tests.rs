@@ -488,7 +488,7 @@ struct Drawn {
 ///   计数，那些断言就会莫名其妙差 1。
 fn grid_fixture(wraps: Vec<i64>) -> term_core::grid::GridSnapshot {
     const LINE: &str = "    hello   world";
-    let mut term = term_core::vt::Terminal::new(80, 24, 0);
+    let mut term = term_io::kernel::UpstreamKernel::with_size(80, 24, 0);
     for _ in 0..23 {
         term.process(format!("{LINE}\r\n").as_bytes());
     }

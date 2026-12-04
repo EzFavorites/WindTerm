@@ -20,7 +20,7 @@
 use super::*;
 use crate::ui::icons::{self, Icon};
 use crate::ui::kit::window::{DialogId, DialogWindow};
-use term_core::vt::paste_bytes_for;
+use term_core::keys::paste_bytes_for;
 
 /// 删整棵树的扫描文案：清单里目录数少算了一个根，`+1` 的换算单独放这里。
 #[path = "filer_ops_tree_status.rs"]

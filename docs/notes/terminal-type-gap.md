@@ -2,6 +2,18 @@
 
 > 工作备忘，不是随仓库发布的设计文档；未纳入 `docs/README.md` 索引。
 > 本篇只记录**当前代码事实**与**待实施工作的拆分**，本次不改代码。
+>
+> **2026-11-30 追注（阶段 4/5 之后，本篇部分事实已过期）**：自研 VT 内核
+> `crates/term-core/src/vt.rs` 已整体删除，VT 状态机改为上游 `alacritty_terminal`
+> （`crates/term-screen/src/lib.rs`，经 `term-io::kernel::UpstreamKernel` 接线）。
+> 因此下文凡引用 `vt.rs:行号`、`Terminal` 字段（`application_cursor_keys` 等）、
+> `apps/desktop/tests/golden/*.json` 与 `GOLDEN_UPDATE=1` 的地方都已失效：
+> 金样本现在是 `golden-samples/cases/*.json`（16 份、期望值手算自规范、
+> `SHA256SUMS` 冻结，改动需跑 `python3 golden-samples/validate.py --seal` 重签）；
+> DA / DSR / CPR / DECRQM 的应答本来就在上游内核里，不再由本仓生成。
+> 结论不变的部分（终端类型只是一串 `$TERM` 信号、按键层不按类型分档）仍然成立，
+> 但要落到上游内核上做，接入点是 `alacritty_terminal::term::Config` 与
+> `term-io/src/supervisor.rs` 的构造处。
 
 ## 1. 结论速览
 

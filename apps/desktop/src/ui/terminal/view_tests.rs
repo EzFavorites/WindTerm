@@ -2,8 +2,6 @@
 
 use super::*;
 
-use super::*;
-
     fn row(text: &str) -> Vec<Cell> {
         let mut v: Vec<Cell> = text.chars().map(|ch| Cell { ch, ..Cell::default() }).collect();
         v.resize(80, Cell::default());

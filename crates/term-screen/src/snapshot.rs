@@ -125,7 +125,9 @@ impl Screen {
         Snapshot {
             cols,
             rows,
-            history: self.size.history,
+            // 用**实际**历史行数，不是配置上限：alt 屏（vim / less）的
+            // `history_size` 是 0，读配置值会让 UI 以为还能往回滚 100 行。
+            history: grid.history_size(),
             cursor_row: self.cursor_visible_row(),
             cursor_col: self.cursor_col(),
             cursor_kind: map_cursor(style.shape),

@@ -25,6 +25,16 @@ pub(crate) fn map_cursor(shape: CursorShape) -> CursorKind {
     }
 }
 
+/// `term_core::grid::Rgb` → 上游 `vte::ansi::Rgb`。
+///
+/// 回复颜色查询时方向是**反的**（主题在 `term-core`，应答要上游的类型），
+/// 所以要有这一个逆函数。两个 `Rgb` 字段完全相同，但类型不同——不写显式
+/// 转换就得在上游结构上做字段字面量，那会让「上游改了字段名」变成编译错误
+/// 扩散到语义层。
+pub(crate) fn rgb_to_upstream(c: term_core::grid::Rgb) -> alacritty_terminal::vte::ansi::Rgb {
+    alacritty_terminal::vte::ansi::Rgb { r: c.r, g: c.g, b: c.b }
+}
+
 /// `CellColour`（本 crate 值类型）→ `term_core::grid::Colour`。
 ///
 /// 两个枚举定义在各层自带一份，这里显式桥接：只有一处转换，才不会出现

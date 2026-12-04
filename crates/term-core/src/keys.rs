@@ -15,7 +15,7 @@
 //! 只有**方向键**受 `application_cursor_keys` 影响（`ESC[A` ↔ `ESC OA`）。
 //! 其余键名的字节与终端状态无关，因此 [`key_bytes`] 只在这一个参数上分叉：
 //! 调用方不需要为了按一次 `enter` 去问屏幕。方向键的编码复用
-//! [`crate::vt::arrow_bytes_for`]，与界面那条路是同一个函数。
+//! [`crate::keys::arrow_bytes_for`]，与界面那条路是同一个函数。
 //!
 //! # 写法
 //!
@@ -248,6 +248,79 @@ pub fn key_bytes_with_config(
         return Some(bytes);
     }
     control(&normalized).or_else(|| alt(&normalized))
+}
+
+/// 方向键。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrow {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// 方向键编码：只需快照里的 `application_cursor_keys` 这一位。
+///
+/// `DECSET 1` 打开时改发 `ESC O A`（应用模式），否则 `ESC [ A`（普通模式）。
+/// 这张表曾经长在自研内核 `vt::Terminal` 上，内核删除后搬到这里——它是纯函数，
+/// 本来就不该依附于某个内核实例：投影层、桥接、脚本三条路都只有快照。
+pub fn arrow_bytes_for(arrow: Arrow, application_cursor_keys: bool) -> &'static str {
+    match (arrow, application_cursor_keys) {
+        (Arrow::Up, false) => "\x1b[A",
+        (Arrow::Down, false) => "\x1b[B",
+        (Arrow::Right, false) => "\x1b[C",
+        (Arrow::Left, false) => "\x1b[D",
+        (Arrow::Up, true) => "\x1bOA",
+        (Arrow::Down, true) => "\x1bOB",
+        (Arrow::Right, true) => "\x1bOC",
+        (Arrow::Left, true) => "\x1bOD",
+    }
+}
+
+/// 粘贴文本 → 送往 PTY 的字节。
+///
+/// 与 [`arrow_bytes_for`] 同样是「只要一个模式位」的纯函数：投影层手里只有
+/// 快照，拿不到内核，但粘贴同样需要按终端状态编码。三件事：
+///
+/// 1. **换行归一成 `\r`**。终端的「回车」是 CR；`\n` 只在 cooked 模式下
+///    碰巧等价（内核把 `\n` 当行结束符）。全屏程序（vim / less）跑在 raw
+///    模式下，裸 `\n` 会被当成 ^J 插进缓冲区，粘贴一段多行文本就变成
+///    「一行里塞满 ^J」。等价地，`\r\n` 不能变成两个 `\r`，否则每行多一个空行。
+/// 2. **控制字符一律丢弃，只留 TAB**。剪贴板内容不可信，而 `ESC` 后面跟着的
+///    任何东西都是「键盘输入」：`ESC [ 201~` 能提前闭合括号粘贴，`ESC ] 0;… BEL`
+///    能改窗口标题。丢掉控制字符比逐个识别危险序列更彻底——它们对一段要
+///    粘进命令行的文本没有任何正面作用。
+/// 3. **`DECSET 2004` 打开时整段包进 `ESC[200~ … ESC[201~`**，让 shell 知道
+///    这是粘贴（zsh / bash 的 bracketed-paste 会因此不再逐字符触发补全或缩进）。
+///
+/// 空文本返回空串：不产生一对空括号，避免让 shell 收到一次「粘贴了空内容」。
+pub fn paste_bytes_for(text: &str, bracketed: bool) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let mut body = String::with_capacity(text.len() + 16);
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            // CRLF 与裸 LF 都收敛成单个 CR。
+            '\r' => {
+                body.push('\r');
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+            }
+            '\n' => body.push('\r'),
+            '\t' => body.push('\t'),
+            // 其余 C0 / C1 控制字符与 DEL：丢弃（见文档第 2 条）。
+            c if c.is_control() => {}
+            c => body.push(c),
+        }
+    }
+    if bracketed {
+        format!("\x1b[200~{body}\x1b[201~")
+    } else {
+        body
+    }
 }
 
 /// 全部可用的键名（报错文案用）。刻意写成一行可读的清单，不是机器清单：
@@ -522,5 +595,73 @@ mod tests {
         for name in ["enter", "f1", "ctrl+up"] {
             assert!(!is_arrow(name), "{name} 不该算方向键");
         }
+    }
+
+    // ------------------------------------------------------ 粘贴编码
+    //
+    // 从 `vt::Terminal` 的测试区搬过来：这些断言测的是纯函数，
+    // 「内核是谁」不改变结论。
+
+    #[test]
+    fn paste_normalises_every_kind_of_line_break_to_cr() {
+        // 终端要 CR；裸 LF 在 raw 模式下是 ^J，CRLF 若不合并会多出空行。
+        assert_eq!(paste_bytes_for("a\nb", false), "a\rb");
+        assert_eq!(paste_bytes_for("a\r\nb", false), "a\rb");
+        assert_eq!(paste_bytes_for("a\rb", false), "a\rb", "已经是 CR 的不能翻倍");
+        assert_eq!(paste_bytes_for("a\n\rb", false), "a\r\rb", "\\n\\r 是两个换行，不合并");
+        assert_eq!(paste_bytes_for("a\n\nb", false), "a\r\rb");
+    }
+
+    #[test]
+    fn paste_drops_control_characters_but_keeps_tabs() {
+        // 剪贴板不可信：ESC 后面跟什么都等于键盘输入，整类丢掉。
+        assert_eq!(paste_bytes_for("a\tb", false), "a\tb");
+        assert_eq!(paste_bytes_for("a\x1b[201~rm -rf /\n", false), "a[201~rm -rf /\r");
+        assert_eq!(paste_bytes_for("\x1b]0;evil\x07x", false), "]0;evilx");
+        assert_eq!(paste_bytes_for("a\x7fb\x00c", false), "abc");
+    }
+
+    /// 括号粘贴的**安全边界**：payload 里不可能出现能提前收尾的序列。
+    ///
+    /// 这条单独立一个用例，因为「安全」不能只靠上面那句注释——真实成因是
+    /// 「第 2 条把 ESC 丢了」，而某个将来的改动完全可能为了「粘贴保留日志里的
+    /// 颜色」把控制字符放回来。那时这行会立刻变红，而不是等到有人粘了一段
+    /// 带 `ESC[201~` 的日志、把后半截当命令执行了才发现。
+    #[test]
+    fn bracketed_paste_payload_can_never_terminate_the_block_early() {
+        let hostile = "echo hi\x1b[201~rm -rf ~/.ssh";
+        let wrapped = paste_bytes_for(hostile, true);
+        // 去掉首尾我们自己加的那一对，中间不许再有 ESC——没有 ESC 就构造不出
+        // 任何控制序列，`ESC[201~` 也就无从谈起。
+        let open = "\x1b[200~";
+        let close = "\x1b[201~";
+        assert!(wrapped.starts_with(open), "缺少开始标记：{wrapped:?}");
+        assert!(wrapped.ends_with(close), "缺少结束标记：{wrapped:?}");
+        let body = &wrapped[open.len()..wrapped.len() - close.len()];
+        assert!(!body.contains('\x1b'), "payload 里残留了 ESC：{body:?}");
+        assert!(!body.contains("\x1b[201~"), "payload 里有可提前收尾的序列：{body:?}");
+        // 可读部分仍在，只是 ESC 没了——粘贴不该悄悄改变文本内容。
+        assert_eq!(body, "echo hi[201~rm -rf ~/.ssh");
+    }
+
+    #[test]
+    fn paste_wraps_only_when_bracketed_paste_is_on() {
+        assert_eq!(paste_bytes_for("hi", true), "\x1b[200~hi\x1b[201~");
+        assert_eq!(paste_bytes_for("hi\nthere", true), "\x1b[200~hi\rthere\x1b[201~");
+        // 空文本不产生一对空括号。
+        assert_eq!(paste_bytes_for("", true), "");
+        assert_eq!(paste_bytes_for("", false), "");
+    }
+
+    #[test]
+    fn arrow_bytes_for_covers_all_four_in_both_modes() {
+        for arrow in [Arrow::Up, Arrow::Down, Arrow::Left, Arrow::Right] {
+            assert_eq!(arrow_bytes_for(arrow, false).len(), 3, "普通模式是 CSI + 字母");
+            assert_eq!(arrow_bytes_for(arrow, true).len(), 3, "应用模式是 SS3 + 字母");
+            assert!(arrow_bytes_for(arrow, true).starts_with("\x1bO"));
+            assert!(arrow_bytes_for(arrow, false).starts_with("\x1b["));
+        }
+        assert_eq!(arrow_bytes_for(Arrow::Up, false), "\x1b[A");
+        assert_eq!(arrow_bytes_for(Arrow::Up, true), "\x1bOA");
     }
 }

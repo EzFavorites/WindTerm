@@ -36,20 +36,12 @@ socket2 = "0.6"
 # BSD-3-Clause（编码表来自 WHATWG，BSD-3-Clause）。只在 IO 层解码，term-core
 # 仍只吃 UTF-8 字节。UTF-8 / 未知标签走零拷贝直传。
 encoding_rs = "0.8"
-# 上游内核（alacritty_terminal）适配器。**可选**：默认不编译，走自研内核，
-# 保证既有路径零变化、可随时回退。打开 `kernel-upstream` 后 supervisor 改由
-# `term_screen::Screen` 驱动。
+# 内核本体（alacritty_terminal 的适配层）。阶段 5 之后**不再是可选依赖**：
+# 自研内核已删除，「哪条路」不再是二选一，开关也就没有存在的理由了。
 #
-# 为什么不做成无条件依赖：它带入 polling / rustix / signal-hook / home /
-# parking_lot 等 24 个包（即使 default-features=false）。这些包与本 crate 现有
-# 的 portable-pty 有重叠但不同源，无条件引入会让所有构建档都背上它，而迁移期
-# 需要「两条路都能编、按开关选一条」。
-term-screen = { path = "../term-screen", optional = true }
-
-[features]
-default = []
-# 由上游 alacritty 内核驱动（`kernel::UpstreamKernel`）。
-kernel-upstream = ["dep:term-screen"]
+# 它带入 polling / rustix / signal-hook / home / parking_lot 等 24 个包。
+# 迁移期曾用 feature 挡住这笔开销，但那笔账现在不成立了——没有第二个选择了。
+term-screen = { path = "../term-screen" }
 
 [dev-dependencies]
 # `nix` 现在**只**被 `serial_channel` 的测试用到：造一对 pty 当假串口

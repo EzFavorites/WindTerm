@@ -37,7 +37,7 @@ pub enum Effect {
     ///
     /// reducer 只声明意图，**不携带内容**：本层是纯函数，拿不到也没必要拿剪贴板；
     /// 文本由投影向框架索取（`ViewportCommand::RequestPaste`），再交给
-    /// `term_core::vt::paste_bytes_for` 按终端模式编码。
+    /// `term_core::keys::paste_bytes_for` 按终端模式编码。
     Paste,
     /// 会话日志的开始 / 停止 / 暂停 / 恢复 / 打开文件 / 打开目录。
     ///

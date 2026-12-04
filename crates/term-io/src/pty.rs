@@ -195,11 +195,29 @@ impl PtySession {
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
+        self.resize_px(cols, rows, term_core::pixel::CellPixels::UNKNOWN);
+    }
+
+    /// 带 cell 像素的 resize：像素同时写进 `ws_xpixel` / `ws_ypixel`。
+    ///
+    /// 不知道像素时仍然要写一次（行列必须生效），像素位填 0 —— 那是
+    /// `TIOCSWINSZ` 的「未提供」约定，与「写成 1×1」是两回事。
+    pub fn resize_px(&mut self, cols: usize, rows: usize, cell: term_core::pixel::CellPixels) {
+        let (pw, ph) = if cell.is_known() {
+            // 文本区像素 = 列数 × 单格宽。**不是**窗口像素：PTY 这一层只知道
+            // 文本区，边框与标题栏不在它的语义里。
+            (
+                (cols as u32 * cell.width as u32).min(u16::MAX as u32) as u16,
+                (rows as u32 * cell.height as u32).min(u16::MAX as u32) as u16,
+            )
+        } else {
+            (0, 0)
+        };
         let _ = self.master.resize(PtySize {
             rows: rows as u16,
             cols: cols as u16,
-            pixel_width: 0,
-            pixel_height: 0,
+            pixel_width: pw,
+            pixel_height: ph,
         });
     }
 

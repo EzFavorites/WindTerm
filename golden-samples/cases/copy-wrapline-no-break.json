@@ -1,0 +1,40 @@
+{
+  "id": "copy-wrapline-no-break",
+  "title": "复制软折行不插换行",
+  "priority": "P0",
+  "rationale": "用户提的第一条复制约束：「首先要保证复制没有多余断点」。软折行末 cell 带 WRAPLINE，复制时因此不插 `\\n`；插了就是把一条命令粘成四条，粘回终端直接执行出错。",
+  "setup": {
+    "term": "xterm-256color",
+    "cols": 80,
+    "rows": 24,
+    "history_size": 1000
+  },
+  "actions": [
+    {
+      "type": "feed",
+      "bytes": "echo "
+    },
+    {
+      "type": "feed",
+      "bytes": "a",
+      "repeat": 300
+    },
+    {
+      "type": "select",
+      "all": true
+    }
+  ],
+  "expect": {
+    "clipboard": "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "content_chars": 304,
+    "assertions": [
+      {
+        "op": "cell_flag",
+        "line": 0,
+        "col": 79,
+        "flag": "WRAPLINE"
+      }
+    ]
+  },
+  "schema": "windterm-golden/1"
+}

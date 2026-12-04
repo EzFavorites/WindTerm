@@ -72,10 +72,10 @@ pub struct Screen {
     size: ScreenSize,
     /// OSC 133 前置解析器：旁路观察，不改字节流。
     osc133: Osc133,
-    /// 已识别的命令块标记（按识别顺序，**相对行号**）。
-    /// 语义层用 `meta`，这里保留是给「只关心有无标记」的轻量调用方。
-    marks: Vec<MarkAt>,
-    /// 主屏的绝对行号侧表。
+    /// 主屏的绝对行号侧表。命令块标记只存在这里（`RowMeta::note_mark`），
+    /// 不另存一份：2026-11-30 删掉了 `Screen::marks` 那份平行的 `Vec`——
+    /// 它只被两个单测读、从不清空，一条长 shell 会话就是一条只涨不落的表，
+    /// 而内容与 `meta().marks()` 完全重复。
     meta_primary: RowMeta,
     /// 备用屏的绝对行号侧表。
     ///
@@ -97,6 +97,13 @@ pub struct Screen {
     app_keypad_keys: bool,
     /// 声明的终端类型。只作记录，不改变解析行为（见 `set_term_type`）。
     term_type: TerminalType,
+    /// 单 cell 的物理像素。`UNKNOWN` = 宿主还没量到（首帧 / 无渲染）。
+    ///
+    /// 只有一条查询（`CSI 14t` 文本区像素尺寸）用它，但那条查询在
+    /// `chafa` / 图像协议 / `vim` 的像素级布局里是启动路径上的必修项。
+    cell_px: term_core::pixel::CellPixels,
+    /// 应答颜色查询（`OSC 4/10/11`）用的调色板。宿主可覆盖成当前主题。
+    palette: term_core::theme::Palette,
     /// 待施加的批次时间戳（宿主 `stamp_row` 设置，`feed` 消费）。
     ///
     /// 不消费即清除是**刻意**的：自研内核的 `stamp_row` 同样会把时刻留在
@@ -120,7 +127,6 @@ impl Screen {
             sink,
             size,
             osc133: Osc133::new(),
-            marks: Vec::new(),
             meta_primary: meta,
             meta_alt: RowMeta::new(),
             meta_is_alt: false,
@@ -133,6 +139,8 @@ impl Screen {
             app_cursor_keys: false,
             app_keypad_keys: false,
             term_type: TerminalType::Xterm256,
+            cell_px: term_core::pixel::CellPixels::UNKNOWN,
+            palette: term_core::theme::Palette::builtin("default"),
             pending_time: None,
         }
     }
@@ -160,7 +168,11 @@ impl Screen {
     /// 分段推进给上游。分段而不是整段推进，是为了让每条标记的锚点取到
     /// 「它出现那一刻」的光标行——整段推进后光标可能已被若干 `\r\n` 推走。
     /// 字节顺序与原始输入完全一致，因此显示结果不受影响。
-    pub fn feed_with_time(&mut self, bytes: &[u8], now: Option<u64>) {
+    ///
+    /// 不 `pub`：唯一调用者是本文件的 [`feed`](Screen::feed)，时间戳一律经
+    /// `set_pending_time` 挂上再喂——对外多开一个「随手传个 now」的口子，
+    /// 只会让某条路径绕过待用槽，同一批字节出现两个时刻。
+    fn feed_with_time(&mut self, bytes: &[u8], now: Option<u64>) {
         self.received += bytes.len() as u64;
         let hits = self.osc133.scan(bytes);
         if hits.is_empty() {
@@ -181,7 +193,6 @@ impl Screen {
             self.sync_meta(now);
             let line = self.term.grid().cursor.point.line.0;
             self.meta_mut().note_mark(hit.mark, line);
-            self.marks.push(MarkAt { mark: hit.mark, grid_line: line });
         }
         if prev < bytes.len() {
             self.parser.advance(&mut self.term, &bytes[prev..]);
@@ -305,14 +316,13 @@ impl Screen {
         }
     }
 
-    /// 已识别的 OSC 133 命令块标记。
-    pub fn marks(&self) -> &[MarkAt] {
-        &self.marks
-    }
-
-    /// 取走已识别的标记（供语义层消费后清空，避免无限增长）。
-    pub fn take_marks(&mut self) -> Vec<MarkAt> {
-        std::mem::take(&mut self.marks)
+    /// 已识别的 OSC 133 命令块标记，转给侧表（唯一持有者）。
+    ///
+    /// 曾经这里还有一份平行的 `Screen::marks` 与一个 `take_marks()` 排水口。
+    /// 排水口一直没人调用，于是那份表在长会话里只涨不落；而它的内容本来就是
+    /// `meta().marks()` 的拷贝。2026-11-30 两份一起删掉：标记只有一个来源。
+    pub fn marks(&self) -> &[(i64, ShellMark)] {
+        self.meta().marks()
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -371,8 +381,82 @@ impl Screen {
         &self.sink
     }
 
+    /// 取走内核待写回 PTY 的应答字节。
+    ///
+    /// 三类应答汇成一条流：
+    ///
+    /// - 上游自己生成的（DA / DSR / CPR / DECRQM / `CSI 18t`），已经在
+    ///   `sink.replies` 里；
+    /// - `OSC 4/10/11` 颜色查询——上游只给 index 与格式化闭包，颜色得宿主填；
+    /// - `CSI 14t` 文本区像素——上游给闭包，像素得宿主填。
+    ///
+    /// 后两类的先后顺序与到达顺序一致：它们各自独立解析，交错不影响语义，
+    /// 但保持顺序能让抓包对照上游行为时不用脑内排序。
     pub fn take_replies(&mut self) -> String {
-        self.sink.take_replies()
+        let mut out = self.sink.take_replies();
+        for (index, formatter) in self.sink.take_color_requests() {
+            out.push_str(&formatter(self.query_color(index)));
+        }
+        for formatter in self.sink.take_size_requests() {
+            out.push_str(&formatter(self.window_size()));
+        }
+        out
+    }
+
+    /// 设置单 cell 的物理像素（宿主在 resize 时一并给出）。
+    ///
+    /// 故意没有对称的 getter：像素只有两个读者（`CSI 14t` 应答与本文件的
+    /// `window_size`），都在本文件里。2026-11-30 删掉了 `cell_pixels()`——
+    /// 零调用方的 getter 会让人误以为「外面有人靠它算布局」。
+    pub fn set_cell_pixels(&mut self, cell: term_core::pixel::CellPixels) {
+        self.cell_px = cell;
+    }
+
+    /// 设置应答颜色查询用的调色板。
+    ///
+    /// **当前没有调用方**（2026-11-30 审查实测：全仓 0 处）。也就是说
+    /// `OSC 4` / `OSC 10` / `OSC 11` 的查询应答今天报的是内置 xterm 那套色，
+    /// 不是用户在设置里选的主题色。这不是崩溃级缺陷——回退值本身是安全的
+    /// （见下），但「宿主传入当前主题」这句当时的设想没有落地，
+    /// 已登记为 U7（`terminal-refactor-06-open-issues.md`）。接线顺序是：
+    /// 宿主在开会话与主题切换时各发一次 → `term-io` 加 `Command::Palette`
+    /// → 监管线程里 `vt.set_palette(p)`。
+    ///
+    /// 不设置时用内置 xterm 回退：宁可报告一套标准色，也不要把 0,0,0 报出去
+    /// ——后者会让 `vim` 的 `termguicolors` 直接把界面刷成黑底黑字。
+    pub fn set_palette(&mut self, palette: term_core::theme::Palette) {
+        self.palette = palette;
+    }
+
+    /// 把查询到的颜色翻译成实际 RGB。
+    ///
+    /// 优先级照协议：`OSC 4/10/11` 显式设过的值（上游 `Colors` 里的 `Some`）
+    /// 优先，其次才是主题调色板。
+    fn query_color(&self, index: usize) -> alacritty_terminal::vte::ansi::Rgb {
+        // 上游 `Colors` 只有 269 项；越界下标会 panic，所以先挡一道。
+        if index < alacritty_terminal::term::color::COUNT {
+            if let Some(c) = self.term.colors()[index] {
+                return c;
+            }
+        }
+        match index {
+            0..=255 => mapping::rgb_to_upstream(self.palette.xterm256(index as u8)),
+            // NamedColor::Background
+            257 => mapping::rgb_to_upstream(self.palette.default_bg),
+            // 256 = Foreground、258 = Cursor，其余 Dim*/BrightForeground 都用前景近似：
+            // 这些项在 xterm-256color 下极少被查询，报一个同族的颜色比报黑色安全。
+            _ => mapping::rgb_to_upstream(self.palette.default_fg),
+        }
+    }
+
+    /// 组装 `CSI 14t` 应答要用的窗口尺寸。
+    fn window_size(&self) -> alacritty_terminal::event::WindowSize {
+        alacritty_terminal::event::WindowSize {
+            num_lines: self.term.screen_lines().min(u16::MAX as usize) as u16,
+            num_cols: self.term.columns().min(u16::MAX as usize) as u16,
+            cell_width: self.cell_px.width,
+            cell_height: self.cell_px.height,
+        }
     }
 
     pub fn cols(&self) -> usize {
@@ -396,6 +480,26 @@ impl Screen {
         let offset = self.term.grid().display_offset() as i32;
         let line = self.term.grid().cursor.point.line.0 + offset;
         usize::try_from(line).unwrap_or(0)
+    }
+
+    /// 当前视口相对底部的位移（0 = 贴底跟随输出）。
+    ///
+    /// 直接指向上游 `Grid::display_offset`：它在 `Grid` 内部，因此随
+    /// `swap_alt` 互换——主屏回看位置在进出 vim 后天然恢复，不需要我们存。
+    pub fn scroll_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    /// 滚动视口。`delta` 正数 = 往历史看（`display_offset` 增加）。
+    ///
+    /// 只是把上游 `Term::scroll_display(Scroll::Delta)` 透出来。为什么不自己攒
+    /// 一个 offset：工具条滚动、滚轮、键位（`Shift+PageUp`）都会走这一条，
+    /// 自己存就会与内核内的 offset 分叉——两处同时改时，滚动条位置与屏幕内容
+    /// 会各说各话。上游在 `display_offset == 0` 且 delta 为负时自动钳住，
+    /// 不会滚过头。
+    pub fn scroll_display(&mut self, delta: i32) {
+        use alacritty_terminal::grid::Scroll;
+        self.term.scroll_display(Scroll::Delta(delta));
     }
 
     pub fn cursor_col(&self) -> usize {
@@ -457,11 +561,29 @@ impl Screen {
     ///
     /// 这就是「复制无多余断点」的实现原型：软折行末 cell 带 `WRAPLINE`，
     /// 因此不插 `\n`；只有真正的硬换行才断。
+    ///
+    /// **宽字符的 spacer 格跳过不抄**。一张「中文表格」复制出来变成「中 文 表 格」，
+    /// 是复制路径上最容易发生、也最难被当成 bug 的失真：粘贴回去时中文之间的空格
+    /// 是真实字符，`grep` / 参数解析全都会错。spacer 是宽字符右侧的占位格，它的
+    /// `c` 恰好是 `' '`，只按格抄就会把它当空格。
+    ///
+    /// 判据用「前一格是宽字符」而不是「本格是 spacer」：`CellSnap` 是给渲染层的
+    /// 值类型，没有 `WIDE_CHAR_SPACER` 位（渲染不需要它）；而宽字符恒占一格主体
+    /// + 一格 spacer，所以「主体的下一格」必然是 spacer，这个推导等价且更省字段。
     pub fn copy_all_visible(&self) -> String {
         let snap = self.snapshot();
         let mut out = String::new();
         for row in &snap.lines {
-            let line: String = row.cells.iter().map(|c| c.ch).collect();
+            let mut line = String::new();
+            let mut after_wide = false;
+            for cell in &row.cells {
+                if after_wide {
+                    after_wide = false;
+                    continue;
+                }
+                line.push(cell.ch);
+                after_wide = cell.wide;
+            }
             out.push_str(line.trim_end());
             let continues = row.cells.last().map(|c| c.wrapline).unwrap_or(false);
             if !continues {

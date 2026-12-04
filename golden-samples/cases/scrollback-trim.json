@@ -1,0 +1,54 @@
+{
+  "id": "scrollback-trim",
+  "title": "历史裁剪后的可见内容与侧表自洽",
+  "priority": "P0",
+  "rationale": "blueprint 5.1：裁剪会让上游的行坐标整体 +k。装订线三列必须挂在绝对行号上，否则长跑会话里整列错位、而号码本身看起来仍然合法——最难发现的一类 bug。本条钉住裁剪后的可见内容与「侧表长度 = history + rows」的一致性。",
+  "setup": {
+    "term": "xterm-256color",
+    "cols": 20,
+    "rows": 4,
+    "history_size": 3
+  },
+  "actions": [
+    {
+      "type": "feed",
+      "bytes": "R01\r\nR02\r\nR03\r\nR04\r\nR05\r\nR06\r\nR07\r\nR08\r\nR09\r\nR10\r\n"
+    }
+  ],
+  "expect": {
+    "visible_lines": [
+      {
+        "row": 0,
+        "text": "R08",
+        "wrap": false
+      },
+      {
+        "row": 1,
+        "text": "R09",
+        "wrap": false
+      },
+      {
+        "row": 2,
+        "text": "R10",
+        "wrap": false
+      },
+      {
+        "row": 3,
+        "text": "",
+        "wrap": false
+      }
+    ],
+    "cursor": {
+      "line": 3,
+      "col": 0
+    },
+    "display_offset": 0,
+    "history": 3,
+    "assertions": [
+      {
+        "op": "abs_row_align"
+      }
+    ]
+  },
+  "schema": "windterm-golden/1"
+}

@@ -601,6 +601,20 @@ impl SessionPool {
         self.with(id, |s| s.resize(cols, rows)).is_some()
     }
 
+    /// 带 cell 像素的 resize（`CSI 14t` / `TIOCSWINSZ` 用）。
+    ///
+    /// 与 [`resize`](Self::resize) 并存而不是替换：脚本与桥接只关心行列，
+    /// 它们没有字体度量，逼它们编一个像素值是错的。
+    pub fn resize_pixels(
+        &self,
+        id: SessionId,
+        cols: usize,
+        rows: usize,
+        cell: term_core::pixel::CellPixels,
+    ) -> bool {
+        self.with(id, |s| s.resize_pixels(cols, rows, cell)).is_some()
+    }
+
     /// 请求任意行区间的只读事实窗口（回看 / 选区 / 查找共用）。
     /// 结果从 [`screen_window`](SessionPool::screen_window) 取。
     pub fn request_range(&self, id: SessionId, range: ViewRange) -> bool {
