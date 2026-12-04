@@ -71,8 +71,8 @@ impl TerminalWindow {
     /// 把持久化层的诊断抬到前景错误条。`raise_error_notice` 是 `ui/` 内部 API，
     /// `main.rs` 在 `ui/` 之外，靠这个薄桥把「坏文件已另存 / 冲突没写」上屏。
     pub(crate) fn report_persistence_error(&mut self, ctx: &egui::Context, text: &str) {
-        // 前景条可能正被「恢复自最近留存点」占着（raise_error_notice 不顶掉
-        // 非错误类提示）。那种时候也要在状态栏留下原因——坏文件不能被静默吞掉。
+        // 前景条可能正被帧 panic 占着（raise_error_notice 不顶掉非错误类提示）。
+        // 那种时候也要在状态栏留下原因——坏文件不能被静默吞掉。
         match self.log_note.as_mut() {
             Some(existing) if !existing.contains(text) => {
                 existing.push('\n');

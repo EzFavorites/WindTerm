@@ -1,7 +1,8 @@
-//! （`docs/design/10-crash-hardening.md`）的一行提示条。
+//! 界面提示条（`docs/design/13-ui-shell.md`、`docs/design/10-crash-hardening.md`）。
 //!
 //! 两件事共用这一条：**界面某帧内部出错**（说明进程还活着、只是跳过了一帧）
-//! 与**上次没走正常退出**（说明恢复自最近留存点、可能丢了几行输出）。
+//! 与**操作失败**（写盘冲突、坏文件已另存等）。崩溃恢复不在这里出声——
+//! 下次启动静默摆回布局，不弹提示。
 //!
 //! # 为什么是浮层而不是界面上的一条固定带
 //!
@@ -22,14 +23,12 @@ use term_core::theme::CHROME_SCALE;
 /// 提示的性质决定配色与措辞的分量。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum NoticeKind {
-    /// 上次没走正常退出，已恢复最近一次留存。
-    Recovered,
     /// 界面某帧内部出错，已跳过该帧。
     UiPanic,
     /// 错误类提示（转义写错 / 偏好写盘冲突 / 待发送被丢弃）。
     ///
-    /// 与那两条一样走 `Order::Foreground`：状态栏左区在连接 / 隧道 / 日志
-    /// 状态下会被更高优先级标签占住，单靠 `log_note` 会把这类提示吃掉。
+    /// 与帧 panic 那条一样走 `Order::Foreground`：状态栏左区在连接 / 隧道 /
+    /// 日志状态下会被更高优先级标签占住，单靠 `log_note` 会把这类提示吃掉。
     Error,
 }
 
@@ -40,18 +39,6 @@ pub(in crate::ui) struct Notice {
 }
 
 impl Notice {
-    /// 「恢复自上次留存」：说清**恢复到了哪一刻**以及可能丢了什么。
-    pub(in crate::ui) fn recovered(saved_at: Option<u64>, now: u64) -> Self {
-        let ago = match saved_at {
-            Some(at) => format!("{} 秒", now.saturating_sub(at)),
-            None => String::new(),
-        };
-        Self {
-            kind: NoticeKind::Recovered,
-            text: format!("上次未正常退出，已恢复到 {ago}前的留存点（这段时间的输出可能丢失）"),
-        }
-    }
-
     /// 「这一帧画崩了」：把次数与原因一起说，用户才知道要不要重启。
     pub(in crate::ui) fn ui_panic(times: u32, reason: &str) -> Self {
         Self {
@@ -284,7 +271,7 @@ impl TerminalWindow {
 
     /// 把一条错误类提示抬到前景条；已有错误时**合并文本**而不是替换。
     ///
-    /// 恢复 / 帧 panic 的通知优先，不被错误提示顶掉；同一句话也不重复抬，
+    /// 帧 panic 的通知优先，不被错误提示顶掉；同一句话也不重复抬，
     /// 否则用户点 × 之后下一帧又会冒出来。
     pub(in crate::ui) fn raise_error_notice(&mut self, text: &str) {
         if self
@@ -385,8 +372,6 @@ fn clip(text: &str) -> String {
 /// ——提示条比窗口窄得多，窗口被拖多大都不会跟着变形。
 pub(in crate::ui) fn draw(ctx: &egui::Context, notice: &Notice) -> bool {
     let (accent, fill) = match notice.kind {
-        // 崩溃恢复是「一句解释」，不是错误：琥珀色。
-        NoticeKind::Recovered => (egui::Color32::from_rgb(0xDC, 0xB4, 0x3C), egui::Color32::from_rgb(0x2A, 0x24, 0x18)),
         // 界面内部错误：红色，明确「出问题了」。
         NoticeKind::UiPanic => (egui::Color32::from_rgb(0xD9, 0x5C, 0x5C), egui::Color32::from_rgb(0x2C, 0x1C, 0x1C)),
         // 操作失败：同属红色系，但边框比帧 panic 略亮一档。

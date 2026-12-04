@@ -54,7 +54,7 @@ pub(in crate::ui) use window_opacity::WindowOpacity;
 // 的那四个」——它锚在工具栏面板段上、有自己的输入焦点与候选表，所以自成一组。
 mod address;
 mod app_state;
-// L1 / L3（O 设计稿）：界面内部错误与「恢复自最近留存点」的同一行提示条。
+// L1：界面内部错误与操作失败共用的一行提示条（崩溃恢复不出提示）。
 // 自成一组：它不是固定框架的一部分（不占布局），也不是那四个临时覆盖层之一
 // （它没有开关，只在真有话说时存在）。
 mod notice;
@@ -336,7 +336,7 @@ pub struct TerminalWindow {
     onekeys_password_draft: Option<(String, String)>,
     /// OneKey 键盘交互应答草稿（方案名 → 按提示顺序的答案），保存时写 vault。
     onekeys_ki_draft: Option<(String, Vec<String>)>, tab_list_filter: String,
-    /// L1/L3（O 设计稿）：一行提示条——界面内部错误 / 恢复自最近留存点。
+    /// L1：一行提示条——界面内部错误 / 操作失败（崩溃恢复静默）。
     /// `None` = 没有话说。它是**浮层**，不进任何面板的布局计算。
     notice: Option<notice::Notice>,
     /// 控制面 Before* 事件队列；每帧由触发器求值层取走。
@@ -776,7 +776,7 @@ impl TerminalWindow {
         // 共用，每 pane 清一次会把其它 pane 本帧已见的键误清。
         self.term_view.begin_frame();
         self.term_view_shell.begin_frame();
-        // L1/L3：提示条**第一个画**。`main.rs` 用 `catch_unwind` 包着整个 `draw`，
+        // L1：提示条**第一个画**。`main.rs` 用 `catch_unwind` 包着整个 `draw`，
         // panic 之后本帧剩下的一半不会执行——画在最后就等于「崩了永远看不到为什么」。
         // 它是前景浮层，先画也压在上面。
         self.draw_notice(ctx);

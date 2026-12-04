@@ -203,15 +203,10 @@ fn a_panicking_frame_leaves_a_notice_that_outlives_good_frames() {
     assert!(win.notice.is_some(), "好的一帧不能把出过错的痕迹抹掉");
 }
 
-/// 两条提示的措辞各说各的事：恢复提示要给「多久以前」，错误提示要给「第几次」；
-/// 超长的 panic 文本要截断，否则提示条会横穿整个窗口。
+/// 帧 panic 要给「第几次」，超长的原因要截断，否则提示条会横穿整个窗口。
+/// 崩溃恢复不出提示，这里也不再有恢复措辞的断言。
 #[test]
-fn the_two_notices_say_different_things_and_long_reasons_are_clipped() {
-    let recovered = Notice::recovered(Some(1_000), 1_090);
-    assert_eq!(recovered.kind, NoticeKind::Recovered);
-    assert!(recovered.text.contains("90 秒"), "要说清多久以前：{}", recovered.text);
-    assert!(recovered.text.contains("未正常退出"));
-
+fn ui_panic_text_is_clipped_and_banner_stays_distinct() {
     let long = "x".repeat(500);
     let panicked = Notice::ui_panic(3, &long);
     assert_eq!(panicked.kind, NoticeKind::UiPanic);

@@ -228,37 +228,18 @@ impl TerminalWindow {
             previous.dock = self.dock.to_saved();
             previous
         };
-        // 运行期落盘一律**盖时间戳**。下次启动靠它判断
-        // 「上次的留存点是不是刚发生的」——没有这一格，三小时前的一次崩溃与
-        // 三秒前的崩溃长得一模一样。
+        // 运行期落盘一律**盖时间戳**：它记录这次留存写于何时，供下次启动
+        // 判断布局新鲜度。崩溃恢复本身静默，不再据此弹提示。
         layout_state::save_run(&saved, crate::now_secs());
     }
 
-    /// 上次没走正常退出的，启动时出一行提示。
+    /// 消费上一次的退出形态，不出任何提示。
     ///
     /// 与 [`Self::restore_layout`] 分开调用：恢复标签为空（会话库被清、Startup
-    /// 档位是 No session）时布局没有恢复，但「上次是崩的」这条事实仍然成立。
-    ///
-    /// 无论提不提示，这条事实都在这里被**消费掉**——它只对「紧接着的这一次启动」
-    /// 有意义，留着会污染下一次判断。
-    pub(in crate::ui) fn announce_recovery(&mut self) {
-        // 夹具模式（截图 / 组件出图）**不出**这条提示。理由不是「不好看」，而是
-        // 它的文案里带「N 秒前」，N = now − last_saved_at：同一套截图脚本里第一张
-        // 图会写一次留存点，于是第二张起都会弹这条，而 N 取决于两张之间隔了多久
-        // （实测间隔 1s 与 10s 得到**不同哈希**）。带着它就永远做不出可复现的
-        // 视觉基线——2026-11-18 重冻前就是这么发现的。
-        if super::super::harness::fixture_mode() {
-            return;
-        }
-        let Some(meta) = layout_state::load_meta() else {
-            return;
-        };
-        let now = crate::now_secs();
-        let announce = meta.should_announce(now);
+    /// 档位是 No session）时布局没有恢复，但「上次是不是崩的」这条事实仍然
+    /// 要被消费掉——它只对紧接着的这一次启动有意义，留着会污染下一次判断。
+    pub(in crate::ui) fn consume_exit_state(&self) {
         layout_state::clear_exit();
-        if announce {
-            self.notice = Some(super::super::notice::Notice::recovered(meta.saved_at, now));
-        }
     }
 
     /// 正常退出：给这次运行盖一个 `clean` 的戳。

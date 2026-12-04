@@ -25,37 +25,6 @@ pub const EXIT_CLEAN: &str = "clean";
 /// 没走正常收口（panic / 被外部杀掉 / 断电）。`layout.json` 里缺这一格也算。
 pub const EXIT_CRASH: &str = "crash";
 
-/// 恢复提示的时效窗口：超过这个岁数的「非正常退出」不再提示——三天前的一次
-/// 崩溃与今天的启动无关，弹出来只是噪音。
-pub const RECENT_WINDOW_SECS: u64 = 300;
-
-/// 落盘元信息。两个 `Option` 都表示「文件里没有这一格」（老文件 / 从没写过）。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LayoutMeta {
-    /// 最近一次写盘的 Unix 秒。
-    pub saved_at: Option<u64>,
-    /// 上次退出形态：`EXIT_CLEAN` / `EXIT_CRASH` / `None`（被打断）。
-    pub exit_kind: Option<String>,
-}
-
-impl LayoutMeta {
-    /// 上次是不是走了正常退出。缺这一格 = 不是。
-    pub fn is_clean(&self) -> bool {
-        self.exit_kind.as_deref() == Some(EXIT_CLEAN)
-    }
-
-    /// 要不要在启动时提示「已恢复最近留存点」。
-    ///
-    /// `now` 由宿主注入（本 crate 不读墙钟，ADR-0014 的同一口径）：判断需要
-    /// 「现在几点」，而那是宿主的事实。
-    pub fn should_announce(&self, now: u64) -> bool {
-        let Some(at) = self.saved_at else {
-            return false;
-        };
-        !self.is_clean() && now.saturating_sub(at) < RECENT_WINDOW_SECS
-    }
-}
-
 /// 只改 `last_exit_kind`，其它字段（含时间戳）一个字节不动。
 ///
 /// 退出路径**只能**走这里：那时标签已经全部收口，`SavedLayout` 代表的是一份空
@@ -67,19 +36,10 @@ pub fn mark_exit(kind: &str) -> bool {
 /// 把上一次运行的退出形态**消费掉**（启动时调用）。
 ///
 /// 语义：那条事实只对「紧接着的这一次启动」有意义。不清掉的话，一次干净退出
-/// 之后又被 `kill -9` 的运行会被判成 clean（因为文件里还留着上一轮的 clean），
-/// 该提示的时候反而静默。
+/// 之后又被 `kill -9` 的运行会继承上一轮的 `clean` 标记，文件里的退出形态就
+/// 不再描述刚刚结束的这次运行。崩溃恢复本身静默，不靠这个标记出提示。
 pub fn clear_exit() -> bool {
     patch_exit(None)
-}
-
-/// 读落盘元信息。文件不存在 / 读不出 / 不是对象 → `None`（与 `load` 同一口径：
-/// 没有就是没有，不猜）。
-pub fn load_meta() -> Option<LayoutMeta> {
-    match layout_path() {
-        Some(path) => load_meta_from(&path),
-        None => None,
-    }
 }
 
 fn patch_exit(kind: Option<&str>) -> bool {
@@ -114,27 +74,11 @@ pub(crate) fn patch_exit_at(path: &Path, kind: Option<&str>) -> bool {
     crate::persist::write_atomic(path, json.as_bytes())
 }
 
-pub(crate) fn load_meta_from(path: &Path) -> Option<LayoutMeta> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let map = value.as_object()?;
-    Some(LayoutMeta {
-        saved_at: map
-            .get("last_saved_at")
-            .and_then(serde_json::Value::as_u64),
-        exit_kind: map
-            .get("last_exit_kind")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string),
-    })
-}
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::layout_state::SavedLayout;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -155,31 +99,27 @@ mod tests {
         dir.join(crate::layout_state::LAYOUT_FILE)
     }
 
-    /// 带戳落盘 + 「要不要提示」的判定。
-    ///
-    /// 三个分支都要钉：非 clean 且新鲜 → 提示；clean → 不提示（用户是正常退出，
-    /// 不该被吓一跳）；太旧 → 不提示（三天前的崩溃与今天的启动无关）。
+    /// 直接读 `layout.json` 里的元信息字段，不经过生产层（它已不再需要读者）。
+    fn meta_field(path: &Path, key: &str) -> Option<serde_json::Value> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        value.as_object()?.get(key).cloned()
+    }
+
+    /// 运行期带戳落盘只写时间，不写退出形态；退出形态由退出路径单独盖。
+    /// 崩溃恢复静默进行，不再有「提示时效窗口」这层判断。
     #[test]
-    fn a_stamped_save_announces_only_an_unclean_recent_exit() {
+    fn a_stamped_save_records_only_the_write_time() {
         let path = tmp();
         assert!(crate::layout_state::save_to_stamped(&path, &SavedLayout::single("a"), Some(1_000)));
-        let meta = load_meta_from(&path).expect("盖了戳就该读得出来");
-        assert_eq!(meta.saved_at, Some(1_000));
-        assert_eq!(meta.exit_kind, None, "运行期落盘不该写退出形态");
-        // 距落盘 20s、且没写过 clean → 该提示。
-        assert!(meta.should_announce(1_020));
-        // 距落盘 10 分钟 → 时效外，不提示。
-        assert!(!meta.should_announce(1_000 + RECENT_WINDOW_SECS + 1));
+        assert_eq!(meta_field(&path, "last_saved_at").and_then(|v| v.as_u64()), Some(1_000));
+        assert_eq!(meta_field(&path, "last_exit_kind"), None, "运行期落盘不该写退出形态");
 
-        // 正常退出之后：即使刚写盘也不提示。
-        assert!(patch_exit_at(&path, Some(EXIT_CLEAN)));
-        let clean = load_meta_from(&path).expect("改完还能读");
-        assert!(clean.is_clean());
-        assert!(!clean.should_announce(1_001));
-
-        // 从没写过时间戳的老文件 → 无从判断新鲜度，不提示。
-        let bare = LayoutMeta::default();
-        assert!(!bare.should_announce(1_000));
+        // 从没写过的文件两格都不存在，不猜测（老文件读到空对象也是同一口径）。
+        let bare = tmp();
+        assert!(std::fs::write(&bare, "{}").is_ok());
+        assert_eq!(meta_field(&bare, "last_saved_at"), None);
+        assert_eq!(meta_field(&bare, "last_exit_kind"), None);
     }
 
     /// 退出路径**只改元信息**：布局本身（标签 / 树 / 停靠）一个字节不动。
@@ -194,14 +134,14 @@ mod tests {
         assert!(patch_exit_at(&path, Some(EXIT_CLEAN)));
         assert_eq!(crate::layout_state::load_from(&path), Some(layout.clone()), "退出标记不能动布局");
         assert_eq!(
-            load_meta_from(&path).and_then(|m| m.exit_kind),
+            meta_field(&path, "last_exit_kind").and_then(|v| v.as_str().map(str::to_string)),
             Some(EXIT_CLEAN.to_string())
         );
 
         // 下一次启动把它消费掉：那条事实只对紧接着的这一次启动有意义。
         assert!(patch_exit_at(&path, None));
         assert_eq!(
-            load_meta_from(&path).and_then(|m| m.exit_kind),
+            meta_field(&path, "last_exit_kind"),
             None,
             "消费之后不该还留着上一轮的 clean"
         );

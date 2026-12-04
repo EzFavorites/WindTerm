@@ -10,7 +10,7 @@
 //! 用参数传进去，绝不读进程级 `WINDTERM_PROFILE_DIR`——后者在并行测试下属于
 //! 别的用例，往里写等于自己制造竞态、污染别人（写这条测试时踩过一次）。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 

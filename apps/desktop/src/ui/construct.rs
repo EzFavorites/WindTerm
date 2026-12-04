@@ -479,8 +479,8 @@ impl TerminalWindow {
             onekeys_password_draft: None,
             onekeys_ki_draft: None,
             tab_list_filter: String::new(),
-            // L1/L3：出厂没有话说、也没有崩过。两条都只由 `announce_recovery`
-            // 与 `main.rs` 的 `catch_unwind` 写入。
+            // L1：出厂没有话说。这一条只由 `main.rs` 的 `catch_unwind` 写入；
+            // 崩溃恢复走静默路径，不再出提示。
             notice: None,
             lifecycle_events,
             frame_panics: 0,
@@ -529,11 +529,12 @@ impl TerminalWindow {
         // live 本地 shell 标签就是干净的出厂窗口，不用另造默认态。
         if !harness::secondary_window() {
             self.restore_layout();
-            // L3（O 设计稿 §3e）：上次没走正常退出就说一声。与 `restore_layout`
-            // 分开放，是因为「恢复出几条标签」和「上次崩没崩」是两件事——会话库
-            // 被清空、Startup 落在 No session 时前者啥也不恢复，后者照样成立。
-            // 第二实例（`Application.NewWindow`）不碰：它会消费掉那条事实。
-            self.announce_recovery();
+            // 上次退出形态消费掉，但不出声：崩溃重开与正常重启走同一条静默
+            // 恢复路径。分开放是因为「恢复出几条标签」与「上次是不是崩的」
+            // 是两件事——会话库被清空 / Startup 为 No session 时照样要清标记。
+            // 第二实例（`Application.NewWindow`）不碰：主窗口已经消费掉那条
+            // 事实，再读只会是空。
+            self.consume_exit_state();
         }
         // K3-b 出图入口：`WINDTERM_FLOAT_BAND=right` 让整条带首帧就浮起来。
         // 判据只有环境变量、没有任何默认值——生产路径不设它就零变化；这里不能

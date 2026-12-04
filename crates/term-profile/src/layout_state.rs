@@ -199,9 +199,7 @@ pub(crate) fn layout_path() -> Option<PathBuf> {
 // 元信息（时间戳 / 退出形态）单独成文件：`layout_state` 已经到单文件
 // 行数上限，而它们是**另一个关注点**（文件属性 vs 布局语义）。这里再导出一遍，
 // 是为了让调用方只认 `layout_state` 一个入口，不必知道它内部拆成了几块。
-pub use crate::layout_meta::{
-    clear_exit, load_meta, mark_exit, LayoutMeta, EXIT_CLEAN, EXIT_CRASH, RECENT_WINDOW_SECS,
-};
+pub use crate::layout_meta::{clear_exit, mark_exit, EXIT_CLEAN, EXIT_CRASH};
 
 /// 保存失败不让窗口崩（布局是可用性资产，不是数据资产），但也不装作成功。
 pub fn save(layout: &SavedLayout) -> bool {
