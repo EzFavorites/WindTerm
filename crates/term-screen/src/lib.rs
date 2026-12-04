@@ -316,6 +316,75 @@ impl Screen {
             display_offset: grid.display_offset(),
         }
     }
+
+    /// 可见区 + scrollback 的非空格字符总数。
+    ///
+    /// 用于缩放后的「内容守恒」断言：reflow 只应改变字符的**位置**，不应
+    /// 增减字符。宽字符的 spacer 格是空格，天然不计入。
+    pub fn total_chars(&self) -> usize {
+        let grid = self.term.grid();
+        let cols = self.term.columns();
+        let top = grid.topmost_line().0;
+        let bottom = grid.bottommost_line().0;
+        let mut n = 0;
+        for l in top..=bottom {
+            for c in 0..cols {
+                if grid[Point::new(Line(l), Column(c))].c != ' ' {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// 检查是否存在「被拆开的宽字符」。
+    ///
+    /// 判据：宽字符主体格（`WIDE_CHAR`）的右邻必须是 `WIDE_CHAR_SPACER`。
+    /// 若主体落在行末（无右邻）或右邻不是 spacer，屏幕上就会画出半个字——
+    /// 这正是「缩放乱码」最典型的形态。
+    pub fn split_wide_char(&self) -> Option<String> {
+        let grid = self.term.grid();
+        let cols = self.term.columns();
+        let top = grid.topmost_line().0;
+        let bottom = grid.bottommost_line().0;
+        for l in top..=bottom {
+            for c in 0..cols {
+                let cell = &grid[Point::new(Line(l), Column(c))];
+                if !cell.flags.contains(Flags::WIDE_CHAR) {
+                    continue;
+                }
+                if c + 1 >= cols {
+                    return Some(format!("line {} col {} 宽字符落在行末，无 spacer 位", l, c));
+                }
+                let next = &grid[Point::new(Line(l), Column(c + 1))];
+                if !next.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    return Some(format!(
+                        "line {} col {} 宽字符右邻不是 spacer（是 {:?}）",
+                        l, c, next.c
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// 复制可见区全部内容，按 `WRAPLINE` 判据决定是否插入换行。
+    ///
+    /// 这就是「复制无多余断点」的实现原型：软折行末 cell 带 `WRAPLINE`，
+    /// 因此不插 `\n`；只有真正的硬换行才断。
+    pub fn copy_all_visible(&self) -> String {
+        let snap = self.snapshot();
+        let mut out = String::new();
+        for row in &snap.lines {
+            let line: String = row.cells.iter().map(|c| c.ch).collect();
+            out.push_str(line.trim_end());
+            let continues = row.cells.last().map(|c| c.wrapline).unwrap_or(false);
+            if !continues {
+                out.push('\n');
+            }
+        }
+        out
+    }
 }
 
 fn map_cursor(shape: CursorShape) -> CursorKind {
