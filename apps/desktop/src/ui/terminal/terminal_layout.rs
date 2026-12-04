@@ -54,6 +54,10 @@ pub(super) const MAX_NUMBER_COLS: usize = 6;
 /// 滚动条 / 轨道宽（兼容终端 GIF 观测约 15pt）。滚动条段、边栏药丸让位复用同一个值。
 pub(super) const SB_W: f32 = 15.0;
 
+/// 滑块右缘相对 `rect.max.x` 的外扩量：CentralPanel 右 margin 8px 减去原版
+/// 滑块到窗口边线的 2px 间隙（原版图实测「还空 2 个」）= +6。滑块贴边但留 2px。
+pub(super) const PANEL_MARGIN_INSET: f32 = 6.0;
+
 /// 行号列宽度（格数）。沿用「3 格起、6 格封顶」的旧口径。
 pub(super) fn number_cols(last_line: i64) -> usize {
     let n = last_line.max(0) as u64 + 1;
@@ -174,8 +178,11 @@ impl TerminalLayout {
         // 滚动条**常显**（原版口径）：不管有没有历史都占位，避免无历史时正文列数
         // 跳变、滚动条忽隐忽现。bin 模式无滚动条段（正文铺满）。
         let sb_w = if bin { 0.0 } else { SB_W };
-        // 从右锚定：滚动条贴窗口右缘（距边线 2-3px，原版口径）。软折段紧贴滚动条左侧。
-        let sb_x = rect.max.x - sb_w;
+        // 滚动条**贴 term 显示区右边线**：`rect` 是 CentralPanel 内容区，它的右缘
+        // 距窗口右边线还有 egui 默认 frame margin（实测 8px）。原版滑块距边线
+        // 2-3px，所以把滑块右缘外扩到 `rect.max.x + MARGIN_INSET`（贴边线）。
+        // 左缘同理内收——`rect.min.x` 左侧也是同宽 margin。
+        let sb_x = rect.max.x + PANEL_MARGIN_INSET - sb_w;
         let soft_x = sb_x - soft_w;
         let body_avail = (soft_x - body_x).max(0.0);
         let cols = ((body_avail / cell_w) as usize).clamp(2, MAX_COLS);
@@ -295,11 +302,16 @@ mod tests {
     }
 
     #[test]
-    fn scrollbar_right_edge_is_flush_with_the_window_padding() {
+    fn scrollbar_right_edge_extends_past_the_panel_into_the_margin() {
         let l = layout(&MarginState::default(), true);
         let sb = l.segments[5];
         assert_eq!(sb.kind, SegmentKind::Scrollbar);
-        assert!((sb.right() - (WIN_W)).abs() < 0.01, "滚动条右缘必须贴 rect.max.x（原版距边线 2-3px）");
+        // `rect` 是 CentralPanel 内容区，右缘距窗口边线还有 PANEL_MARGIN_INSET(8px)。
+        // 滑块右缘外扩这段 margin，贴 term 显示区右边线（原版距边线 2-3px）。
+        assert!(
+            (sb.right() - (WIN_W + PANEL_MARGIN_INSET)).abs() < 0.01,
+            "滚动条右缘必须外扩 8px 贴窗口边线"
+        );
         assert!((sb.width - SB_W).abs() < 0.01);
     }
 
@@ -326,7 +338,7 @@ mod tests {
         assert_eq!(without.body_cols(), with.body_cols(), "正文列数不随历史跳变");
         // 滚动条段右缘贴窗口右缘。
         let sb = without.segments[5];
-        assert!((sb.right() - (WIN_W)).abs() < 0.01);
+        assert!((sb.right() - (WIN_W + PANEL_MARGIN_INSET)).abs() < 0.01);
     }
 
     #[test]

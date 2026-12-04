@@ -182,9 +182,10 @@ pub(super) fn paint(
     // 滚动条**常显**（原版口径）：无历史时也画轨道底色 + 满格滑块，不早退，
     // 避免滚动条忽隐忽现、正文列数跳变。
     let tr = track_rect(layout);
-    // 轨道先铺一层**不透明**底色（匹配终端深色背景）：这条竖带压在正文之上，
-    // 不铺底就会透出底下的 `a`/空格，看起来轨道里深浅不一、内容被切断。
-    painter.rect_filled(tr, 0.0, egui::Color32::from_gray(30));
+    // 轨道先铺一层**不透明**底色：这条竖带压在正文之上，不铺底就会透出底下的
+    // `a`/空格。颜色对齐原版——比终端背景(28)明显亮、又比滑块(140)暗的暗灰竖带，
+    // 原版轨道观感约 45：轨道能看出是整条滑轨，但不抢滑块。
+    painter.rect_filled(tr, 0.0, egui::Color32::from_gray(45));
     let history = history.max(0) as usize;
     let st = viewport.scroll_top(history as u64);
     let thumb = thumb_rect(tr, rows, history, st);
