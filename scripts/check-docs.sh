@@ -40,9 +40,10 @@ count_tests() {
 tests_core=$(count_tests crates/term-core)
 # 2026-11-12 底层收敛：term-runtime 拆出 term-paths（路径规则叶子）与
 # term-profile（用户档案：会话库 / 布局 / 偏好 / 快捷栏 / 搜索表）。
-# 两个新 crate 的单测都写在 src/ 里，没有 tests/ 目录。
+# 2026-12-05：term-profile 新增 tests/baseline_free_save.rs（2 条 TOCTOU
+# 回归），此前「没有 tests/ 目录」的注释已过期，与 term-io 同口径补上。
 tests_paths=$(count_tests crates/term-paths)
-tests_profile=$(count_tests crates/term-profile)
+tests_profile=$(( $(count_tests crates/term-profile) + $(grep -rcE '#\[(tokio::)?test\]' crates/term-profile/tests --include='*.rs' 2>/dev/null | awk -F: '{s+=$2} END {print s+0}') ))
 # C3：会话 IO 与线程层（pty / serial / channel / supervisor / log / local_dir）。
 # 2026-12-05 修正：`tests/` 里还有 16 条「真进程 / 真落盘」的端到端用例
 # （监管者线程起真 PTY、日志真写盘、pre-会话日志的路径重定向）。此前只数

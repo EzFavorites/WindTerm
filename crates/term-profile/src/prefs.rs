@@ -1352,7 +1352,14 @@ fn save_to_checked(path: &Path, prefs: &Prefs) -> Result<u64, SaveError> {
     // 没基线（第一次写、手改后从未 load 过的显式路径写）才跳过——那种调用方
     // 没有可过期的快照。判据不在线程全局表里，所以同线程别的 load/save 改
     // 不到这份快照的基线，「明明冲突却通过」不再可能。
-    if let Some(want) = prefs.expected_fingerprint.get() {
+    //
+    // 这一份基线要一路传到原子写（见下面的 `write_atomic_if_unchanged`），
+    // **不能**改用 `read_disk` 刚读到的 `fingerprint`：无基线调用方（如
+    // `Prefs::default()`）从没读过盘，本就没有可过期的快照；若拿首次读到的
+    // 指纹去做原子写前的二次比对，「读盘 → 原子写」之间的任何一个写者都会
+    // 让它收到虚假 Conflict。有基线时两者相等，行为不变。
+    let baseline = prefs.expected_fingerprint.get();
+    if let Some(want) = baseline {
         if fingerprint != Some(want) {
             return Err(SaveError::Conflict);
         }
@@ -1373,7 +1380,7 @@ fn save_to_checked(path: &Path, prefs: &Prefs) -> Result<u64, SaveError> {
     let Ok(json) = serde_json::to_string_pretty(prefs) else {
         return Err(SaveError::Io);
     };
-    match write_atomic_if_unchanged(path, fingerprint, json.as_bytes()) {
+    match write_atomic_if_unchanged(path, baseline, json.as_bytes()) {
         Ok(new_fingerprint) => {
             // 这份实例下一次 save 时，基线上移到这次写出的字节。
             prefs.expected_fingerprint.set(Some(new_fingerprint));
