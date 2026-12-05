@@ -57,6 +57,7 @@ fn hex_tab(pool: &std::sync::Arc<term_session::SessionPool>, hex: HexParams) -> 
         view: ScreenImage::blank(80, 0, 0..24),
         viewport: Viewport::new(),
         selections: Selections::default(),
+        focus: None,
         last_request: None,
         preview_screen: None,
         preview_last_request: None,

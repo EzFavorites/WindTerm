@@ -303,29 +303,51 @@ pub(super) fn caret_segment(
     segments.cell_to_segment(line_idx, cc)
 }
 
-/// 当前行底色是否命中本段：唯一判据。`caret_seg` 与 `seg_idx` 同为段表下标。
-pub(super) fn caret_band_matches(caret_seg: Option<usize>, seg_idx: usize) -> bool {
-    caret_seg == Some(seg_idx)
+/// 整行淡底是否命中本段：唯一判据。`band_seg` 与 `seg_idx` 同为段表下标。
+pub(super) fn band_matches(band_seg: Option<usize>, seg_idx: usize) -> bool {
+    band_seg == Some(seg_idx)
 }
 
-/// 本帧当前行锚点：贴底且光标在屏内时，返回它落入的视觉段序号。
+/// 鼠标点击的**焦点行**落入的视觉段序号（独立指示器，不跟光标）。
 ///
-/// 从 `pane.rs` 外挂到这里，让「边栏条带 / 正文底色 / 光标块」三处调用方
-/// 拿到的都是 `caret_segment()` 这同一把尺子的结果，不各自再算一遍。
-pub(super) fn caret_anchor(
+/// 原版黄金样板里的两个指示器分工：边栏条带 / 品红行号 / 光标块跟**光标**，
+/// 正文整行淡底跟**鼠标点击的那一行**。在回看区点一行时两者分离是设计
+/// （样板图三），不是错位——所以这里刻意不读 `cursor`。
+pub(super) fn focus_segment(
+    image: &ScreenImage,
+    segments: &term_app::wrap::SegmentTable,
+    focus: (i64, usize),
+) -> Option<usize> {
+    let (row, col) = focus;
+    let line_idx = super::pane::screen_index_of(image, row)?;
+    segments.cell_to_segment(line_idx, col)
+}
+
+/// 一帧两把锚点：`(边栏/品红行号/光标块的段, 正文整行淡底的段)`。
+///
+/// 前者跟光标（贴底才有），后者优先跟鼠标点击的焦点行——焦点行是**独立**
+/// 指示器，回看时也照画；还没点过时回落到光标段，于是默认画面与改造前
+/// 逐像素相同。
+pub(super) fn anchors(
     image: &ScreenImage,
     at_bottom: bool,
     cursor: (usize, usize),
     rows: usize,
     cols: usize,
     wrap_cfg: term_app::wrap::WrapConfig,
-) -> Option<usize> {
-    if !at_bottom { return None; }
-    let (cr, cc) = cursor;
-    let cr = cr.min(rows.saturating_sub(1));
-    let cc = cc.min(cols.saturating_sub(1));
+    focus: Option<(i64, usize)>,
+) -> (Option<usize>, Option<usize>) {
     let segments = term_app::wrap::segments_for_wrap(image, wrap_cfg);
-    caret_segment(image, &segments, cr, cc)
+    let caret = at_bottom.then(|| {
+        let (cr, cc) = cursor;
+        let cr = cr.min(rows.saturating_sub(1));
+        let cc = cc.min(cols.saturating_sub(1));
+        caret_segment(image, &segments, cr, cc)
+    }).flatten();
+    let band = focus
+        .and_then(|f| focus_segment(image, &segments, f))
+        .or(caret);
+    (caret, band)
 }
 
 /// 把前景色按 `alpha` 前置乘法压成一个半透明色（手算，理由见上）。
@@ -391,8 +413,9 @@ pub fn paint_rows(
     selections: &Selections,
     selection_bg: Color32,
     alt_row_bg: bool,
-    // 当前行标记命中的**视觉段序号**（光标所在段）；`None` = 不画。
-    caret_seg: Option<usize>,
+    // 正文整行淡底命中的**视觉段序号**（焦点行所在段）；`None` = 不画。
+    // 它与边栏那把锚是两回事：这里跟鼠标点击行，边栏跟光标。
+    band_seg: Option<usize>,
     highlight_rows: &[i64],
     fold_rows: &[i64],
     word_cells: &[(i64, usize)],
@@ -512,13 +535,11 @@ pub fn paint_rows(
         // - 在字形之前 —— 底色永远不许盖住文字，这是「底色」与「标记」的分界；
         // - 在选区之前 —— 选中一段时选区那档更亮，选择本身要压过光标行提示。
         //
-        // `caret_seg` 是光标实际落入的**视觉段序号**，与 `paint_cursor` 走同一
-        // 个 `caret_segment()` 反查、与边栏共用同一个值。原版样板里一条软折
-        // 逻辑行只有光标所在那段被标为当前行，续段（青色 `~`）不参与；按绝对
-        // 行比对会把每段都点亮，按内容行比对又会在回看 / 折叠时错位。只有段
-        // 序号同时满足「与光标同行」和「只亮一段」。关软折时段表恒等，段序号
-        // == 行下标，零像素变化。
-        if caret_band_matches(caret_seg, i) {
+        // `band_seg` 是**焦点行**（鼠标点击行）落入的视觉段序号。它不跟光标：
+        // 边栏条带 / 品红行号 / 光标块用光标段，这条淡底用点击段——回看区点
+        // 一行时两者分离，正是原版样板图三的形状。软折时只亮点击的那一段，
+        // 续段（青色 `~`）保持普通色；关软折时段表恒等，零像素变化。
+        if band_matches(band_seg, i) {
             // 六段布局：光标行底色夹在正文列内（body_cols），不铺到软折段 / 滚动条。
             let w = (body_cols.min(image.cols) as f32) * cell.x;
             painter.rect_filled(

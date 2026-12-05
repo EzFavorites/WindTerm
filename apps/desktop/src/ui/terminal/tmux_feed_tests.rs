@@ -35,6 +35,7 @@ fn bare_tab() -> Tab {
         view: term_core::grid::ScreenImage::blank(80, 0, 0..24),
         viewport: term_app::viewport::Viewport::new(),
         selections: term_app::selection::Selections::default(),
+        focus: None,
         last_request: None,
         preview_screen: None,
         preview_last_request: None,

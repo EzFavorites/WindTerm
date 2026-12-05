@@ -150,6 +150,7 @@ pub(in crate::ui) fn tab_from(
             screen: None,
             viewport: Viewport::new(),
             selections: Selections::default(),
+            focus: None,
             last_request: None,
             preview_screen: None,
             preview_last_request: None,

@@ -64,6 +64,13 @@ pub struct Tab {
     /// 而 `ViewState` 只装领域语义、只能由 `reduce` 写。9 条集合命令改的正是它，
     /// 落地在 `ui/terminal/pane.rs`（那里才拿得到本帧的事实窗口）。
     pub selections: Selections,
+    /// 鼠标最后一次点击的**焦点行**：`(LineSlice::row, 列)`，与选区同一把尺子
+    /// （`row` 相对当前网格，滚动不漂）。
+    ///
+    /// 原版黄金样板里它是**独立指示器**：正文整行淡底跟它，而边栏条带 / 品红
+    /// 行号 / 光标块跟光标。在回看区点一行时两者分离是设计，不是错位
+    /// （样板的图三）。`None` = 本次会话还没点过 → 正文底色回落到光标段。
+    pub(in crate::ui) focus: Option<(i64, usize)>,
     /// 最近一次范围请求与当时的版本，避免每帧重复上行。
     ///
     /// 存 [`ViewRange`](term_core::coords::ViewRange) 而不是裸 `Range<i64>`：

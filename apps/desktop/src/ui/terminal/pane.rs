@@ -506,6 +506,7 @@ impl TerminalWindow {
                 &term_app::selection::Pairs::parse(&tab.config.bracket_pairs),
                 self.wrap_settings.with(tab.word_wrap),
                 mouse_events.double_event,
+                &mut tab.focus,
             );
         }
 
@@ -767,14 +768,13 @@ impl TerminalWindow {
         // 2026-11-07：margin 先画。当前行的整行淡底必须压在 cell 背景**之下**，
         // 否则用户设的 ANSI 背景色会被边栏抢走；而边栏自己的字永远不会和正文
         // 重叠（正文从 `start_x` 开始）。
-        // 当前行标记（边栏条带 + 品红行号/时间戳）与正文底色、光标块必须锚在
-        // **同一个视觉段**。走 `view::caret_segment()`（光标块也用它），软折时
-        // 只有光标落入的那段被点亮；回看时整块不画。
+        // 当前行有两个**互不绑定**的指示器（原版黄金样板）：边栏条带 / 品红
+        // 行号 / 光标块跟光标；正文整行淡底跟**鼠标点击的焦点行**（在回看区点
+        // 一行时两者分离是设计，见样板图三）。`anchors()` 一次给出两把锚。
         let wrap_cfg = self.wrap_settings.with(tab.word_wrap);
         let snap = &tab.snapshot;
-        let current_seg = view::caret_anchor(
-            image, tab.viewport.is_bottom(), snap.cursor, snap.rows, snap.cols, wrap_cfg,
-        );
+        let (current_seg, band_seg) =
+            view::anchors(image, tab.viewport.is_bottom(), snap.cursor, snap.rows, snap.cols, wrap_cfg, tab.focus);
         // margin 的三列（行号 / 时间戳 / 提示符符号）都是**网格坐标**的产物：
         // hex 下既没有「第几行」，时间戳也无处对齐，所以整块跳过。
         if !bin {
@@ -818,8 +818,8 @@ impl TerminalWindow {
             hex,
             self.alt_row_bg,
             wrap_cfg,
-            // 正文底色与边栏条带 / 光标块共用同一个段序号。
-            current_seg,
+            // 正文整行淡底跟**焦点行**（鼠标点击行），与边栏那把锚分开。
+            band_seg,
             bin,
         );
 

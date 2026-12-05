@@ -90,6 +90,8 @@ pub(super) fn pointer_selection(
     // `Preferences ▸ Mouse Tracking ▸ Double click event`：关掉时本地双击
     // 不再选词 / 选对，单击与拖动照旧。
     double_click_enabled: bool,
+    // 鼠标点击的**焦点行**：独立指示器，正文整行淡底跟它、边栏跟光标。
+    focus: &mut Option<(i64, usize)>,
 ) {
     let image_cols = geom.cols.max(1);
     // 鼠标命中用的段表，与正文 / margin 同一口径：软折开时屏幕行 ≠ 逻辑行，
@@ -164,6 +166,15 @@ pub(super) fn pointer_selection(
             if viewport.scroll() != before {
                 ui.ctx().request_repaint();
             }
+        }
+    }
+
+    // 焦点行 = 鼠标点击的那一行：三种点击手势（单击 / 双击 / 三击）都在此记一次。
+    // 它不跟光标走——点回看区的一行时光标仍留在提示符上，两个指示器分离是设计。
+    if resp.clicked() || resp.double_clicked() || resp.triple_clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let pos = to_pos(p);
+            *focus = Some((pos.row, pos.col));
         }
     }
 

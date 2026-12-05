@@ -319,6 +319,8 @@ use super::*;
 
 /// 当前行底色 / 边栏条带 / 光标块三者锚在**同一个视觉段**（原版黄金样板的策略）。
 ///
+/// 边栏条带 / 品红行号 / 光标块：三处共用**光标**落入的那一段。
+///
 /// 原版第 6 行带 `~`（软折续段）是青色普通行，第 7 行才是品红行号 + 高亮 +
 /// 光标块，全落在光标实际所在的那一段。两条错误口径都要避开：
 /// - 按**绝对行**（`scroll_base + line.row`）：同一逻辑行的所有软折段共享一个
@@ -349,7 +351,7 @@ fn caret_mark_anchors_to_the_visual_segment_the_cursor_is_in() {
     let seg = caret_segment(&image, &segments, 0, 55);
     assert_eq!(seg, Some(1));
     for i in 0..segments.rows.len() {
-        assert_eq!(caret_band_matches(seg, i), i == 1, "段 {i} 的当前行标记");
+        assert_eq!(band_matches(seg, i), i == 1, "段 {i} 的当前行标记");
     }
 
     // 光标移到首段 / 末段：标记跟着落到那一段，不留在原段。
@@ -362,13 +364,61 @@ fn caret_mark_anchors_to_the_visual_segment_the_cursor_is_in() {
         cols: 100,
     };
     assert_eq!(caret_segment(&image, &flat, 0, 55), Some(0));
-    assert!(caret_band_matches(Some(0), 0));
+    assert!(band_matches(Some(0), 0));
 
     // 光标落在段表的 padding 之外 / 网格行查不到内容行：不画（None）。
     assert_eq!(caret_segment(&image, &segments, 0, 200), None);
     assert_eq!(caret_segment(&image, &segments, 7, 55), None);
 
     // None（回看 / 开关关）时一段都不画。
-    assert!(!caret_band_matches(None, 0));
-    assert!(!caret_band_matches(None, 1));
+    assert!(!band_matches(None, 0));
+    assert!(!band_matches(None, 1));
+}
+
+/// 焦点行是**独立指示器**：正文整行淡底跟鼠标点击行，边栏跟光标，两者分离。
+///
+/// 这是原版黄金样板图三的形状——不是错位。四条边界：分开、回落、回看照画、
+/// 窗口外不硬造。
+#[test]
+fn the_focus_row_is_an_independent_indicator_from_the_caret() {
+    // 两个内容行都填满可见字符（`pack` 会裁掉行尾空白，全空白行折不出段）。
+    let full = || vec![Cell { ch: 'a', ..Cell::default() }; 100];
+    let image = ScreenImage {
+        cols: 100,
+        version: 0,
+        range: 0..2,
+        lines: vec![
+            term_core::grid::LineSlice { row: 0, cells: full() },
+            term_core::grid::LineSlice { row: 1, cells: full() },
+        ],
+        cursor: Some((1, 5)),
+        history: 0,
+        base: 0,
+    };
+    let cfg = term_app::wrap::WrapConfig::char_default(true);
+
+    // 光标在第 1 行第 5 列（段 3），点在 0 行第 55 列（段 1）：
+    // 边栏锚与正文淡底锚各在各的段上，互不牵连。
+    let (caret, band) = anchors(&image, true, (1, 5), 2, 100, cfg, Some((0, 55)));
+    assert_eq!(caret, Some(3), "边栏 / 品红行号跟光标");
+    assert_eq!(band, Some(1), "正文整行淡底跟鼠标点击行");
+    assert_ne!(caret, band, "两个指示器分离是设计");
+
+    // 还没点过：正文淡底回落到光标段 —— 与改造前逐像素相同。
+    assert_eq!(anchors(&image, true, (1, 5), 2, 100, cfg, None), (Some(3), Some(3)));
+
+    // 回看：边栏那把锚不画（光标不在这屏），焦点行照画 —— 独立指示器
+    // 不看「贴底」这个只属于光标的判据。
+    assert_eq!(anchors(&image, false, (1, 5), 2, 100, cfg, Some((0, 55))), (None, Some(1)));
+
+    // 焦点行落在窗口之外（已滚出这一屏）：不硬造标记，回落光标段。
+    assert_eq!(anchors(&image, true, (1, 5), 2, 100, cfg, Some((99, 0))), (Some(3), Some(3)));
+
+    // 直接查段：`focus_segment` 只认「这一行 + 这一列」，同一逻辑行的
+    // 其它软折段不命中。
+    let segments = term_app::wrap::segments_for_wrap(&image, cfg);
+    assert_eq!(focus_segment(&image, &segments, (0, 55)), Some(1));
+    assert_eq!(focus_segment(&image, &segments, (0, 85)), Some(2));
+    assert_eq!(focus_segment(&image, &segments, (1, 5)), Some(3));
+    assert_eq!(focus_segment(&image, &segments, (42, 0)), None, "窗口外的行不给段");
 }
