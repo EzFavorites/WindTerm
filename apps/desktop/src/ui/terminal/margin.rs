@@ -14,6 +14,7 @@
 //! 不会出现「时间戳被行号压住」这种只有某个字号下才有的 bug。
 
 use crate::ui::*;
+use super::terminal_layout::WrapArrowGeom;
 use term_app::folds::Folds;
 use term_app::margin::MarginState;
 use term_core::coords::HistoryRow;
@@ -197,6 +198,7 @@ pub(in crate::ui) fn paint(
     met: &MarginMetrics,
     area: Rect,
     start_y: f32,
+    cell_w: f32,
     cell_h: f32,
     image: &ScreenImage,
     snap: &GridSnapshot,
@@ -341,8 +343,13 @@ pub(in crate::ui) fn paint(
                 // 下一行是本行的续行（本行被折）→ 本行右端画回环箭头。
                 || is_wrapped(snap, abs + 1);
             if has_continuation {
-                let x = soft_wrap_x + cell_h * 0.5;
-                let (top, bot, w) = (cy - cell_h * 0.28, cy + cell_h * 0.28, cell_h * 0.18);
+                // 软折段宽 `cell_w`：横宽只按它算，绝不借 `cell_h`，否则会压滚动条。
+                let arrow = super::terminal_layout::wrap_arrow_geom(
+                    soft_wrap_x,
+                    egui::vec2(cell_w, cell_h),
+                    y,
+                );
+                let WrapArrowGeom { x, w, top, bot } = arrow;
                 let stroke = egui::Stroke::new((cell_h * 0.07).max(1.0), wrap_col);
                 painter.add(egui::Shape::line(
                     vec![egui::pos2(x - w, top), egui::pos2(x, top), egui::pos2(x, bot)],
@@ -522,6 +529,7 @@ mod tests {
                     met,
                     r,
                     r.min.y,
+                    10.0,
                     20.0,
                     image,
                     snap,

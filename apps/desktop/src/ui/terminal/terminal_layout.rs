@@ -79,6 +79,30 @@ pub(super) fn number_cols(last_line: i64) -> usize {
     n.to_string().len().clamp(MIN_NUMBER_COLS, MAX_NUMBER_COLS)
 }
 
+/// 行尾折返箭头（↵）的像素几何。
+///
+/// 它画在软折段里，而那段只有 `cell_w` 宽。横向一律按 `cell_w` 算：早先按
+/// `cell_h` 定横宽，在等宽字体（`cell_h > cell_w`）下箭头右半边会伸进紧邻的
+/// 滚动条，被滑块压掉。纵向仍按 `cell_h`，箭头才不会被压扁。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct WrapArrowGeom {
+    /// 竖笔 x。
+    pub x: f32,
+    /// 横笔长度（向左收）。
+    pub w: f32,
+    pub top: f32,
+    pub bot: f32,
+}
+
+pub(super) fn wrap_arrow_geom(soft_wrap_x: f32, cell: Vec2, y: f32) -> WrapArrowGeom {
+    let w = (cell.x * 0.18).max(1.0);
+    // 落在软折段的右半边（行尾），但整段仍留一圈气口给滚动条。
+    let x = soft_wrap_x + (cell.x - w).max(0.0) * 0.72;
+    let cy = y + cell.y * 0.5;
+    let half = cell.y * 0.28;
+    WrapArrowGeom { x, w, top: cy - half, bot: cy + half }
+}
+
 /// 六段的身份。数组顺序就是从左到右的物理顺序。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SegmentKind {
@@ -507,6 +531,24 @@ mod tests {
         assert!((soft.x - body.right() - l.padding.x).abs() < 0.01);
         assert!(l.padding.x >= 0.0 && l.padding.x < CELL_W);
         assert!(l.soft_wrap_x() >= body.right() - 0.01);
+    }
+
+    #[test]
+    fn wrap_arrow_stays_inside_its_one_cell_segment() {
+        // 回归：箭头横向曾按 cell_h 定宽，等宽字体下 cell_h > cell_w，右半边
+        // 伸进紧邻的滚动条被滑块压掉（用户截图实锤）。现在横宽只认 cell_w。
+        for (cw, ch) in [(7.3, 17.9), (8.0, 16.0), (12.0, 24.0), (4.0, 20.0)] {
+            let g = super::wrap_arrow_geom(700.0, egui::vec2(cw, ch), 100.0);
+            assert!(g.x >= 700.0, "{cw}x{ch}: 箭头不能画进正文");
+            assert!(
+                g.x + g.w <= 700.0 + cw + 0.01,
+                "{cw}x{ch}: 箭头右缘 {:.3} 越过软折段右缘 {}，会压滚动条",
+                g.x + g.w,
+                700.0 + cw
+            );
+            assert!((g.top - (100.0 + ch * 0.22)).abs() < 0.01);
+            assert!((g.bot - (100.0 + ch * 0.78)).abs() < 0.01);
+        }
     }
 
     #[test]

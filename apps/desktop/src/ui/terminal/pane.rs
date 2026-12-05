@@ -781,6 +781,7 @@ impl TerminalWindow {
                 &margin_met,
                 rect,
                 start_y,
+                cell.x,
                 cell_h,
                 image,
                 &tab.snapshot,

@@ -103,6 +103,7 @@ pub(super) fn paint(
         margin_met,
         box_rect,
         origin.y,
+        cell.x,
         cell.y,
         image,
         snap,
