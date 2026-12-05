@@ -301,11 +301,18 @@ fn ensure_view_core(tab: &mut Tab, rows: usize) -> ScreenImage {
                 version,
                 desired.clone(),
                 history,
+                tab.snapshot.base,
             )
         }),
         None => {
             BLANK_FRAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            ScreenImage::blank_view_with_history(tab.snapshot.cols, version, desired, history)
+            ScreenImage::blank_view_with_history(
+                tab.snapshot.cols,
+                version,
+                desired,
+                history,
+                tab.snapshot.base,
+            )
         }
     }
 }
@@ -368,6 +375,7 @@ fn folded_view(tab: &mut Tab, rows: usize) -> ScreenImage {
                 version,
                 base,
                 tab.snapshot.history,
+                tab.snapshot.base,
             )
         };
     };

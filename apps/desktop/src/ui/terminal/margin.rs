@@ -189,8 +189,9 @@ fn is_fold_head(folds: &Folds, abs: i64) -> bool {
 /// 画边栏。调用点在画正文**之前**：当前行的整行底色要压在 cell 背景下面。
 ///
 /// `area` 是终端区整块矩形（当前行底色的右端），`start_y` 是第一行的顶边，
-/// `current_row` 是光标所在绝对行（只在不回看时给 `Some`），`folds` 是活动标签的
-/// 折叠集合（折叠列拿它判「这一行是不是折叠头」）。
+/// `current_seg` 是光标所在**视觉段序号**（只在不回看时给 `Some`），与正文底色 /
+/// 光标块同源；一条逻辑行软折成多段时只点亮光标落入的那一段。`folds` 是活动标签
+/// 的折叠集合（折叠列拿它判「这一行是不是折叠头」）。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ui) fn paint(
     painter: &egui::Painter,
@@ -204,7 +205,9 @@ pub(in crate::ui) fn paint(
     snap: &GridSnapshot,
     folds: &Folds,
     font: &egui::FontId,
-    current_row: Option<i64>,
+    // 当前行标记命中的**视觉段序号**：与正文底色 / 光标块同源
+    // （`view::caret_segment()` 算出来的），只点亮光标实际落入的那一段。
+    current_seg: Option<usize>,
     // 软折段左缘（六段布局给出）：行尾折返箭头画在这里，不再贴窗口右缘。
     soft_wrap_x: f32,
     // 与正文同源的一帧折行配置（mode / column / 软折开关）。
@@ -268,7 +271,11 @@ pub(in crate::ui) fn paint(
         // 未来 / 空行（上界之外）两列一起留空，行号不再超前显示。
         let written = written_through.is_some_and(|through| abs <= through);
         let y = start_y + i as f32 * cell_h;
-        let is_current = current_row == Some(abs);
+        // 段序号口径（`i` 就是本帧段表下标）：与 `view::paint_rows` 用段序号
+        // 判当前行底色、光标块用 `cell_to_segment` 落点三者同源。软折续段
+        // （`~`）的 `abs` 与首段相同，若按绝对行判会被一起点亮——原版样板
+        // 里它们是青色普通行，只有光标所在段才是品红当前行。
+        let is_current = current_seg == Some(i);
         // 当前行：整行铺一条淡底（含边栏），时间戳与行号换成强调色。
         // 视觉基线里这一条带子横跨整屏——它标的是「输入行」，不是选区。
         if is_current {

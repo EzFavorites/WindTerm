@@ -584,9 +584,14 @@ impl ScreenImage {
         version: u64,
         view: ViewRange,
         history: usize,
+        base: i64,
     ) -> Self {
         let mut blank = Self::blank_view(cols, version, view);
         blank.history = history;
+        // `history` 单独不够算绝对行：scrollback 裁剪后 `base` 才不为 0
+        // （见 `scroll_base`）。空白帧漏掉它，滚动时边栏真行号会比真数据帧
+        // 整体少 `base`，表现为「继续翻动后续真行号不对」。两帧必须同源。
+        blank.base = base;
         blank
     }
 
@@ -771,13 +776,17 @@ mod tests {
         // 否则左边栏行号会闪出负数、时间戳整列消失。
         use crate::coords::{ViewRange, ViewRow};
         let view = ViewRange::new(ViewRow::new(-40), ViewRow::new(-16));
-        let blank = ScreenImage::blank_view_with_history(80, 7, view.clone(), 100);
+        let base = 37i64; // scrollback 已裁掉 37 行
+        let blank = ScreenImage::blank_view_with_history(80, 7, view.clone(), 100, base);
         assert_eq!(blank.history, 100);
+        assert_eq!(blank.base, base, "空白帧必须带上被裁掉的行数");
         // blank_view 仍是 0（初始占位语义不变）。
         assert_eq!(ScreenImage::blank_view(80, 7, view).history, 0);
-        // 负视口行 + 真 history => 非负绝对行号，与真窗口同源。
+        // 空白帧与真数据帧的绝对行号逐值相等：scroll_base() = base + history。
+        // 漏掉 base 时这里整体少 37 —— 继续翻动时行号一闪一闪地对不上。
+        assert_eq!(blank.scroll_base(), base + 100);
         for line in &blank.lines {
-            let abs = blank.history as i64 + line.row;
+            let abs = blank.scroll_base() + line.row;
             assert!(abs >= 0, "绝对行号不该为负：{abs}");
         }
         assert_eq!(blank.lines[0].row, -40);

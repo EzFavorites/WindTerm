@@ -284,6 +284,50 @@ pub fn caret_line_tint(fg: Color32) -> Color32 {
     faint_tint(fg, CARET_LINE_ALPHA)
 }
 
+/// 光标所在**视觉段**的序号——当前行三处标记共用的唯一锚点。
+///
+/// 原版黄金样板定下的策略：一条逻辑行软折成 n 段时，品红行号 / 整行高亮 /
+/// 正文底色只落在光标**实际所在的那一段**，其余续段（`~`）保持青色、不参与
+/// 当前行标记。因此这里走与 [`paint_cursor`] 完全相同的两步反查：
+/// 网格行 → 内容行 → 段序号。
+///
+/// 不能用「逻辑行绝对行号」（`scroll_base + line.row`）代替：同一逻辑行的
+/// 所有软折段共享同一个绝对行，会把整条逻辑行每段都点亮，与样板正相反。
+pub(super) fn caret_segment(
+    image: &ScreenImage,
+    segments: &term_app::wrap::SegmentTable,
+    cr: usize,
+    cc: usize,
+) -> Option<usize> {
+    let line_idx = super::pane::screen_index_of_grid_row(image, cr)?;
+    segments.cell_to_segment(line_idx, cc)
+}
+
+/// 当前行底色是否命中本段：唯一判据。`caret_seg` 与 `seg_idx` 同为段表下标。
+pub(super) fn caret_band_matches(caret_seg: Option<usize>, seg_idx: usize) -> bool {
+    caret_seg == Some(seg_idx)
+}
+
+/// 本帧当前行锚点：贴底且光标在屏内时，返回它落入的视觉段序号。
+///
+/// 从 `pane.rs` 外挂到这里，让「边栏条带 / 正文底色 / 光标块」三处调用方
+/// 拿到的都是 `caret_segment()` 这同一把尺子的结果，不各自再算一遍。
+pub(super) fn caret_anchor(
+    image: &ScreenImage,
+    at_bottom: bool,
+    cursor: (usize, usize),
+    rows: usize,
+    cols: usize,
+    wrap_cfg: term_app::wrap::WrapConfig,
+) -> Option<usize> {
+    if !at_bottom { return None; }
+    let (cr, cc) = cursor;
+    let cr = cr.min(rows.saturating_sub(1));
+    let cc = cc.min(cols.saturating_sub(1));
+    let segments = term_app::wrap::segments_for_wrap(image, wrap_cfg);
+    caret_segment(image, &segments, cr, cc)
+}
+
 /// 把前景色按 `alpha` 前置乘法压成一个半透明色（手算，理由见上）。
 fn faint_tint(fg: Color32, alpha: f32) -> Color32 {
     let [r, g, b, _] = fg.to_array();
@@ -347,7 +391,8 @@ pub fn paint_rows(
     selections: &Selections,
     selection_bg: Color32,
     alt_row_bg: bool,
-    caret_row: Option<i64>,
+    // 当前行标记命中的**视觉段序号**（光标所在段）；`None` = 不画。
+    caret_seg: Option<usize>,
     highlight_rows: &[i64],
     fold_rows: &[i64],
     word_cells: &[(i64, usize)],
@@ -467,10 +512,13 @@ pub fn paint_rows(
         // - 在字形之前 —— 底色永远不许盖住文字，这是「底色」与「标记」的分界；
         // - 在选区之前 —— 选中一段时选区那档更亮，选择本身要压过光标行提示。
         //
-        // `caret_row` 是光标的**内容绝对行号**（不再是视口行号）。软折后一条
-        // 逻辑行占多段，按段循环时这里判「本段所属逻辑行 == 光标行」，于是
-        // 光标行的所有段都铺底色。关软折时每段==一行，与旧行为逐像素相同。
-        if caret_row == Some(line.row) {
+        // `caret_seg` 是光标实际落入的**视觉段序号**，与 `paint_cursor` 走同一
+        // 个 `caret_segment()` 反查、与边栏共用同一个值。原版样板里一条软折
+        // 逻辑行只有光标所在那段被标为当前行，续段（青色 `~`）不参与；按绝对
+        // 行比对会把每段都点亮，按内容行比对又会在回看 / 折叠时错位。只有段
+        // 序号同时满足「与光标同行」和「只亮一段」。关软折时段表恒等，段序号
+        // == 行下标，零像素变化。
+        if caret_band_matches(caret_seg, i) {
             // 六段布局：光标行底色夹在正文列内（body_cols），不铺到软折段 / 滚动条。
             let w = (body_cols.min(image.cols) as f32) * cell.x;
             painter.rect_filled(
@@ -565,13 +613,11 @@ pub fn paint_cursor(
     // `cursor.0` 是**网格行**（0 = 屏首），不是屏内下标：折叠后两者不再相等。
     // 查不到 = 光标那一行被折叠收起，此时**不画光标**是正确行为而非退化——那一行
     // 用户看不见，硬按 `cr` 画会把它浮在别的行上，等于指着另一行说「光标在这」。
-    let Some(line_idx) = super::pane::screen_index_of_grid_row(&tab.view, cr) else {
-        return;
-    };
-    // 软折后光标列 cc 可能落在逻辑行的第 2+ 段：用段表反查所在段，
-    // y = 段序号、x = 段内列。关软折时段表恒等（段 0 = 整行），与旧行为逐像素相同。
+    // 软折后光标列 cc 可能落在逻辑行的第 2+ 段：用 `caret_segment` 反查所在段，
+    // y = 段序号、x = 段内列。当前行三处标记（边栏条带 / 品红行号 / 正文底色）
+    // 都调这同一个函数取段序号，因此「标记与光标同行」是结构保证，不是对齐约定。
     let segments = term_app::wrap::segments_for_wrap(&tab.view, wrap_cfg);
-    let Some(seg_idx) = segments.cell_to_segment(line_idx, cc) else {
+    let Some(seg_idx) = caret_segment(&tab.view, &segments, cr, cc) else {
         return;
     };
     let seg = &segments.rows[seg_idx]; let local_col = cc - seg.start_col;

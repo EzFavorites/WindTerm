@@ -317,3 +317,58 @@ use super::*;
         }
     }
 
+/// 当前行底色 / 边栏条带 / 光标块三者锚在**同一个视觉段**（原版黄金样板的策略）。
+///
+/// 原版第 6 行带 `~`（软折续段）是青色普通行，第 7 行才是品红行号 + 高亮 +
+/// 光标块，全落在光标实际所在的那一段。两条错误口径都要避开：
+/// - 按**绝对行**（`scroll_base + line.row`）：同一逻辑行的所有软折段共享一个
+///   绝对行 → 整条逻辑行每段都点亮，续段也被染成品红；
+/// - 按**内容行**（`line.row`）：回看 / 折叠后内容行与段序号脱钩 → 标记错位。
+/// 只有 `caret_segment()` 给出的段序号满足「与光标同行 + 只亮一段」。
+#[test]
+fn caret_mark_anchors_to_the_visual_segment_the_cursor_is_in() {
+    // 一条逻辑行折成 3 段（start_col 0/40/80）；光标列 55 落在第 1 段。
+    let image = ScreenImage {
+        cols: 100,
+        version: 0,
+        range: 0..1,
+        lines: vec![term_core::grid::LineSlice { row: 0, cells: vec![Cell::default(); 100] }],
+        cursor: Some((0, 55)),
+        history: 0,
+        base: 0,
+    };
+    let segments = term_app::wrap::SegmentTable {
+        rows: vec![
+            term_app::wrap::VisualRow { line: 0, start_col: 0, width: 40, soft_continued: false, hard_continued: false },
+            term_app::wrap::VisualRow { line: 0, start_col: 40, width: 40, soft_continued: true, hard_continued: false },
+            term_app::wrap::VisualRow { line: 0, start_col: 80, width: 20, soft_continued: true, hard_continued: false },
+        ],
+        cols: 40,
+    };
+    // 光标列 55 → 段 1；只有段 1 命中当前行标记，段 0/2（含软折续段）不亮。
+    let seg = caret_segment(&image, &segments, 0, 55);
+    assert_eq!(seg, Some(1));
+    for i in 0..segments.rows.len() {
+        assert_eq!(caret_band_matches(seg, i), i == 1, "段 {i} 的当前行标记");
+    }
+
+    // 光标移到首段 / 末段：标记跟着落到那一段，不留在原段。
+    assert_eq!(caret_segment(&image, &segments, 0, 5), Some(0));
+    assert_eq!(caret_segment(&image, &segments, 0, 90), Some(2));
+
+    // 关软折（段表恒等：1 行 1 段）时段序号 == 行下标，零像素变化。
+    let flat = term_app::wrap::SegmentTable {
+        rows: vec![term_app::wrap::VisualRow { line: 0, start_col: 0, width: 100, soft_continued: false, hard_continued: false }],
+        cols: 100,
+    };
+    assert_eq!(caret_segment(&image, &flat, 0, 55), Some(0));
+    assert!(caret_band_matches(Some(0), 0));
+
+    // 光标落在段表的 padding 之外 / 网格行查不到内容行：不画（None）。
+    assert_eq!(caret_segment(&image, &segments, 0, 200), None);
+    assert_eq!(caret_segment(&image, &segments, 7, 55), None);
+
+    // None（回看 / 开关关）时一段都不画。
+    assert!(!caret_band_matches(None, 0));
+    assert!(!caret_band_matches(None, 1));
+}

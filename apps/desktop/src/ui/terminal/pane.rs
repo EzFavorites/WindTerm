@@ -35,7 +35,7 @@
 use crate::ui::*;
 use super::tab_slot::{line_cache, selection_text_mut, selection_text_ref, tab_of, TabSlot};
 use super::completion_popup;
-use super::{bin, ensure_view, margin, select};
+use super::{bin, ensure_view, margin, select, view};
 use super::terminal_layout;
 use super::pane_click_gate;
 // 正文二选一与正文之后的叠层各自成文件（单文件 500 行上限）。
@@ -767,11 +767,14 @@ impl TerminalWindow {
         // 2026-11-07：margin 先画。当前行的整行淡底必须压在 cell 背景**之下**，
         // 否则用户设的 ANSI 背景色会被边栏抢走；而边栏自己的字永远不会和正文
         // 重叠（正文从 `start_x` 开始）。
-        let current_row = if tab.viewport.is_bottom() {
-            Some(tab.snapshot.scroll_base() + tab.snapshot.cursor.0 as i64)
-        } else {
-            None
-        };
+        // 当前行标记（边栏条带 + 品红行号/时间戳）与正文底色、光标块必须锚在
+        // **同一个视觉段**。走 `view::caret_segment()`（光标块也用它），软折时
+        // 只有光标落入的那段被点亮；回看时整块不画。
+        let wrap_cfg = self.wrap_settings.with(tab.word_wrap);
+        let snap = &tab.snapshot;
+        let current_seg = view::caret_anchor(
+            image, tab.viewport.is_bottom(), snap.cursor, snap.rows, snap.cols, wrap_cfg,
+        );
         // margin 的三列（行号 / 时间戳 / 提示符符号）都是**网格坐标**的产物：
         // hex 下既没有「第几行」，时间戳也无处对齐，所以整块跳过。
         if !bin {
@@ -789,9 +792,9 @@ impl TerminalWindow {
                 // `Tab.folds`，与 `setup::folded_view` 藏掉的行是同一份集合。
                 &tab.folds,
                 &font_id,
-                current_row,
+                current_seg,
                 layout.soft_wrap_x(),
-                self.wrap_settings.with(tab.word_wrap),
+                wrap_cfg,
             );
         }
 
@@ -814,7 +817,10 @@ impl TerminalWindow {
             layout.clip,
             hex,
             self.alt_row_bg,
-            self.wrap_settings.with(tab.word_wrap), bin,
+            wrap_cfg,
+            // 正文底色与边栏条带 / 光标块共用同一个段序号。
+            current_seg,
+            bin,
         );
 
         // 正文之后的全部叠层，五段一条都不许换序（顺序决定像素）：

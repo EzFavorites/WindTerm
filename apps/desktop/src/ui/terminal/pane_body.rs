@@ -56,6 +56,9 @@ pub(super) fn paint_body(
     alt_row_bg: bool,
     // 本帧折行配置：窗口级 mode / column + 当前标签的软折开关，六消费者同源。
     wrap_cfg: term_app::wrap::WrapConfig,
+    // 当前行标记命中的视觉段序号，与边栏 `current_seg` / 光标块同源（同一个
+    // `view::caret_segment()` 算出来），由调用方算好传进来，不在本文件重算。
+    caret_seg: Option<usize>,
     bin: bool,
 ) {
     // 裁剪只作用于正文自身：边栏 / 软折钩子 / 滚动条各有自己的绘制调用，
@@ -111,13 +114,12 @@ pub(super) fn paint_body(
         let caret_content = screen_index_of_grid_row(image, caret_grid_row)
             .and_then(|idx| image.lines.get(idx))
             .map(|line| line.row);
-        // 只有开启「Highlight Caret Line」时才把当前内容行传给 paint_rows；
-        // 传 None 表示不铺底色（与旧 caret_band_row 的开关语义一致）。
-        let caret_row = if tab.marks.caret_line && tab.viewport.is_bottom() {
-            caret_content
-        } else {
-            None
-        };
+        // 当前行底色 / 边栏条带 / 光标块三者共用调用方算好的 `caret_seg`
+        // （`view::caret_segment()`）：光标实际落入哪个视觉段，就标哪一段。
+        // 原版样板里一条软折逻辑行只有光标那段被点亮，续段保持普通色；按
+        // 「逻辑行」或「绝对行」判断都会把整条逻辑行的每段一起点亮，与样板
+        // 相反。`caret_line` 开关关掉时整块不画。
+        let caret_seg = if tab.marks.caret_line { caret_seg } else { None };
         let caret_col = tab.snapshot.cursor.1;
         let at = caret_content.map(|row| term_app::selection::Pos::new(row, caret_col));
         let mut word_cells: Vec<(i64, usize)> = Vec::new();
@@ -202,7 +204,7 @@ pub(super) fn paint_body(
             selection_bg,
             // `Text ▸ Alternate line background color`：窗口上那份副本，每行读一次。
             alt_row_bg,
-            caret_row,
+            caret_seg,
             &tab.trigger_highlight_rows,
             &fold_rows,
             &word_cells,
