@@ -239,7 +239,17 @@ impl TerminalLayout {
         let sb_x = rect.max.x + PANEL_MARGIN_INSET - sb_w;
         // 4. 正文可用宽 / 高。bin 没有软折与滚动条，右界就是面板内容右缘——
         //    不能再借用 `sb_x`（它外扩了 INSET，会把正文顶出面板 6px）。
-        let right_limit = if bin { rect.max.x - GRID_PAD } else { sb_x - soft_w };
+        //
+        //    非 bin 时正文与软折段之间**固定留一格**（`GAP`）：软折钩子是
+        //    一个符号，不是标点，紧贴最后一个字时看起来就像压住了它
+        //    （窄窗下正文只有五列，`aaaaa]` 连成一串）。这一格从正文可用宽里
+        //    扣，而不是把软折段右移——右移会撞上贴窗口右缘的滚动条。
+        let soft_gap_w = if bin { 0.0 } else { GAP * cell_w };
+        let right_limit = if bin {
+            rect.max.x - GRID_PAD
+        } else {
+            sb_x - soft_w - soft_gap_w
+        };
         let body_avail = (right_limit - gutter_right).max(0.0);
         let avail_h = (rect.height() - GRID_PAD * 2.0).max(0.0);
         // 5. 只收**装得下**的整数格。下限 1 是退化保护：面板窄于一格时仍要有
@@ -279,8 +289,10 @@ impl TerminalLayout {
             0.0
         }) * cell_w;
         let body_seg = Segment { kind: SegmentKind::Body, x: body.min.x, width: body.width() };
-        // 软折段仍锚在滚动条左侧一格（与改造前的像素位置逐点相同）：钩子画在
-        // 段首，不随正文的余数左右跳。正文与软折段之间的那条缝就是 `padding.x`。
+        // 软折段锚在滚动条左侧一格，**紧贴滚动条**（约束 3 不变）。正文与它
+        // 之间至少一格气口的保证来自上面 `right_limit` 里扣掉的那一格：正文
+        // 的余数 `padding.x` 落在这条缝里，于是正文最后一列到箭头的最小距离
+        // 恒为 `GAP`（余数为 0 时正好一格），宽窗下再多出余数本身。
         let soft_seg_w = soft_w;
         let soft_x = (sb_x - soft_seg_w).max(body.right());
         let segments = [
@@ -435,6 +447,14 @@ mod tests {
             "{what}: 余数 {:.3} 超过一格",
             l.padding.x
         );
+        // 4) 软折钩子与正文之间恒有一格气口：钩子不是标点，贴住最后一个字
+        //    时窄窗下会连成 `aaaaa]` 一串。这一格从正文可用宽里扣，不靠余数。
+        assert!(
+            l.segments[4].x - l.body.right() >= GAP * l.cell_w - 0.01,
+            "{what}: 软折钩子离正文 {:.3} < 一格 {:.3}",
+            l.segments[4].x - l.body.right(),
+            GAP * l.cell_w
+        );
     }
 
     #[test]
@@ -512,10 +532,16 @@ mod tests {
                 pair[1].x
             );
         }
-        // 正文 → 软折段之间只允许 `padding.x` 这一条缝。
+        // 正文 → 软折段之间是 `padding.x` + 固定一格气口：后者是软折钩子与
+        // 最后一个字之间的呼吸位，宽窗下再多出余数本身。
+        let seam = l.padding.x + GAP * CELL_W;
         assert!(
-            (l.segments[4].x - l.segments[3].right() - l.padding.x).abs() < 0.01,
-            "正文与软折段之间只该有余数那一条缝"
+            (l.segments[4].x - l.segments[3].right() - seam).abs() < 0.01,
+            "正文与软折段之间 = 余数 + 一格气口"
+        );
+        assert!(
+            l.segments[4].x - l.segments[3].right() >= GAP * CELL_W - 0.01,
+            "无论窗口多窄，软折钩子都不许贴住正文最后一列"
         );
     }
 
@@ -527,10 +553,13 @@ mod tests {
         // 软折段锚在滚动条左侧一格：与改造前的像素位置相同。
         assert!((soft.width - CELL_W).abs() < 0.01, "软折段常驻一格");
         assert!((soft.right() - l.segments[5].x).abs() < 0.01, "软折段紧贴滚动条");
-        // 余数是正文与软折段之间那条缝，宽度不到一格。
-        assert!((soft.x - body.right() - l.padding.x).abs() < 0.01);
+        // 正文与软折段之间 = 固定一格气口 + 余数。
+        assert!((soft.x - body.right() - l.padding.x - GAP * CELL_W).abs() < 0.01);
         assert!(l.padding.x >= 0.0 && l.padding.x < CELL_W);
-        assert!(l.soft_wrap_x() >= body.right() - 0.01);
+        assert!(
+            l.soft_wrap_x() - body.right() >= GAP * CELL_W - 0.01,
+            "软折钩子至少离正文一格，否则窄窗下会看着像压住了最后一个字"
+        );
     }
 
     #[test]
@@ -623,7 +652,10 @@ mod tests {
     fn padding_is_the_leftover_outside_the_body() {
         let l = default_layout();
         // 余数只许留在正文之外：正文右缘之后、软折段之前的那条缝。
-        assert!((l.segments[4].x - l.body.right() - l.padding.x).abs() < 0.01);
+        // 缝 = `padding.x` + 固定一格气口（钩子与字的呼吸位）。
+        assert!(
+            (l.segments[4].x - l.body.right() - l.padding.x - GAP * CELL_W).abs() < 0.01
+        );
         assert!(l.padding.x >= 0.0 && l.padding.y >= 0.0);
         assert!(l.padding.x < CELL_W && l.padding.y < CELL_H);
     }
