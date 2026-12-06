@@ -680,7 +680,7 @@ else
   ok "Find 栏受控（只读 state + 编辑缓冲）；ui/ 零领域状态写入 —— 例外 0 处"
 fi
 
-step "4j. 单文件代码行（apps/desktop/src + crates/，不含空行与注释，上限 500）"
+step "4j. 单文件代码行（apps/desktop/src + crates/，不含空行与注释，上限 800）"
 # `ui/mod.rs` 曾是 1,586 行；按「谁画谁」拆成 6 个文件，2026-11-06 再按组件
 # 分到 6 个子目录（shell / terminal / panels / dialogs / overlays / layout）。
 # 这条只挡一件事：新代码别再往同一个文件里堆。
@@ -691,7 +691,7 @@ step "4j. 单文件代码行（apps/desktop/src + crates/，不含空行与注�
 #     量过（实测代码行 566）。把代码藏进嵌套 `mod.rs` 就能绕过门禁，是假绿。
 #   · 现在统一数**代码行**：非空、且不在注释里（`//`、`///`、`//!`、`/* … */`
 #     都算注释；行尾注释不剥，那一行仍然是代码）。所有文件一个阈值 500，
-#     不再给 `mod.rs` 另设档位。
+#     不再给 `mod.rs` 另设档位（2026-12-06 起阈值放宽为 800，口径不变）。
 #   · 为什么改：注释是资产不是负债。按 `wc -l` 算，一个把「为什么这么画」写足
 #     的文件会被判超标，而应对办法只有「删注释」——那是**最坏**的结果。
 #     `comp/mod.rs` 就是被这条逼着把名字表拆去 `comp/ids.rs` 的。
@@ -736,13 +736,17 @@ n_files=0
 # 在门禁视野之外——不是「合规」，是「没被量过」。审查报告点的就是这一处。
 #
 # 扩面立刻多出这两条红项。它们不进「允许额度」，进**待拆清单**：下面的第二条断言
-# 强制它们必须仍然超限——一旦拆到 ≤500，这里也必须删掉该表项，否则基线会悄悄
+# 强制它们必须仍然超限——一旦拆到 ≤800，这里也必须删掉该表项，否则基线会悄悄
 # 变成永久豁免。这是 4p/4q「基线是现状事实，不是许可额度」的同一口径。
-DESK_SZ_LIMIT=500
+# 2026-12-06（用户决定）：上限 500 → 800。原 31 条欠账中 16 条已 ≤800，按
+# stale_debt 口径同步删除；保留的是真正 >800 的 15 条（desk 3 + crates 12）。
+# 放宽理由：480–500 区间常年堆着 68 个文件（10.3%），加几行就得拆，拆分成本
+# 已超过约束收益；800 给足缓冲，仍保留欠账表防止无限膨胀。
+DESK_SZ_LIMIT=800
 # ADR-0027（2026-11-16）新增 3 处：脚本平台的执行/接线/窗口三块一次写不完，
 # 先登记为欠账（每处都已按「能拆的先拆」处理过，剩下的是一次原子改动）。
-# 2026-11-22：远端 menu 接线改动把 setup.rs 推到 506 行，登记为待拆。
-DESK_SZ_DEBT="apps/desktop/src/xfer_run.rs apps/desktop/src/session_open.rs apps/desktop/src/script_run.rs apps/desktop/src/ui/terminal/script.rs apps/desktop/src/ui/dialogs/session_form.rs apps/desktop/src/ui/terminal/setup.rs"
+# 2026-11-22 曾把 setup.rs 推到 506 行登记；2026-12-06 上限 800 后该条出表。
+DESK_SZ_DEBT="apps/desktop/src/xfer_run.rs apps/desktop/src/script_run.rs apps/desktop/src/ui/terminal/script.rs"
 # 2026-11-27（已清）：脚本菜单把 effects.rs / mod.rs / script_panel.rs 顶过 500，
 # 当批先登记为可见欠账；同日拆出 effects/script.rs 与 panels/script_panel_strip.rs，
 # 三处回落到 495 / 499 / 475，已从表中删除。欠账只记现状，不做永久豁免。
@@ -751,36 +755,24 @@ DESK_SZ_DEBT="apps/desktop/src/xfer_run.rs apps/desktop/src/session_open.rs apps
 # 不是「合规」而是没被看见。这里把现存超限文件登记为**可见基线**：
 # 2026-11-30（阶段 5）：自研 VT 内核 vt.rs 整文件删除，表项同步删除。这条
 # stale_debt 断言正是为了逼出这一步——文件没了却留在表里，基线就会漂成幽灵条目。
-#   · 第 28 个超限文件出现即红；
-#   · 谁把某个文件拆到 ≤500，必须从这张表里删掉（下面 stale_debt 断言），
+#   · 第 13 个超限文件出现即红（当前 12 条）；
+#   · 谁把某个文件拆到 ≤800，必须从这张表里删掉（下面 stale_debt 断言），
 #     否则基线会悄悄变成永久豁免。与 4p/4q 同一口径：基线是现状事实，不是许可额度。
 # 排除 `*/tests/*`：4j 的 desk 口径本来就不含 apps/desktop/tests，两边保持一致，
 # 测试文件长不算架构债。
+# 2026-12-06 上限 800：从原 25 条精简为 12 条（其余 13 条已 ≤800，出表）。
 CRATES_SZ_DEBT="crates/term-io/src/supervisor.rs
-crates/term-app/src/selection.rs
-crates/term-zmodem/src/frame.rs
-crates/term-profile/src/prefs.rs
-crates/term-app/src/action.rs
-crates/term-script/src/session.rs
-crates/term-app/src/menu/tree.rs
-crates/term-core/src/session.rs
 crates/term-script/src/engine.rs
-crates/term-io/src/preview.rs
-crates/term-ssh/src/options.rs
-crates/term-ssh/src/outbound.rs
-crates/term-session/src/lib.rs
-crates/term-app/src/shortcuts.rs
-crates/term-app/src/address.rs
-crates/term-sftp/src/background.rs
-crates/term-app/src/selection/geometry.rs
-crates/term-sftp/src/transfer.rs
-crates/term-core/src/mouse_report.rs
-crates/term-app/src/vocab.rs
-crates/term-core/src/surface.rs
-crates/term-app/src/i18n/zh.rs
-crates/term-core/src/grid.rs
+crates/term-profile/src/prefs.rs
 crates/term-script/src/workspace.rs
-crates/term-app/src/menu_submenus.rs"
+crates/term-app/src/selection.rs
+crates/term-core/src/session.rs
+crates/term-app/src/action.rs
+crates/term-zmodem/src/frame.rs
+crates/term-script/src/session.rs
+crates/term-sftp/src/transfer.rs
+crates/term-core/src/surface.rs
+crates/term-app/src/menu/tree.rs"
 # 统一成空格分隔：case 的 `" $f "` 边界只认空格，换行会让匹配静默失效。
 SZ_DEBT=$(printf '%s %s' "$DESK_SZ_DEBT" "$CRATES_SZ_DEBT" | tr '\n' ' ')
 crates_over_n=0
@@ -814,7 +806,7 @@ if [ -n "$over_files" ] || [ -n "$stale_debt" ]; then
   # 超限时才走到，于是这层检查长期只能说「绿」或「崩」，从不说「红」。
   bad "单文件代码行超限：${over_files}；待拆清单需更新：${stale_debt}（全仓最大的是 ${max_file}，${max_lines} 行）"
 else
-  ok "文件规模合规（递归 ${n_files} 个文件；desk 6 处 + crates ${crates_over_n} 处已登记欠账，其余均 ≤ ${DESK_SZ_LIMIT}；全仓最大 $max_file = $max_lines 行，属欠账）"
+  ok "文件规模合规（递归 ${n_files} 个文件；desk 3 处 + crates ${crates_over_n} 处已登记欠账，其余均 ≤ ${DESK_SZ_LIMIT}；全仓最大 $max_file = $max_lines 行，属欠账）"
 fi
 
 # ── 4t. vendored 上游的唯一补丁还在 ──────────────────────────────────────────
