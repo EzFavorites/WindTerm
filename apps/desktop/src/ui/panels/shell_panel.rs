@@ -296,8 +296,9 @@ fn draw_list(win: &mut TerminalWindow, ui: &mut egui::Ui, anchor: egui::Rect, to
                             egui::TextEdit::singleline(&mut win.shell_filter)
                                 .id(egui::Id::new("shell_tab_filter"))
                                 .hint_text(egui::RichText::new(hint).color(crate::theme::chrome(s.hint)))
-                                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
-                                .margin(egui::Margin::symmetric(0, 3))
+                                // ADR-0032 决策 3：0.35 给了 frame 就忽略 `.margin()`，
+                                // 0.29 的 `symmetric(0,3)` 必须合进 frame 才生效。
+                                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 3)))
                                 .font(crate::ui::type_scale::body())
                                 .text_color(text_c)
                                 .desired_width(LIST_W - COUNT_W - LIST_PAD),

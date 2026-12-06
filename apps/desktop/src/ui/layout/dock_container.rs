@@ -426,8 +426,9 @@ pub(in crate::ui) fn draw_filter(
         egui::TextEdit::singleline(buf)
             .id(egui::Id::new((id.name(), "panel_filter")))
             .hint_text(hint)
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
-            .margin(egui::Margin::symmetric(0, 5))
+            // ADR-0032 决策 3：0.35 给了 frame 就忽略 `.margin()`，
+            // 0.29 的 `symmetric(0,5)` 必须合进 frame 才生效。
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 5)))
             .font(crate::ui::type_scale::font(font_size))
             .text_color(text_col)
             .desired_width(edit.width()),

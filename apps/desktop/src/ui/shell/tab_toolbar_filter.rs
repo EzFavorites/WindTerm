@@ -424,8 +424,9 @@ impl TerminalWindow {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut buf)
                         .id(edit_id)
-                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
-                        .margin(egui::Margin::ZERO)
+                        // ADR-0032 决策 3：0.35 给了 frame 就忽略 `.margin()`，
+                        // 0.29 的 `ZERO` 必须合进 frame 才生效（与本函数「margin 清零」注释一致）。
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::ZERO))
                         // 右端给 `▾` 留位：文字不钻到按钮底下，按钮仍压在输入区内。
                         .desired_width((geom.edit.width() - HIST_BTN_W - 2.0).max(1.0))
                         .hint_text(t(lang, "Filter hint")),

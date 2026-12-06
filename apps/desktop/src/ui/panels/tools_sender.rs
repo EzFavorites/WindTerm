@@ -342,20 +342,25 @@ impl TerminalWindow {
         // undo 栈会跟着串到另一页的文本上。
         let salt = ("sender_editor", self.sender.active_no());
         let buf = &mut self.sender.state_mut().buf;
+        // 0.35 起给了 `frame` 就不再读 `.margin()`（ADR-0032 决策 3）：gutter 的
+        // 32pt 必须写进 `frame.inner_margin`，否则正文从 +4 起排、跑到行号左边，
+        // 与行号重叠。0.29 的 `.margin(left: GUTTER_W, right: 0)` 正是迁移时漏合
+        // 的一处。top/bottom 保留 0.35 现状的 2pt：用户报的是水平重叠，垂直位置
+        // 已按当前基线冻结（改成 0 会让行号上移 2pt、整窗图变红），不在本次范围。
+        let frame_margin = egui::Margin {
+            left: GUTTER_W as i8,
+            right: 0,
+            top: 2,
+            bottom: 2,
+        };
         let mut out = egui::TextEdit::multiline(buf)
             .id_salt(salt)
             .font(egui::TextStyle::Monospace)
             .text_color(crate::theme::chrome(CHROME_SCALE.text))
             // 用户点名的就是这一条：文字不许被框住。
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
-            .desired_width((rect.width() - GUTTER_W).max(0.0))
+            .frame(egui::Frame::NONE.inner_margin(frame_margin))
+            .desired_width(rect.width())
             .desired_rows(rows)
-            .margin(egui::Margin {
-                left: GUTTER_W as i8,
-                right: 0,
-                top: 0,
-                bottom: 0,
-            })
             .show(&mut child);
 
         // 行号：一个视觉行一段 y，只有「逻辑行首」那一行才编号——折行续行不编号。
