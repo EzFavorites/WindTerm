@@ -113,7 +113,12 @@ fn only_the_last_preedit_of_a_frame_survives() {
 }
 
 /// 越界的 `active_range` 被夹进文本长度，绘制层不会切片越界。
+///
+/// 反向区间在这里要**故意**写出来（有些 IME 会报 `end < start`），
+/// 所以对 `clippy::reversed_empty_ranges` 单独放行：它是 deny 级 lint，
+/// 全仓 `cargo clippy` 会因此直接失败，夹带在这条测试里会让门禁永远红。
 #[test]
+#[allow(clippy::reversed_empty_ranges)]
 fn out_of_range_active_range_is_clamped() {
     let mut overlay = ImeOverlay::new();
     // 文本 2 个字符，却报了 0..99（某些输入法按字节报）
