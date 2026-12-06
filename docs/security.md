@@ -35,6 +35,7 @@
 | 偏好 / 布局 / 快捷栏 | `profile_dir/` 下的配置文件 | 人可读，便于备份与进版本控制 |
 | 命令历史 | `profile_dir/command_history.json` | 明文；不含经 `secret` 取的凭据 |
 | 会话日志 | 用户指定或默认目录 | 默认关闭；写入前做转义清洗 |
+| 排障日志（`Mode ▸ Debug Mode`） | 同会话日志目录，`debug_` 前缀 | 逐字节保真，16 MB 轮转；**会话内手输的密码原样落盘**，文件头有 `# WARNING`，不要不审阅就外发 |
 
 `profile_dir` 由 `term-paths` 决定，可用 `WINDTERM_PROFILE_DIR` 覆盖。目录布局、
 原子写规则、启动期搬迁与各文件的完整职责见

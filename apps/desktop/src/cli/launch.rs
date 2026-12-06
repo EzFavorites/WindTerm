@@ -125,7 +125,7 @@ pub fn connect(args: &ClientArgs) -> Result<Client, LaunchError> {
         args,
         spawn_foreground,
         wait_until_ready,
-        |cfg| Client::connect_endpoint(cfg),
+        Client::connect_endpoint,
         key_path_for,
     )
 }
@@ -236,7 +236,7 @@ mod tests {
                 Ok(())
             },
             wait_until_ready,
-            |cfg| Client::connect_endpoint(cfg),
+            Client::connect_endpoint,
             key_path_for,
         );
         assert!(matches!(result, Err(LaunchError::Client(ClientError::NotRunning { .. }))));
@@ -275,7 +275,6 @@ mod tests {
                         bound,
                         probe,
                         Arc::new(term_session::SessionPool::new()),
-                        term_script::ScriptSessions::new(),
                     );
                 });
                 Ok(())
@@ -283,7 +282,7 @@ mod tests {
             wait_until_ready,
             |cfg| {
                 // key 由本测试的临时路径提供；连接的 host:port 仍是参数指定的。
-                let text = fs::read_to_string(&key_path_for_test(port)).map_err(ClientError::Io)?;
+                let text = fs::read_to_string(key_path_for_test(port)).map_err(ClientError::Io)?;
                 Client::connect_to(&cfg.host, cfg.port, text.trim())
             },
             |_| Ok(key_path_for_test(port)),

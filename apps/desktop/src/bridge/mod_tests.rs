@@ -194,7 +194,6 @@ fn spawn_limited_server(max: usize) -> (u16, String, Arc<ConnectionGate>) {
             bound,
             Arc::new(NeverLocked),
             Arc::new(SessionPool::new()),
-            term_script::ScriptSessions::new(),
             server_gate,
         );
     });
@@ -291,7 +290,7 @@ fn spawn_server(probe: Arc<dyn lock::LockProbe>) -> (u16, String) {
     let bound = Bound::from_parts(listener, key.clone(), key_path);
     let pool = Arc::new(SessionPool::new());
     std::thread::spawn(move || {
-        let _ = serve_on_with_pool(bound, probe, pool, term_script::ScriptSessions::new());
+        let _ = serve_on_with_pool(bound, probe, pool);
     });
     (port, key)
 }

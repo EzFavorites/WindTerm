@@ -553,10 +553,9 @@ pub fn serve_bound(
     bound: Bound,
     probe: Arc<dyn lock::LockProbe>,
     pool: Arc<SessionPool>,
-    sessions: ScriptSessions,
 ) -> Result<(), ServeError> {
     let gate = Arc::new(ConnectionGate::new(MAX_CONCURRENT_CONNECTIONS));
-    serve_bound_with_gate(bound, probe, pool, sessions, gate)
+    serve_bound_with_gate(bound, probe, pool, gate)
 }
 
 /// 带可注入闸门的 accept 循环。生产路径用默认上限；测试用小上限构造并发场景。
@@ -564,7 +563,6 @@ pub(crate) fn serve_bound_with_gate(
     bound: Bound,
     probe: Arc<dyn lock::LockProbe>,
     pool: Arc<SessionPool>,
-    sessions: ScriptSessions,
     gate: Arc<ConnectionGate>,
 ) -> Result<(), ServeError> {
     let listener = Arc::clone(&bound.listener);
@@ -596,9 +594,10 @@ pub(crate) fn serve_bound_with_gate(
         let key = Arc::clone(&key);
         let probe = Arc::clone(&probe);
         let pool = Arc::clone(&pool);
-        // 宿主级登记处留在签名里（脚本侧共用）。连接游标按连接新建：只有
-        // 这样每条连接注入的 CancelToken 才会真正落到自己的 ScriptSession。
-        let _ = sessions;
+        // 脚本会话登记处**刻意不在签名里**：`ScriptSessions` 按 session id
+        // 复用整个 `ScriptSession`（含构造时的 CancelToken）。若把宿主级表共用
+        // 进来，第二条连接会拿到第一条已 cancel 的游标，脚本立刻 Cancelled。
+        // 控制端点每条连接新建自己的表（见 serve_lines），保证「断连即取消」。
         std::thread::spawn(move || {
             // permit 覆盖整条连接的生命周期（含认证阶段与内部工作线程），
             // 任何提前返回 / IO 错误都会自动归还名额。

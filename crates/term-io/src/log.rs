@@ -169,7 +169,14 @@ impl SessionLog {
             self.rows
         );
         match self.mode {
-            LogType::All => h.push_str("# note: raw bytes; escape sequences kept\n"),
+            LogType::All => {
+                h.push_str("# note: raw bytes; escape sequences kept\n");
+                // S3：脱敏只覆盖 UI 登记过的凭据。会话里手输的 sudo/passwd/
+                // 二级 ssh 密码走的是通道原始字节，不经 register_secret，会原样
+                // 落在这里。逐字节保真是对的（排障就要看见控制序列），但代价
+                // 必须写在文件自己头上——这个文件经常被人整份贴进工单。
+                h.push_str("# WARNING: raw bytes; passwords typed inside the session are recorded verbatim. Do not share without review.\n");
+            }
             _ => {
                 h.push_str("# note: escape sequences stripped; CR written as LF\n");
                 h.push_str(&format!("# content: {}\n", self.opts.content_pattern));
@@ -525,6 +532,12 @@ mod tests {
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("\x1b[1;32mhi\x1b[0m\r\n"), "{text:?}");
         assert!(text.contains("# note: raw bytes"), "{text}");
+        // S3：手输密码不经 register_secret，会被逐字节记下。代价必须写在
+        // 文件自己头上——这份日志常被整份贴进工单。
+        assert!(
+            text.contains("# WARNING: raw bytes; passwords typed inside the session are recorded verbatim"),
+            "{text}"
+        );
     }
 
     #[test]

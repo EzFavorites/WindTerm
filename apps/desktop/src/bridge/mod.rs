@@ -44,6 +44,9 @@ pub(crate) mod connection_gate;
 pub mod lock;
 pub mod surface;
 
+// `non_loopback_warning` 只有 `cli/args.rs` 的单测引用；去掉它编译会失败，
+// 但 bin 非 test target 会误报 unused——就地放行，别让机械 --fix 再删一次。
+#[allow(unused_imports)]
 pub use control::{
     bind, endpoint_description, non_loopback_warning, serve_bound, Bound, Config,
 };
@@ -54,7 +57,6 @@ use std::sync::Arc;
 use term_core::contract::{required_string, Surface};
 use term_core::script_caps::{Capabilities, Denied};
 use term_core::surface_error::SurfaceError;
-use term_script::ScriptSessions;
 use term_session::SessionPool;
 
 /// 定位不到家目录，key 文件无处安放。端口解析失败会回落默认值，不算错误。
@@ -89,9 +91,8 @@ pub fn start_control_endpoint(pool: Arc<SessionPool>, cfg: &Config) -> Result<()
     }
     let bound = bind(cfg)?;
     let probe = Arc::new(lock::Cached::new(lock::Ioreg, std::time::Duration::from_secs(2)));
-    let sessions = ScriptSessions::shared().handle();
     std::thread::spawn(move || {
-        let _ = serve_on_with_pool(bound, probe, pool, sessions);
+        let _ = serve_on_with_pool(bound, probe, pool);
     });
     Ok(())
 }
@@ -116,9 +117,8 @@ pub fn serve_on_with_pool(
     bound: Bound,
     probe: Arc<dyn lock::LockProbe>,
     pool: Arc<SessionPool>,
-    sessions: ScriptSessions,
 ) -> Result<(), ServeError> {
-    serve_bound(bound, probe, pool, sessions)
+    serve_bound(bound, probe, pool)
 }
 
 /// `denied` → 线上可见的策略拒绝（-32003）。消息把「缺哪项、请求什么、
