@@ -9,9 +9,9 @@
 //!
 //! 1. `~/.zterm/control-key.local-<port>`：256-bit 随机 hex，unix 0600，
 //!    Windows 落在用户目录里继承该目录的 ACL；只有同一用户读得到；
-//! 2. 传输级的 `auth.challenge` / `auth.proof` / `auth.key` 三帧：客户端先发
-//!    nonce，服务端用 HMAC-SHA256 签名证明自己持有同一把 key，客户端验过证明
-//!    **之后**才回送 key。服务端比对一致才进能力面。
+//! 2. 传输级的 `auth.challenge` / `auth.proof` 三帧：客户端先发 nonce，服务端
+//!    用 HMAC-SHA256 证明自己持有同一把 key（证明里带上自己的 nonce），客户端
+//!    验过证明**之后**回一份 HMAC 证明——**key 本身从不过线**。
 //!
 //! 这三帧是**传输外壳**，不是能力面的 `auth` 方法：它们没有 `jsonrpc` / `id`
 //! 字段，在 `serve_stdio` 之前就被消费掉，绝不出现在 `describe` / `METHODS` 里。
@@ -73,9 +73,17 @@ pub const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// 48 足以覆盖正常使用，同时把最坏线程数钉在 ~2×48（每条连接读线程 + 工作线程）。
 pub const MAX_CONCURRENT_CONNECTIONS: usize = 48;
 
+/// 挑战帧里 nonce 的长度上限。服务端自己的 nonce 是 64 字节 hex；客户端的
+/// nonce 只要是个随机文本，但没有理由超过这个量级——夹住它，未认证连接
+/// 就没法逼服务端 HMAC 一个 1 MiB 的串。
+pub const MAX_NONCE_LEN: usize = 128;
+
 /// 传输外壳的三个字段名。刻意带点号且没有 `jsonrpc` / `id`，不会混进能力面。
 pub const CHALLENGE_FIELD: &str = "auth.challenge";
+/// 两个方向共用这个名字：服务端先发（含自己的 nonce），客户端再回（只含签名）。
+/// 方向由签名输入的域分隔前缀区分，不靠字段名。
 pub const PROOF_FIELD: &str = "auth.proof";
+/// **仅**用于旧客户端兼容：新客户端回 `auth.proof`，key 永不上线。
 pub const KEY_FIELD: &str = "auth.key";
 /// 准入拒绝帧（与证明同帧回来）。锁屏时客户端据此报 `kind=locked`，而不是
 /// 面对一次静默关连接、只能报模糊的「准入失败」。字段仍无 `jsonrpc` / `id`，
@@ -204,8 +212,16 @@ pub(crate) fn random_hex() -> io::Result<String> {
 }
 
 /// 挑战证明的签名输入。域分隔前缀让这份 HMAC 不能挪作别的用途。
-pub(crate) fn proof_message(nonce: &str) -> Vec<u8> {
-    format!("windterm-control-proof-v1|{nonce}").into_bytes()
+///
+/// 服务端与客户端**各有一份**：前缀不同、两个 nonce 的顺序也不同。少任何一样，
+/// 对端就能把收到的证明原样反射回来冒充自己。
+pub(crate) fn server_proof_message(client_nonce: &str, server_nonce: &str) -> Vec<u8> {
+    format!("windterm-control-server-v1|{client_nonce}|{server_nonce}").into_bytes()
+}
+
+/// 客户端回证明的签名输入：`server_nonce` 在前，与服务端那份镜像对称。
+pub(crate) fn client_proof_message(server_nonce: &str, client_nonce: &str) -> Vec<u8> {
+    format!("windterm-control-client-v1|{server_nonce}|{client_nonce}").into_bytes()
 }
 
 pub(crate) fn hmac_hex(key: &[u8], message: &[u8]) -> io::Result<String> {
@@ -322,29 +338,64 @@ fn nonce_of(field: &Value) -> Option<&str> {
     field.as_str().or_else(|| field.get("nonce").and_then(Value::as_str))
 }
 
-/// 服务端准入：收挑战 → 发证明（锁屏时附结构化拒绝）→ 收 key 并比对。
+/// 服务端准入：收挑战 → 发证明（锁屏时附结构化拒绝）→ 收客户端的 HMAC 证明。
 ///
 /// 非锁屏的失败仍静默关（不回协议错误、不泄露端点细节）。锁屏是唯一例外：
 /// 它和调用期 `-32003` 是同一种条件，必须让客户端拿到可判定的 `kind`，
 /// 否则客户端只能报「准入失败」，把「稍后重试无用、先解锁」的事实吞掉。
 /// 拒绝帧与真证明同帧发出：客户端先验 HMAC 再读 `auth.reject`，既不泄露 key，
 /// 也不会相信伪造的锁屏拒绝。
+///
+/// # 为什么 key 不过线
+///
+/// 旧形态是「服务端先证明、客户端回送 key」。那等于把长期凭证放到线上：回环下
+/// 只是同一用户的进程互换，一旦 `--api-host` 绑到非回环地址，任何链路上的人
+/// 都能捡到 key，从此永久准入。现在两端各证一次：
+///
+/// ```text
+/// C → S  auth.challenge{"nonce": c}
+/// S → C  auth.proof{"signature": HMAC(key, "server"|c|s), "nonce": s}
+/// C → S  auth.proof{"signature": HMAC(key, "client"|s|c)}
+/// ```
+///
+/// `s` 由服务端每次连接新生成：客户端那份证明只对这一条连接有效，抓下来也
+/// 重放不到下一次。两边的签名输入前缀与 nonce 顺序都不同，收到什么都不能
+/// 原样反射回去冒充自己。
+///
+/// # 旧客户端的兼容窗口
+///
+/// 只会回 `auth.key` 的旧 CLI 仍可准入，但**只在双端回环时**：那条路上 key 不
+/// 经过任何网络接口，泄露面与原来相同；非回环绑定下只认 HMAC 证明，明文 key
+/// 一律拒绝。等 CLI 随应用一起升级完，这个分支可以整段删掉。
 fn admit<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
     key: &[u8],
     probe: &dyn lock::LockProbe,
+    loopback_peer: bool,
 ) -> io::Result<bool> {
     let Some(challenge) = read_frame(reader)? else {
         return Ok(false);
     };
-    let Some(nonce) = challenge.get(CHALLENGE_FIELD).and_then(nonce_of) else {
+    let Some(client_nonce) = challenge.get(CHALLENGE_FIELD).and_then(nonce_of) else {
         return Ok(false);
     };
-    // 服务端用 HMAC-SHA256 签名证明自己持有 key；客户端验过之后才会回送 key。
-    let signature = hmac_hex(key, &proof_message(nonce))?;
+    // nonce 只是一段随机文本，但对端可以塞任意长度：夹一道上限，别为一条
+    // 未认证连接 HMAC 一兆字节（服务端自己的 nonce 是 64 字节 hex）。
+    if client_nonce.is_empty() || client_nonce.len() > MAX_NONCE_LEN {
+        return Ok(false);
+    }
+    let server_nonce = random_hex()?;
+    let signature = hmac_hex(
+        key,
+        &server_proof_message(client_nonce, &server_nonce),
+    )?;
     let locked = probe.locked() == Some(true);
-    let mut proof = json!({PROOF_FIELD: {"alg": "hmac-sha256", "signature": signature}});
+    let mut proof = json!({PROOF_FIELD: {
+        "alg": "hmac-sha256",
+        "signature": signature,
+        "nonce": server_nonce,
+    }});
     if locked {
         proof[REJECT_FIELD] = json!({
             "kind": term_core::surface_error::ErrorKind::Locked.as_str(),
@@ -354,12 +405,31 @@ fn admit<R: BufRead, W: Write>(
     }
     write_frame(writer, &proof)?;
     if locked {
-        // 客户端不会回 key（它已读到拒绝），这里直接关连接。
+        // 客户端不会回证明（它已读到拒绝），这里直接关连接。
         return Ok(false);
     }
     let Some(reply) = read_frame(reader)? else {
         return Ok(false);
     };
+    // 标准路径：客户端回 HMAC 证明，key 从不过线。
+    if let Some(client_signature) = reply
+        .get(PROOF_FIELD)
+        .and_then(|field| field.get("signature").or(Some(field)))
+        .and_then(Value::as_str)
+    {
+        let expected = hmac_hex(
+            key,
+            &client_proof_message(&server_nonce, client_nonce),
+        )?;
+        return Ok(constant_time_eq(
+            client_signature.as_bytes(),
+            expected.as_bytes(),
+        ));
+    }
+    // 旧客户端兼容：明文 key 只在双端回环时接受（见上）。
+    if !loopback_peer {
+        return Ok(false);
+    }
     let Some(client_key) = reply.get(KEY_FIELD).and_then(|field| field.as_str()).or_else(|| {
         reply.get(KEY_FIELD).and_then(|field| field.get("key")).and_then(Value::as_str)
     }) else {
@@ -556,7 +626,10 @@ fn serve_connection(
     stream.set_read_timeout(Some(AUTH_TIMEOUT))?;
     let mut writer = BufWriter::new(stream.try_clone()?);
     let mut reader = BufReader::new(stream.try_clone()?);
-    if !admit(&mut reader, &mut writer, key, probe.as_ref())? {
+    // 明文 key 的兼容分支只在双端回环时放行：这里先判定一次，不把 host 配置
+    // 传进来（`--api-host` 非回环时这条自然为假，因为没有回环 peer）。
+    let loopback_peer = peer_is_loopback(&stream);
+    if !admit(&mut reader, &mut writer, key, probe.as_ref(), loopback_peer)? {
         return Ok(());
     }
     // 认证通过才恢复正常首请求上限；真正的 wait 可以等很久（见下方解除点）。

@@ -105,8 +105,8 @@ term-desk mcp --launch
 `api` / `mcp` 默认前台未运行就明确报错退出，不自建会话池；只有显式 `--launch`
 才按 `current_exe()`（不按 PATH 找）用同样参数 spawn 主窗口，等端点就绪后重试。
 key 文件 `~/.zterm/control-key.local-<port>` 为 0600；没有 token 文件，也没有
-能力面 `auth` 动词——首条消息是传输级 `auth.challenge`，用 key 做 HMAC 挑战，
-只做连接准入；另有未认证连接 2 秒超时、1 MiB 行限与 48 并发闸门。锁屏时返回
+能力面 `auth` 动词——首条消息是传输级 `auth.challenge`，两端互验 HMAC 证明
+（key 本身从不上线），只做连接准入；另有未认证连接 2 秒超时、1 MiB 行限与 48 并发闸门。锁屏时返回
 `Locked` 错误而不是数据。脚本与 API 共用同一张动词表，用会话**名字**寻址
 （不是进程内自增 ID），所以脚本存下来明天还能跑。
 

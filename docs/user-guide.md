@@ -151,7 +151,8 @@ term-desk mcp --launch
 会话池；只有 `--launch` 才会按 `current_exe()` 用同样参数拉起主窗口，等端点
 就绪后重试。key 文件 `~/.zterm/control-key.local-<port>` 为 0600；端口占用
 报 `PortInUse`。没有 token 文件，也没有能力面 `auth` 动词——首条消息是
-传输级 `auth.challenge`，只做连接准入；另有 2 秒认证超时、1 MiB 行限与
+传输级 `auth.challenge`，两端互验 HMAC 证明、key 从不上线，只做连接准入；
+另有 2 秒认证超时、1 MiB 行限与
 48 并发闸门。锁屏时返回 `Locked` 错误而不是数据。脚本与 API 共用同一张
 能力面动词表（详见 [`scripting.md`](scripting.md)）。
 

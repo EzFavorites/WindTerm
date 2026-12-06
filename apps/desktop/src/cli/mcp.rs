@@ -251,13 +251,30 @@ mod tests {
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
             let challenge = control::read_frame(&mut reader).expect("读挑战").expect("有挑战");
             let nonce = challenge[control::CHALLENGE_FIELD]["nonce"].as_str().expect("nonce");
-            let proof = control::hmac_hex(KEY.as_bytes(), &control::proof_message(nonce)).expect("HMAC");
+            let server_nonce = "c".repeat(64);
+            let proof = control::hmac_hex(
+                KEY.as_bytes(),
+                &control::server_proof_message(nonce, &server_nonce),
+            )
+            .expect("HMAC");
             control::write_frame(
                 &mut stream,
-                &json!({control::PROOF_FIELD: {"alg":"hmac-sha256","signature":proof}}),
+                &json!({control::PROOF_FIELD: {
+                    "alg":"hmac-sha256", "signature":proof, "nonce":server_nonce
+                }}),
             )
             .expect("回证明");
-            let _ = control::read_frame(&mut reader).expect("读 key 帧");
+            let client_proof = control::read_frame(&mut reader).expect("读客户端证明");
+            let expected = control::hmac_hex(
+                KEY.as_bytes(),
+                &control::client_proof_message(&server_nonce, nonce),
+            )
+            .expect("HMAC");
+            assert_eq!(
+                client_proof.expect("客户端必须回证明")[control::PROOF_FIELD]["signature"],
+                json!(expected),
+                "客户端回的是 HMAC 证明，key 不过线"
+            );
             let mut line = String::new();
             reader.read_line(&mut line).expect("读请求");
             let request: Value = serde_json::from_str(line.trim()).expect("请求是 JSON");

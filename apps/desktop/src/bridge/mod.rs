@@ -8,10 +8,12 @@
 //!
 //! 1. `~/.zterm/control-key.local-<port>`：256-bit 随机 hex（unix 0600，
 //!    Windows 继承用户目录 ACL），只有同一用户读得到；
-//! 2. 传输级 `auth.challenge` → `auth.proof`（HMAC-SHA256）→ `auth.key` 三帧。
-//!    服务端先签名证明自己持有 key，客户端验过证明才回送 key；服务端比对
-//!    一致才进能力面。这三帧没有 `jsonrpc` / `id` 字段，在 `serve_stdio`
-//!    之前就被消费，**不是**能力面的 `auth` 方法，不进 `METHODS` / `describe`。
+//! 2. 传输级 `auth.challenge` → 服务端 `auth.proof`（HMAC-SHA256 + nonce）
+//!    → 客户端 `auth.proof`（HMAC-SHA256）三帧；key 本身从不过线。
+//!    两端各签一份（服务端 nonce + 客户端 nonce，角色前缀不同）：服务端先证
+//!    明持有 key，客户端验过才回自己的证明；服务端验过才进能力面。这三帧
+//!    没有 `jsonrpc` / `id` 字段，在 `serve_stdio` 之前就被消费，**不是**
+//!    能力面的 `auth` 方法，不进 `METHODS` / `describe`。
 //!
 //! # 一条连接的顺序
 //!

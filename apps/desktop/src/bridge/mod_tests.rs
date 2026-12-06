@@ -14,11 +14,12 @@ use serde_json::{json, Value};
 use term_bridge::error::ErrorKind;
 
 use super::control::{
-    constant_time_eq, hmac_hex, ip_is_loopback, key_path, parse_port, proof_message, random_hex,
-    read_capped_line, read_frame, read_key, serve_bound_with_gate, serve_lines, write_frame,
-    write_key_file, ConnectionGate, LineRead, RequestLine, AUTH_TIMEOUT, CHALLENGE_FIELD,
-    DEFAULT_CONTROL_PORT, FIRST_REQUEST_TIMEOUT, KEY_FIELD, KEY_FILE_PREFIX, LINE_LIMIT,
-    MAX_CONCURRENT_CONNECTIONS, PROOF_FIELD, REJECT_FIELD,
+    client_proof_message, constant_time_eq, hmac_hex, ip_is_loopback, key_path, parse_port,
+    random_hex, read_capped_line, read_frame, read_key, serve_bound_with_gate, serve_lines,
+    server_proof_message, write_frame, write_key_file, ConnectionGate, LineRead, RequestLine,
+    AUTH_TIMEOUT, CHALLENGE_FIELD, DEFAULT_CONTROL_PORT, FIRST_REQUEST_TIMEOUT, KEY_FIELD,
+    KEY_FILE_PREFIX, LINE_LIMIT, MAX_CONCURRENT_CONNECTIONS, MAX_NONCE_LEN, PROOF_FIELD,
+    REJECT_FIELD,
 };
 
 struct NeverLocked;
@@ -295,7 +296,8 @@ fn spawn_server(probe: Arc<dyn lock::LockProbe>) -> (u16, String) {
     (port, key)
 }
 
-/// 建连并拿到服务端的 proof；返回（连接, 读端），此时尚未回 key。
+/// 建连并拿到服务端的 proof；返回（连接, 读端, 客户端 nonce, 服务端 nonce），
+/// 此时尚未回证明。两个 nonce 都要留着——客户端证明的签名输入是两者拼接。
 ///
 /// 认证阶段服务端只有 2s 短超时：并行跑几百个用例时，测试主线程可能在
 /// `connect()` 之后被调度延迟超过 2s，挑战帧还没写出去服务端就超时关连接了
@@ -304,26 +306,38 @@ fn spawn_server(probe: Arc<dyn lock::LockProbe>) -> (u16, String) {
 /// 「服务端抢先关连接」时重连重试，直到拿到 proof 或到达墙钟上限。认证超时
 /// 本身的语义由 an_idle_unauthenticated_connection_closes_after_the_short_auth_timeout
 /// 单独验证；这里只是让「握手建立」这一步变得确定，不放宽任何断言。
-fn admit_until_proof(port: u16, key: &str) -> (TcpStream, BufReader<TcpStream>) {
+fn admit_until_proof(
+    port: u16,
+    key: &str,
+) -> (TcpStream, BufReader<TcpStream>, String, String) {
     let nonce = random_hex().expect("nonce");
-    let expected = hmac_hex(key.as_bytes(), &proof_message(&nonce)).expect("HMAC");
     let challenge = json!({CHALLENGE_FIELD: {"nonce": &nonce}});
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("连接");
         stream.set_read_timeout(Some(Duration::from_secs(5))).expect("超时");
-        // 先发挑战、再读 proof：保留「验过服务端证明才回 key」的安全语义。
+        // 先发挑战、再读 proof：保留「验过服务端证明才回自己的证明」的安全语义。
         let sent = write_frame(&mut stream, &challenge);
         let mut reader = BufReader::new(stream.try_clone().expect("clone"));
         let proof = sent.ok().and_then(|_| read_frame(&mut reader).ok().flatten());
         match proof {
             Some(proof) => {
                 assert_eq!(proof[PROOF_FIELD]["alg"], json!("hmac-sha256"));
+                // 服务端 nonce 每次连接新生成：客户端那份证明只对本次连接有效。
+                let server_nonce = proof[PROOF_FIELD]["nonce"]
+                    .as_str()
+                    .expect("服务端证明必须带自己的 nonce")
+                    .to_string();
+                let expected = hmac_hex(
+                    key.as_bytes(),
+                    &server_proof_message(&nonce, &server_nonce),
+                )
+                .expect("HMAC");
                 assert_eq!(
                     proof[PROOF_FIELD]["signature"], json!(expected),
                     "服务端必须证明持有 key"
                 );
-                return (stream, reader);
+                return (stream, reader, nonce.clone(), server_nonce);
             }
             None => {
                 // 服务端在短认证超时里抢先关了连接：重连重试，而不是一次定生死。
@@ -336,10 +350,17 @@ fn admit_until_proof(port: u16, key: &str) -> (TcpStream, BufReader<TcpStream>) 
     }
 }
 
-/// 完整跑一遍传输外壳：challenge → proof → key。返回已准入的连接。
+/// 完整跑一遍传输外壳：challenge → 服务端证明 → 客户端证明。返回已准入的连接。
 fn admitted(port: u16, key: &str) -> TcpStream {
-    let (mut stream, _reader) = admit_until_proof(port, key);
-    write_frame(&mut stream, &json!({KEY_FIELD: {"key": key}})).expect("发 key");
+    let (mut stream, _reader, client_nonce, server_nonce) = admit_until_proof(port, key);
+    // 客户端这一侧回的是 HMAC，不是 key：整条连接上没有 key 字面量。
+    let signature = hmac_hex(
+        key.as_bytes(),
+        &client_proof_message(&server_nonce, &client_nonce),
+    )
+    .expect("HMAC");
+    write_frame(&mut stream, &json!({PROOF_FIELD: {"alg": "hmac-sha256", "signature": signature}}))
+        .expect("发证明");
     stream
 }
 
@@ -377,28 +398,95 @@ fn the_first_request_is_an_ordinary_method_not_an_auth_handshake() {
         "auth 是传输外壳，不是能力面方法");
 }
 
-fn a_wrong_client_key_is_rejected_before_any_rpc() {
+/// 拿错 key 的客户端：服务端证明是真的（它只有服务端那份），但客户端回不出
+/// 正确的 HMAC → 静默关，不进能力面。
+fn a_wrong_client_proof_is_rejected_before_any_rpc() {
     let (port, key) = spawn_server(Arc::new(NeverLocked));
-    let (mut stream, _reader) = admit_until_proof(port, &key);
-    // 服务端证明是真的，但客户端拿错 key → 服务端静默关，不进能力面。
+    let (mut stream, _reader, client_nonce, server_nonce) = admit_until_proof(port, &key);
     let wrong = "f".repeat(64);
-    write_frame(&mut stream, &json!({KEY_FIELD: {"key": wrong}})).expect("发错 key");
+    let signature = hmac_hex(
+        wrong.as_bytes(),
+        &client_proof_message(&server_nonce, &client_nonce),
+    )
+    .expect("HMAC");
+    write_frame(&mut stream, &json!({PROOF_FIELD: {"signature": signature}})).expect("发错证明");
     let mut buf = Vec::new();
     let _ = stream.read_to_end(&mut buf);
     assert!(buf.is_empty(), "准入失败必须静默关：{buf:?}");
 }
 
+/// 未认证连接塞一个 1 MiB 的 nonce，不该逼服务端为它 HMAC 一兆字节。
+/// 上限之外的 nonce 直接静默关，连证明帧都不回。
+#[test]
+fn an_oversized_nonce_is_rejected_without_a_proof() {
+    let (port, _key) = spawn_server(Arc::new(NeverLocked));
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("连接");
+    stream.set_read_timeout(Some(Duration::from_secs(5))).expect("超时");
+    write_frame(
+        &mut stream,
+        &json!({CHALLENGE_FIELD: {"nonce": "x".repeat(MAX_NONCE_LEN + 1)}}),
+    )
+    .expect("发超长 nonce");
+    let mut buf = Vec::new();
+    let _ = stream.read_to_end(&mut buf);
+    assert!(buf.is_empty(), "超长 nonce 必须静默拒绝：{buf:?}");
+}
+
+/// 抓到一条连接的客户端证明，原样回放到下一条连接必须无效。
+///
+/// 这条是「服务端 nonce 每次新生成」的可证伪形式：只要哪天有人把 nonce 改成
+/// 常量 / 去掉，重放就会直接准入，而不是等到有人真去利用。
+#[test]
+fn a_replayed_client_proof_does_not_admit_a_fresh_connection() {
+    let (port, key) = spawn_server(Arc::new(NeverLocked));
+    let (_stolen_from, _r, client_nonce, server_nonce) = admit_until_proof(port, &key);
+    let stolen = hmac_hex(
+        key.as_bytes(),
+        &client_proof_message(&server_nonce, &client_nonce),
+    )
+    .expect("HMAC");
+
+    // 第二条连接有自己的服务端 nonce；上一条的证明对它不是合法签名。
+    let (mut fresh, _r2, _cn, _sn) = admit_until_proof(port, &key);
+    write_frame(&mut fresh, &json!({PROOF_FIELD: {"signature": stolen}})).expect("发重放证明");
+    let mut buf = Vec::new();
+    let _ = fresh.read_to_end(&mut buf);
+    assert!(buf.is_empty(), "重放的证明必须被拒（且静默）：{buf:?}");
+
+    // 服务端没有因为这次拒绝而坏掉：新连接照常准入。
+    let mut ok = admitted(port, &key);
+    let reply = request(&mut ok, &json!({"jsonrpc":"2.0","id":1,"method":"session_list"}));
+    assert_eq!(reply["result"], json!({"sessions": []}));
+}
+
+/// 旧 CLI 只会回 `auth.key`：双端回环时仍然放行（key 不经过任何网络接口），
+/// 这是刻意的兼容窗口，不是漏掉的分支——删它之前先确认 CLI 已随应用升级。
+///
+/// 反过来，非回环绑定下这个分支必须拒绝；那条路径没有可注入的对端，只能靠
+/// 读代码确认（见 `admit` 的 `loopback_peer` 判定与它上面那段注释）。
+fn a_legacy_client_that_sends_the_key_is_still_admitted_on_loopback() {
+    let (port, key) = spawn_server(Arc::new(NeverLocked));
+    let (mut stream, _reader, _client_nonce, _server_nonce) = admit_until_proof(port, &key);
+    write_frame(&mut stream, &json!({KEY_FIELD: {"key": key}})).expect("发 key");
+    let reply = request(&mut stream, &json!({"jsonrpc":"2.0","id":1,"method":"session_list"}));
+    assert_eq!(reply["result"], json!({"sessions": []}), "回环兼容路径应准入");
+}
+
 #[test]
 fn a_locked_screen_refuses_admission_with_a_machine_readable_kind() {
-    a_wrong_client_key_is_rejected_before_any_rpc();
+    a_wrong_client_proof_is_rejected_before_any_rpc();
+    a_legacy_client_that_sends_the_key_is_still_admitted_on_loopback();
     let (port, key) = spawn_server(Arc::new(AlwaysLocked));
     let nonce = random_hex().expect("nonce");
-    let expected = hmac_hex(key.as_bytes(), &proof_message(&nonce)).expect("HMAC");
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("连接");
     stream.set_read_timeout(Some(Duration::from_secs(5))).expect("超时");
     write_frame(&mut stream, &json!({CHALLENGE_FIELD: {"nonce": &nonce}})).expect("发挑战");
     let mut reader = BufReader::new(stream.try_clone().expect("clone"));
     let frame = read_frame(&mut reader).expect("读准入帧").expect("锁屏也要回一帧");
+    // 拒绝帧同样要能通过客户端的校验：签名覆盖服务端自己这次连接的 nonce。
+    let server_nonce = frame[PROOF_FIELD]["nonce"].as_str().expect("服务端 nonce");
+    let expected = hmac_hex(key.as_bytes(), &server_proof_message(&nonce, server_nonce))
+        .expect("HMAC");
     assert_eq!(frame[PROOF_FIELD]["signature"], json!(expected), "拒绝帧仍带真证明");
     assert_eq!(frame[REJECT_FIELD]["kind"], json!("locked"));
     assert_eq!(frame[REJECT_FIELD]["code"], json!(-32003));

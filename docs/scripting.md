@@ -236,7 +236,8 @@ write("<口令>\n");
 报 `PortInUse`。前台没运行时 `api` / `mcp` 默认明确报错退出，绝不自己起一个
 会话池；显式 `--launch` 才按 `current_exe()` 用同样参数拉起主窗口、等 key
 文件与监听就绪后重试。没有 token 文件，也没有能力面 `auth` 动词——连接首条
-消息是传输级 `auth.challenge`（key + HMAC，key 文件
-`~/.zterm/control-key.local-<port>`，0600），只做连接准入，不进动词表；另有
+消息是传输级 `auth.challenge`（两端互验 HMAC，key 从不上线；key 文件
+`~/.zterm/control-key.local-<port>` 为 0600，只在本机读取），只做连接准入，
+不进动词表；另有
 未认证连接 2 秒超时、认证后首请求超时、1 MiB 行限、48 并发闸门与回环绑定时的
 对端校验（ADR-0030）。

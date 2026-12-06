@@ -12,11 +12,12 @@
 //! 一次序列化后整体写出、先读请求行再回包、回完继续读到客户端关闭；
 //! `connect_until_proof` 走生产 `Client::connect`，只在「服务端抢先关连接」这类
 //! 瞬时失败上重连，拿到 proof 或明确拒绝就原样交回断言，并带墙钟上限。
-//! 断言语义一字不改：锁屏仍是 `Err(Rpc{kind,code:-32003})` 且不发 key，坏证明
+//! 断言语义一字不改：锁屏仍是 `Err(Rpc{kind,code:-32003})` 且不发任何凭证，坏证明
 //! 仍是 `Err(Auth)`，写后失联仍是 `PossiblyExecuted`，错误三元组逐字透传。
 //! 生产 at-most-once / 握手语义不在本文件里改动。
 
 use super::*;
+use crate::bridge::control::KEY_FIELD;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -64,10 +65,13 @@ impl Script {
 struct Seen {
     /// 读到合法挑战帧的连接数（短超时作废的连接不计）。
     challenges: Arc<AtomicUsize>,
-    /// 收到 key 帧的次数（拒绝 / 坏证明后应为 0）。
-    keys: Arc<AtomicUsize>,
-    /// key 帧内容不符的次数。
-    wrong_keys: Arc<AtomicUsize>,
+    /// 收到 `auth.key` 帧的次数。新客户端**永远**是 0：key 不上线，
+    /// 这条计数器就是「key 没过线」的判据（拒绝 / 坏证明后同样应为 0）。
+    key_frames: Arc<AtomicUsize>,
+    /// 收到客户端证明帧的次数（准入路径应恰好 1）。
+    proofs: Arc<AtomicUsize>,
+    /// 客户端证明与本端期望不符的次数。
+    wrong_proofs: Arc<AtomicUsize>,
     /// 最近一次挑战的 nonce 长度。
     nonce_len: Arc<AtomicUsize>,
     /// 收到的请求行数。
@@ -106,8 +110,19 @@ fn fake_server(script: Script) -> (u16, Seen) {
         // 被调度到写请求行，5s 短超时会再把这条连接作废。
         stream.set_read_timeout(Some(Duration::from_secs(15))).expect("超时");
 
-        let signature = if script.bad_proof { "00".to_string() } else { good_proof(nonce) };
-        let mut proof = json!({PROOF_FIELD: {"alg":"hmac-sha256","signature":signature}});
+        // 服务端这一侧的 nonce：客户端证明的签名输入里必须有它，否则客户端
+        // 回出来的证明可以被重放到下一次连接上。
+        let server_nonce = "b".repeat(64);
+        let signature = if script.bad_proof {
+            "00".to_string()
+        } else {
+            good_proof(nonce, &server_nonce)
+        };
+        let mut proof = json!({PROOF_FIELD: {
+            "alg": "hmac-sha256",
+            "signature": signature,
+            "nonce": server_nonce,
+        }});
         if let Some(reject) = script.reject {
             let reject: Value = serde_json::from_str(reject).expect("预序列化拒绝帧");
             proof[REJECT_FIELD] = reject;
@@ -119,22 +134,30 @@ fn fake_server(script: Script) -> (u16, Seen) {
         stream.flush().expect("冲刷证明");
 
         if script.bad_proof || script.reject.is_some() {
-            // 拒绝后客户端绝不能发 key：短超时应读到 EOF，读到任何帧都记账，
+            // 拒绝后客户端绝不能回证明：短超时应读到 EOF，读到任何帧都记账，
             // 由主线程断言「不泄露 key」。
             stream.set_read_timeout(Some(control::AUTH_TIMEOUT)).expect("超时");
             if let Ok(Some(frame)) = read_frame(&mut reader) {
                 if frame.get(KEY_FIELD).is_some() {
-                    log.keys.fetch_add(1, Ordering::SeqCst);
+                    log.key_frames.fetch_add(1, Ordering::SeqCst);
+                }
+                if frame.get(PROOF_FIELD).is_some() {
+                    log.proofs.fetch_add(1, Ordering::SeqCst);
                 }
             }
             break;
         }
 
-        // 假服务端不校验客户端 key，但要读完这一帧才能继续回协议行。
-        if let Some(key_frame) = read_frame(&mut reader).expect("读 key 帧") {
-            log.keys.fetch_add(1, Ordering::SeqCst);
-            if key_frame[KEY_FIELD]["key"].as_str() != Some(KEY) {
-                log.wrong_keys.fetch_add(1, Ordering::SeqCst);
+        // 读完客户端证明才能继续回协议行：顺带核一遍签名，证明「客户端真的
+        // 按 (服务端 nonce, 客户端 nonce) 签了」而不是随便回了个非空串。
+        if let Some(reply) = read_frame(&mut reader).expect("读客户端证明") {
+            if reply.get(KEY_FIELD).is_some() {
+                log.key_frames.fetch_add(1, Ordering::SeqCst);
+            }
+            log.proofs.fetch_add(1, Ordering::SeqCst);
+            let signature = reply[PROOF_FIELD]["signature"].as_str().unwrap_or_default();
+            if signature != good_client_proof(&server_nonce, nonce) {
+                log.wrong_proofs.fetch_add(1, Ordering::SeqCst);
             }
         }
         // 先把请求行收下再回包：原来回完就立刻 drop，客户端若晚一点写请求，
@@ -166,8 +189,20 @@ fn fake_server(script: Script) -> (u16, Seen) {
     (port, seen)
 }
 
-fn good_proof(nonce: &str) -> String {
-    hmac_hex(KEY.as_bytes(), &proof_message(nonce)).expect("HMAC")
+fn good_proof(client_nonce: &str, server_nonce: &str) -> String {
+    hmac_hex(
+        KEY.as_bytes(),
+        &server_proof_message(client_nonce, server_nonce),
+    )
+    .expect("HMAC")
+}
+
+fn good_client_proof(server_nonce: &str, client_nonce: &str) -> String {
+    hmac_hex(
+        KEY.as_bytes(),
+        &client_proof_message(server_nonce, client_nonce),
+    )
+    .expect("HMAC")
 }
 
 /// 唯一的客户端握手助手：走生产 `Client::connect`，连上即由生产握手发挑战，
@@ -176,7 +211,7 @@ fn good_proof(nonce: &str) -> String {
 ///
 /// 并行全量下测试主线程可能被调度延迟，服务端 accept 侧的短读超时会抢先关
 /// 连接，一次定生死就会误报 `Auth` / `Io`。这里只让「握手建立」这一步确定：
-/// 验过 HMAC 才发 key、锁屏 `Rpc{kind:locked,code:-32003}`、坏证明 `Auth` 的
+/// 验过 HMAC 才回证明（key 从不上线）、锁屏 `Rpc{kind:locked,code:-32003}`、坏证明 `Auth` 的
 /// 顺序与断言一字不改；认证超时本身由 mod_tests 单独验证，生产超时也不放宽。
 fn connect_until_proof(port: u16, key: &str) -> Result<Client, ClientError> {
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -213,8 +248,9 @@ fn the_three_frames_come_in_proof_then_key_order() {
     assert_eq!(client.call("describe", &json!({})).expect("结果"), json!({"ok": true}));
     assert_eq!(count(&seen.challenges), 1, "挑战帧");
     assert_eq!(count(&seen.nonce_len), 64, "nonce 长度");
-    assert_eq!(count(&seen.keys), 1, "key 帧");
-    assert_eq!(count(&seen.wrong_keys), 0, "key 必须与预置值一致");
+    assert_eq!(count(&seen.key_frames), 0, "key 从不过线");
+    assert_eq!(count(&seen.proofs), 1, "客户端证明帧");
+    assert_eq!(count(&seen.wrong_proofs), 0, "证明必须按两个 nonce 签");
     assert_eq!(count(&seen.requests), 1, "请求行");
     assert_eq!(count(&seen.retransmits), 0, "绝不重发");
 }
@@ -223,7 +259,8 @@ fn a_wrong_proof_never_reveals_the_key() {
     let (port, seen) = fake_server(Script::bad_proof());
     assert!(matches!(connect_until_proof(port, KEY), Err(ClientError::Auth(_))));
     assert_eq!(count(&seen.challenges), 1, "挑战帧");
-    assert_eq!(count(&seen.keys), 0, "坏证明后不得发 key");
+    assert_eq!(count(&seen.key_frames), 0, "坏证明后不得发任何凭证");
+    assert_eq!(count(&seen.proofs), 0, "坏证明后不得回证明");
 }
 
 #[test]
@@ -314,7 +351,8 @@ fn a_locked_admission_is_reported_as_a_locked_kind_without_revealing_the_key() {
         ),
     }
     assert_eq!(count(&seen.challenges), 1, "挑战帧");
-    assert_eq!(count(&seen.keys), 0, "锁屏拒绝后不得发 key");
+    assert_eq!(count(&seen.key_frames), 0, "锁屏拒绝后不得发任何凭证");
+    assert_eq!(count(&seen.proofs), 0, "锁屏拒绝后不得回证明");
 }
 
 #[test]

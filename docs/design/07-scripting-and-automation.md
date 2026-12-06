@@ -170,7 +170,7 @@ term-desk api call <method> ['{"json":"params"}']
 
 - 连全平台统一的 loopback 端口（默认 `47653`，`WINDTERM_CONTROL_PORT` 覆盖），
   对端必须是回环地址；key 文件 `~/.zterm/control-key.local-<port>`（0600），
-  首条消息是传输级 `auth.challenge`（key + HMAC）。前台没起来就明确报错退出，
+  首条消息是传输级 `auth.challenge`（双向 HMAC，key 不上线）。前台没起来就明确报错退出，
   退出码 1，不退化成「客户端自己起一个后端」。
 - `describe` 的答案由同一张动词表生成；`call` 只发一条 JSON-RPC 请求，参数按名
   传，`session` 显式传入，不自动绑定当前会话。错误按 `[kind:code] message`

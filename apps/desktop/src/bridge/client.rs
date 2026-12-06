@@ -10,10 +10,12 @@
 //!
 //! 1. 客户端从 `~/.zterm/control-key.local-<port>` 读 key；
 //! 2. `auth.challenge{"nonce": "<hex>"}` —— 客户端先发随机数；
-//! 3. `auth.proof{"alg":"hmac-sha256","signature":"<hex>"}` —— 服务端用
-//!    HMAC-SHA256 证明它持有同一把 key；
-//! 4. 客户端验过证明**之后**才发 `auth.key{"key":"<hex>"}`；服务端比对一致
-//!    才进入能力面。这三帧没有 `jsonrpc` / `id` 字段，不进 `describe`。
+//! 3. `auth.proof{"alg":"hmac-sha256","signature":"<hex>","nonce":"<hex>"}` ——
+//!    服务端用 HMAC-SHA256 证明它持有同一把 key，并带上自己这一侧的 nonce；
+//! 4. 客户端验过证明**之后**回一份 HMAC 证明（服务端 nonce + 客户端 nonce），
+//!    服务端验过才进入能力面。**key 本身从不过线**：这条连接上跑的是两份
+//!    互相绑定的证明，抓到也重放不了（服务端 nonce 每次连接新生成）。
+//!    这三帧没有 `jsonrpc` / `id` 字段，不进 `describe`。
 //!
 //! # at-most-once
 //!
@@ -27,8 +29,8 @@ use serde_json::{json, Value};
 use term_core::surface_error::ErrorKind;
 
 use super::control::{
-    self, constant_time_eq, hmac_hex, proof_message, read_frame, write_frame, CHALLENGE_FIELD,
-    Config, KEY_FIELD, LOOPBACK_IP, PROOF_FIELD, REJECT_FIELD,
+    self, client_proof_message, constant_time_eq, hmac_hex, read_frame, server_proof_message,
+    write_frame, CHALLENGE_FIELD, Config, LOOPBACK_IP, PROOF_FIELD, REJECT_FIELD,
 };
 
 /// 客户端侧的失败。区分「前台没起」「准入失败」「可能已执行」与「请求失败」：
@@ -175,8 +177,8 @@ impl Client {
         Self::connect_endpoint(&Config::defaulted())
     }
 
-    /// 三帧传输外壳。服务端证明通过前绝不发 key —— 下面的 `auth.key` 写点
-    /// 只在 HMAC 校验通过之后才执行到。
+    /// 三帧传输外壳。服务端证明通过前绝不回自己的证明 —— 最后那次写点
+    /// 只在 HMAC 校验通过之后才执行到。整条连接上**没有** key 这个字面量。
     fn handshake(&mut self, key: &str) -> Result<(), ClientError> {
         let nonce = control::random_hex().map_err(ClientError::Io)?;
         write_frame(
@@ -191,12 +193,22 @@ impl Client {
             .and_then(|field| field.get("signature").or(Some(field)))
             .and_then(Value::as_str)
             .ok_or_else(|| ClientError::Auth("服务端没有回 HMAC-SHA256 证明".to_string()))?;
-        let expected = hmac_hex(key.as_bytes(), &proof_message(&nonce))?;
+        // 服务端 nonce 是「这份证明属于本次连接」的唯一凭据：没有它，客户端
+        // 回出去的证明可以被原样重放到另一次连接上（同一 key、同一 nonce）。
+        let server_nonce = proof
+            .get(PROOF_FIELD)
+            .and_then(|field| field.get("nonce"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| ClientError::Auth("服务端证明里缺少 nonce".to_string()))?;
+        let expected = hmac_hex(
+            key.as_bytes(),
+            &server_proof_message(&nonce, server_nonce),
+        )?;
         if !constant_time_eq(signature.as_bytes(), expected.as_bytes()) {
             return Err(ClientError::Auth("服务端 HMAC-SHA256 证明不匹配".to_string()));
         }
         // 锁屏等准入拒绝与证明同一帧回来。先验证 HMAC 再读它，任何伪造的
-        // locked 帧都过不了上面那道签名校验。客户端按 kind 报告，不回 key。
+        // locked 帧都过不了上面那道签名校验。客户端按 kind 报告，不回证明。
         if let Some(reject) = proof.get(REJECT_FIELD) {
             let kind = reject["kind"].as_str().unwrap_or("locked").to_string();
             let code = reject["code"]
@@ -208,8 +220,16 @@ impl Client {
                 .to_string();
             return Err(ClientError::Rpc { code, message, kind });
         }
-        // 证明通过之前绝不发 key：这一行绝对不能挪到上面的校验之前。
-        write_frame(&mut self.writer, &json!({KEY_FIELD: {"key": key}}))?;
+        // 证明通过之前绝不发自己的证明：这一行绝对不能挪到上面的校验之前。
+        // 回的是 HMAC 而不是 key —— 即使这条链路被完整抓包，也没有凭证可复用。
+        let client_signature = hmac_hex(
+            key.as_bytes(),
+            &client_proof_message(server_nonce, &nonce),
+        )?;
+        write_frame(
+            &mut self.writer,
+            &json!({PROOF_FIELD: {"alg": "hmac-sha256", "signature": client_signature}}),
+        )?;
         self.writer.set_read_timeout(None)?;
         Ok(())
     }
