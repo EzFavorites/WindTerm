@@ -56,3 +56,27 @@ jobs:
 
       - name: cargo test
         run: cargo test --workspace --locked
+
+  # 依赖门禁独立于 build/test：cargo-deny 要拉 RustSec 公告库（网络 I/O），
+  # 与编译/测试解耦后，公告库抖动不会拖垮主链，失败时也一眼看出是哪一类。
+  # 版本钉 0.21.0：0.22 起要求 rustc 1.95，与本仓的 1.94 工具链不兼容。
+  dependency-audit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    # 首轮观察期：本机代理网络无法完成 cargo-deny check 的 crates.io 索引
+    # 拉取，端到端结果未能本地验证。先让 CI 跑一轮收集真实结果，确认
+    # 无 CVE / 配置无误后再去掉这一行，升级为硬门禁。
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 cargo-deny 0.21.0
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.21.0
+
+      # 只跑 advisories / bans / sources 三组：CVE、可疑源、显式 ban。
+      # licenses 暂不纳入（尚无完整白名单）；multiple-versions 在 deny.toml
+      # 里设为 warn，上游依赖链的多版本不算门禁失败。
+      - name: cargo deny check
+        run: cargo deny --locked check advisories bans sources

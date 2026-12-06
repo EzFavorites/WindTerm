@@ -1,0 +1,37 @@
+# cargo-deny 依赖门禁。
+#
+# 与 CI（.github/workflows/ci.yml）配套：只跑 `cargo deny check advisories bans sources`
+# 三组——CVE、可疑依赖源、显式 ban。理由：
+#
+# - advisories：RustSec 已知漏洞必须拦（这是接门禁的主要收益）；
+# - sources：本仓全走 crates.io + 一处本地 path 补丁（alacritty_terminal），
+#   任何新出现的 git/未知 registry 都应显式审查后才放行；
+# - bans：只拦明确写进 `deny` 的 crate；**不**把 multiple-versions 设为 deny。
+#   上游依赖链天然带多版本（argon2 0.5.3 来自 term-vault、0.6.0 来自
+#   ssh-key→russh；getrandom 0.2/0.3/0.4 分属不同加密/哈希链），这些不是
+#   本仓写错版本，强行统一要动上游，不属于「门禁」该管的事。设为 warn 保留可见性。
+#
+# 不跑 licenses 组：项目尚未建立完整的许可证白名单，接进去只会得到一堆
+# 待清理项，反而淹没上面三组的真信号。等许可证清点完成再单独开。
+
+[graph]
+# 只审 Ubuntu CI 的实际构建目标：与 ci.yml 的 runs-on 一致，也符合报告
+# 「三平台任一跑即可」的建议。macOS 专属依赖的审计留待后续按平台展开。
+targets = ["x86_64-unknown-linux-gnu"]
+# 默认 feature 图即可覆盖门禁目的（CVE / 可疑源 / 显式 ban）；
+# 可选依赖的审计留待后续按需开启。
+all-features = false
+
+[advisories]
+ignore = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "warn"
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
