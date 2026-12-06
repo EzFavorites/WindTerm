@@ -957,10 +957,11 @@ impl TerminalWindow {
         // `view.find` 现算计数）。所以它必须和另外两条底栏一起、在任何中央面板
         // 之前声明。
         if self.view.find.visible && !focus {
-            // 只读窗口：匹配数由 `app::find::matches` 从「query + 当前事实窗口」
-            // 确定性算出，投影层既不计算也不存它。
+            // 只读窗口：匹配数由 `app::find::matches_cached` 从「query + 当前
+            // 事实窗口」确定性算出；同一帧里状态栏 / 高亮 / 结果列表问的同一个
+            // 窗口只扫一遍。投影层既不计算也不存它。
             let total = match self.tabs.get(self.active_slot()) {
-                Some(tab) => find::matches(&self.view.find, &tab.view).len(),
+                Some(tab) => find::matches_cached(&self.view.find, &tab.view).len(),
                 None => 0,
             };
 

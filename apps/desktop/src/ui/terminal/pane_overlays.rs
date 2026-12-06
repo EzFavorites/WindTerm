@@ -105,9 +105,19 @@ pub(super) fn paint_overlays(
     let image = &tab.view;
     // Find All 列表的数据源：Find 栏在 CentralPanel 之前声明，拿不到本帧窗口，
     // 所以这里每帧把「当前事实窗口 + FindState」算出的结果写进 ctx，供它下一帧
-    // 读取（find_bar 会校验 query，隔帧残留不会冒充新查询的结果）。不缓存计数：
-    // 结果仍是 `app::find::matches` 的纯函数值，滚动后下一帧自然换掉。
-    super::find_results_slot::publish(ctx, find_owner, find::result_rows(&view.find, image));
+    // 读取（find_bar 会校验 query，隔帧残留不会冒充新查询的结果）。
+    // P4：列表没展开时一条摘要都不生成——过去每帧为每条命中拼整行 `String`，
+    // 500 条命中就是 500 次分配，用户根本没在看。收起时发布一份同 query 的
+    // 空表，既让旧列表立刻失效，也不花扫描/拼接的钱。
+    let results = if view.find.find_all_open {
+        find::result_rows(&view.find, image)
+    } else {
+        term_app::find::FindResults {
+            query: view.find.query.clone(),
+            rows: Vec::new(),
+        }
+    };
+    super::find_results_slot::publish(ctx, find_owner, results);
     let image_cols = image.cols.max(1);
     let start_x = geom.start.x;
     let start_y = geom.start.y;
@@ -126,7 +136,7 @@ pub(super) fn paint_overlays(
     // 一个灰空框说「没有渲染器」——反着的谎。出厂开着，所以默认路径与以前
     // 逐字节相同（十一张整窗基线零变化那张就是这条的证据）。
     if highlight_search && !bin && view.find.visible && !view.find.query.is_empty() {
-        let found = find::matches(&view.find, image);
+        let found = find::matches_cached(&view.find, image);
         let current = current_index(&view.find, found.len());
         for (idx, m) in found.iter().enumerate() {
             let Some(line_idx) = screen_index_of(image, m.row) else {

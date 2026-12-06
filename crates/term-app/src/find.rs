@@ -11,6 +11,9 @@
 //! `(query, 大小写, 窗口)` 的纯函数值，边界在 `matches()`，不缓存结果。
 //! 2026-11-25：编译后的字面量正则按 `(query, 大小写)` 复用，属内部实现细节
 //! ——匹配结果仍由窗口现算，滚动换窗口不会被旧计数/旧结果污染。
+//! 2026-12-06：正则模式同样复用编译结果；另外把同一帧里 3~6 次「同一窗口、
+//! 同一查询」的扫描合并成一次（`matches_cached`）。缓存键含窗口版本、范围与
+//! 行号表，滚动/换窗口立即失效；`matches()` 保持为无缓存的纯函数入口。
 //!
 //! 状态里因此只剩三件事：开没开、搜什么、区分大小写；外加一个
 //! `current_match`（用户的「第几个」选择，按总数取模使用）。
@@ -20,7 +23,9 @@ use crate::vocab::Action;
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use term_core::find::{find_matches_regex_in, find_matches_regex_multiline_in, Match};
+use term_core::find::{
+    build_find_regex, find_matches_multiline_with_regex, find_matches_with_regex, Match,
+};
 use term_core::grid::{glyph_columns, LineSlice, ScreenImage};
 
 pub use crate::vocab::FindAction;
@@ -92,7 +97,7 @@ pub struct FindResults {
 /// Find All 列表的数据源。复用 [`matches`] 的纯函数结果，不另立一套扫描。
 pub fn result_rows(state: &FindState, window: &ScreenImage) -> FindResults {
     let query = state.query.clone();
-    let found = matches(state, window);
+    let found = matches_cached(state, window);
     // 一次建好 row→行 索引：旧写法每条命中都扫一遍窗口行表，Find All 在大回看
     // 里命中越多越慢（O(行数×命中数)）。
     let line_index: HashMap<i64, &LineSlice> =
@@ -208,6 +213,130 @@ fn literal_compiles_for(query: &str, case_sensitive: bool) -> usize {
     cache.get(&(query.to_owned(), case_sensitive)).copied().unwrap_or(0)
 }
 
+// ── 正则查找：编译结果按 (pattern, case, multiline) 缓存 ──────────────
+//
+// 字面量模式上面已经缓存了编译结果，正则模式以前每帧在 3~6 个调用点各编译
+// 一遍。编译只取决于三个参数，与窗口无关，缓存口径与 `term-core` 的扫描器
+// 完全一致（都走 `build_find_regex`）。表达式写错时返回 None，调用方维持
+// 「0/N + UI 语法提示」的既有语义。
+
+type RegexCache = HashMap<(String, bool, bool), Regex>;
+
+static REGEX_CACHE: OnceLock<Mutex<RegexCache>> = OnceLock::new();
+
+fn regex_cache_lock() -> MutexGuard<'static, RegexCache> {
+    let cache = REGEX_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+const REGEX_CACHE_LIMIT: usize = 256;
+
+fn regex_cached(pattern: &str, case_sensitive: bool, multi_line: bool) -> Option<Regex> {
+    let key = (pattern.to_owned(), case_sensitive, multi_line);
+    let mut cache = regex_cache_lock();
+    if let Some(re) = cache.get(&key) {
+        return Some(re.clone()); // regex::Regex 内部是 Arc，克隆不重编译。
+    }
+    let re = build_find_regex(pattern, case_sensitive, multi_line).ok()?;
+    if cache.len() >= REGEX_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(key, re.clone());
+    #[cfg(test)]
+    note_regex_compile(pattern, case_sensitive, multi_line);
+    Some(re)
+}
+
+/// 「谁编译了几次」的测试台账。三元组键写成别名，避免
+/// `Mutex<HashMap<..>>` 触发 `clippy::type_complexity`。
+#[cfg(test)]
+type CompileCounts = HashMap<(String, bool, bool), usize>;
+
+#[cfg(test)]
+static REGEX_COMPILES: OnceLock<Mutex<CompileCounts>> = OnceLock::new();
+
+#[cfg(test)]
+fn note_regex_compile(pattern: &str, case_sensitive: bool, multi_line: bool) {
+    let cache = REGEX_COMPILES.get_or_init(|| Mutex::new(CompileCounts::new()));
+    let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *cache
+        .entry((pattern.to_owned(), case_sensitive, multi_line))
+        .or_insert(0) += 1;
+}
+
+#[cfg(test)]
+fn regex_compiles_for(pattern: &str, case_sensitive: bool, multi_line: bool) -> usize {
+    let cache = REGEX_COMPILES.get_or_init(|| Mutex::new(CompileCounts::new()));
+    let cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache
+        .get(&(pattern.to_owned(), case_sensitive, multi_line))
+        .copied()
+        .unwrap_or(0)
+}
+
+// ── 窗口扫描结果：同一窗口同一查询只扫一遍 ────────────────────────
+//
+// 查找栏开着时一帧里会有多次「计数/高亮/结果列表」查询（状态栏自己还问三
+// 遍），过去每次都重新扫整屏。这里按窗口身份缓存结果：`matches()` 仍是
+// 无缓存的纯函数（单测与纯层调用照旧），生产路径统一走 `matches_cached`。
+// 键里带版本、范围、列数与行号表——滚动/折叠/输出换窗口立即失效，不会把
+// 上一屏的计数带到回看里。
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ScanKey {
+    query: String,
+    case_sensitive: bool,
+    whole_word: bool,
+    regex: bool,
+    multi_line: bool,
+    version: u64,
+    cols: usize,
+    range: std::ops::Range<i64>,
+    rows: Vec<i64>,
+}
+
+type MatchCache = HashMap<ScanKey, Vec<Match>>;
+
+static MATCH_CACHE: OnceLock<Mutex<MatchCache>> = OnceLock::new();
+
+fn match_cache_lock() -> MutexGuard<'static, MatchCache> {
+    let cache = MATCH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 查询逐字增长会留下大量一次性键；超过上限整表丢弃。
+const MATCH_CACHE_LIMIT: usize = 8;
+
+/// [`matches`] 的带缓存版本：同一个 `(查询, 窗口)` 只扫一遍。
+///
+/// 缓存键里没有 `current_match`：它只决定选中第几个，不影响匹配集合。
+pub fn matches_cached(state: &FindState, window: &ScreenImage) -> Vec<Match> {
+    if !state.visible || state.query.is_empty() {
+        return Vec::new();
+    }
+    let key = ScanKey {
+        query: state.query.clone(),
+        case_sensitive: state.case_sensitive,
+        whole_word: state.whole_word,
+        regex: state.regex,
+        multi_line: state.multi_line,
+        version: window.version,
+        cols: window.cols,
+        range: window.range.clone(),
+        rows: window.lines.iter().map(|line| line.row).collect(),
+    };
+    if let Some(hit) = match_cache_lock().get(&key) {
+        return hit.clone(); // Match 是 Copy，命中只是一次小数组拷贝。
+    }
+    let found = matches(state, window);
+    let mut cache = match_cache_lock();
+    if cache.len() >= MATCH_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(key, found.clone());
+    found
+}
+
 /// 预建 row → 字形表。整词过滤与结果列表都按 row 取行，避免对每条命中
 /// 线性搜索窗口行表（大回看 × 多命中 = O(行数×命中数)）。
 fn row_glyphs(window: &ScreenImage) -> HashMap<i64, (Vec<usize>, Vec<char>)> {
@@ -302,12 +431,14 @@ pub fn matches(state: &FindState, window: &ScreenImage) -> Vec<Match> {
     if state.regex {
         // 表达式写错时返回空集合（显示 0/N），而不是退回字面匹配——那会让
         // 用户以为 `[` 真的搜到了东西。UI 另有语法校验提示（见 find_bar）。
-        // `≡` 在正则模式下放开 `.` 跨行；纯层支持，不是画一个假开关。
+        // 编译走缓存：`≡` 只影响 builder 的两个标志，扫描口径与纯层一致。
+        let Some(re) = regex_cached(&state.query, state.case_sensitive, state.multi_line) else {
+            return Vec::new();
+        };
         if state.multi_line {
-            find_matches_regex_multiline_in(window, &state.query, state.case_sensitive)
-                .unwrap_or_default()
+            find_matches_multiline_with_regex(window, &re)
         } else {
-            find_matches_regex_in(window, &state.query, state.case_sensitive).unwrap_or_default()
+            find_matches_with_regex(window, &re)
         }
     } else {
         find_matches_literal_cached(window, &state.query, state.case_sensitive, state.whole_word)
@@ -422,7 +553,7 @@ pub fn reduce(state: &mut FindState, action: FindAction, window: Option<&ScreenI
 }
 
 fn step(state: &mut FindState, window: Option<&ScreenImage>, delta: i64) {
-    let total = window.map(|w| matches(state, w).len()).unwrap_or(0);
+    let total = window.map(|w| matches_cached(state, w).len()).unwrap_or(0);
     state.current_match = match current_index(state, total) {
         Some(cur) => (cur as i64 + delta).rem_euclid(total as i64) as usize,
         None => 0,

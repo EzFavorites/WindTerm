@@ -41,8 +41,8 @@ const FIELD_GAP: f32 = 20.0;
 impl TerminalWindow {
     /// 查找命中时状态栏要显示的那对数：`(第几个, 共几处)`。
     ///
-    /// 与 `find_bar.rs` 里的匹配用**同一个**纯函数入口（`app::find::matches`），
-    /// 这里不重算、也不缓存——两边各算一次只是同一份事实读了两遍。
+    /// 与 `find_bar.rs` / 高亮 / 结果列表用**同一个**入口
+    /// （`app::find::matches_cached`）：同一窗口同一查询一帧只扫一遍。
     /// 栏没开 / 查询是空串 / 窗口里一处都没命中 → `None`，状态栏保持原样。
     pub(in crate::ui) fn find_hit(&self) -> Option<(usize, usize)> {
         let find = &self.view.find;
@@ -50,7 +50,7 @@ impl TerminalWindow {
             return None;
         }
         let tab = self.tabs.get(self.active_slot())?;
-        let total = term_app::find::matches(find, &tab.view).len();
+        let total = term_app::find::matches_cached(find, &tab.view).len();
         let idx = term_app::find::current_index(find, total)?;
         Some((idx + 1, total))
     }

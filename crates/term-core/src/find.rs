@@ -143,7 +143,26 @@ pub fn find_previous(
 /// 与 [`find_matches_regex_in`] 用同一套 `regex` 语法（同一 builder 配置），
 /// 避免 UI 说合法、引擎却报错的口径漂移。UI 无需直接依赖 regex crate。
 pub fn validate_regex(pattern: &str) -> Result<(), regex::Error> {
-    regex::Regex::new(pattern).map(|_| ())
+    build_find_regex(pattern, true, false).map(|_| ())
+}
+
+/// 按查找引擎的口径编译一次正则，供多次扫描复用。
+///
+/// 原来编译动作埋在扫描函数里，而查找栏每帧要问好几遍计数/高亮/结果列表，
+/// 于是每帧重复编译同一个表达式。编译只取决于 `(pattern, 大小写, 多行)`，
+/// 与窗口无关，抽出来后调用方（如 `term-app` 的缓存）可以只编译一次。
+/// `multi_line` 同时决定 `.` 是否跨行和 `^/$` 是否逐行锚定，与原来的两个
+/// builder 分支逐项一致。
+pub fn build_find_regex(
+    pattern: &str,
+    case_sensitive: bool,
+    multi_line: bool,
+) -> Result<regex::Regex, regex::Error> {
+    regex::RegexBuilder::new(pattern)
+        .case_insensitive(!case_sensitive)
+        .dot_matches_new_line(multi_line)
+        .multi_line(multi_line)
+        .build()
 }
 
 /// 在事实窗口里用正则表达式查找，返回所有匹配。
@@ -163,9 +182,14 @@ pub fn find_matches_regex_in(
     pattern: &str,
     case_sensitive: bool,
 ) -> Result<Vec<Match>, regex::Error> {
-    let re = regex::RegexBuilder::new(pattern)
-        .case_insensitive(!case_sensitive)
-        .build()?;
+    let re = build_find_regex(pattern, case_sensitive, false)?;
+    Ok(find_matches_with_regex(image, &re))
+}
+
+/// 用**已编译**的正则扫单行窗口：与 [`find_matches_regex_in`] 逐字节同口径。
+///
+/// 编译与扫描分开，热路径（查找栏每帧多次）才能复用同一份 `Regex`。
+pub fn find_matches_with_regex(image: &ScreenImage, re: &regex::Regex) -> Vec<Match> {
     let mut out = Vec::new();
     for line in &image.lines {
         let (cols, chars) = glyphs_and_cols(&line.cells);
@@ -195,7 +219,7 @@ pub fn find_matches_regex_in(
             out.push(Match::new(line.row, col_start, cell_end));
         }
     }
-    Ok(out)
+    out
 }
 
 /// 正则的多行模式（`≡`）：`.` 可跨行，`^` / `$` 按行锚定。
@@ -210,11 +234,15 @@ pub fn find_matches_regex_multiline_in(
     pattern: &str,
     case_sensitive: bool,
 ) -> Result<Vec<Match>, regex::Error> {
-    let re = regex::RegexBuilder::new(pattern)
-        .case_insensitive(!case_sensitive)
-        .dot_matches_new_line(true)
-        .multi_line(true)
-        .build()?;
+    let re = build_find_regex(pattern, case_sensitive, true)?;
+    Ok(find_matches_multiline_with_regex(image, &re))
+}
+
+/// 用**已编译**的正则扫多行窗口：与 [`find_matches_regex_multiline_in`] 同口径。
+pub fn find_matches_multiline_with_regex(
+    image: &ScreenImage,
+    re: &regex::Regex,
+) -> Vec<Match> {
     // 把整个窗口拼成一段文本，并留一张 byte → (行序号, 行内字形序号) 表。
     // 字节偏移来自 regex，字形序号来自折叠表，两者不能混用（宽字符先踩过坑）。
     let mut text = String::new();
@@ -271,7 +299,7 @@ pub fn find_matches_regex_multiline_in(
             out.push(Match::new(*row, col_start, last + if wide { 2 } else { 1 }));
         }
     }
-    Ok(out)
+    out
 }
 
 /// 把一行的单元格折叠成「字形 → 起始列」两条平行序列，裁掉行尾空白。

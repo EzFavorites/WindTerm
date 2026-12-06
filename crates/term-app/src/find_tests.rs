@@ -399,6 +399,61 @@ fn literal_regex_is_compiled_once_per_query_and_case() {
 }
 
 #[test]
+fn regex_is_compiled_once_per_pattern_case_and_mode() {
+    let pattern = "__r4_regex_cache_hit_[a-z]+__";
+    let win = window("nothing here");
+    let mut s = open_state();
+    s.regex = true;
+    s.query = pattern.into();
+    let before = regex_compiles_for(pattern, false, false);
+    let first = matches(&s, &win);
+    assert!(first.is_empty());
+    assert_eq!(regex_compiles_for(pattern, false, false), before + 1);
+
+    // 同一帧里状态栏/高亮/结果列表会问好几遍：编译只能发生一次。
+    for _ in 0..5 {
+        assert_eq!(matches(&s, &win), first);
+    }
+    assert_eq!(regex_compiles_for(pattern, false, false), before + 1);
+
+    // 大小写与多行都是编译键的一部分。
+    let cs = regex_compiles_for(pattern, true, false);
+    s.case_sensitive = true;
+    let _ = matches(&s, &win);
+    assert_eq!(regex_compiles_for(pattern, true, false), cs + 1);
+    s.case_sensitive = false;
+    s.multi_line = true;
+    let ml = regex_compiles_for(pattern, false, true);
+    let _ = matches(&s, &win);
+    assert_eq!(regex_compiles_for(pattern, false, true), ml + 1);
+    assert_eq!(regex_compiles_for(pattern, false, false), before + 1, "旧键不重编译");
+}
+
+#[test]
+fn cached_matches_agree_with_fresh_matches_and_follow_the_window() {
+    let win = window_from(&["你好 world", "a.b a+b", "foo foobar"], 24, -2);
+    let mut s = open_state();
+    s.query = "o".into();
+    assert_eq!(matches_cached(&s, &win), matches(&s, &win));
+    // 命中缓存后结果必须逐项相同（Match 是 Copy，克隆不改变语义）。
+    assert_eq!(matches_cached(&s, &win), matches(&s, &win));
+
+    // 窗口版本变了就是另一个窗口：不能拿上一屏的结果顶替。
+    let mut changed = win.clone();
+    changed.version = win.version + 1;
+    assert_eq!(matches_cached(&s, &changed), matches(&s, &changed));
+
+    // 回看范围变了也一样（滚动不产生 Action，键必须覆盖 range）。
+    let mut scrolled = win.clone();
+    scrolled.range = (win.range.start - 1)..(win.range.end - 1);
+    assert_eq!(matches_cached(&s, &scrolled), matches(&s, &scrolled));
+
+    // 隐藏 / 空查询恒为空。
+    s.visible = false;
+    assert!(matches_cached(&s, &win).is_empty());
+}
+
+#[test]
 fn cached_literal_matches_agree_with_the_core_engine() {
     // 缓存只是复用了 Regex 对象，口径（含宽字符列、标点转义、大小写折叠）
     // 必须与 term-core 的 find_matches_in 逐项一致。
