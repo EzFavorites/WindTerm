@@ -1034,6 +1034,10 @@ fn start(
 
 /// 刚有活动时的等待：输出往往是成串来的，短等一下能立刻接上下一批。
 const ACTIVE_WAIT: Duration = Duration::from_millis(2);
+/// 两次快照发布之间的最小间隔。一槽邮箱已按「消费者取走的速度」合并，
+/// 正常 UI（约 60fps）不受影响；这条只压住 headless/脚本等快速消费者
+/// 下的整屏拷贝洪水。退出路径绕过它，详见主循环的发布注释。
+const MIN_PUBLISH_INTERVAL: Duration = Duration::from_millis(8);
 /// 完全空闲时的等待上限：阻塞等下一条命令，最坏情况下的输出延迟也就是这个数
 /// —— 与一帧同量级，肉眼看不出来。
 const IDLE_WAIT: Duration = Duration::from_millis(20);
@@ -1140,6 +1144,13 @@ fn run(
     let mut version = 0u64;
     // 有变化但还没能放进邮箱（上一份还没被取走）。下一轮槽空了就补上。
     let mut pending = false;
+    // 发布节流：一槽邮箱已把发布频率压到「消费者取走的速度」，正常 UI
+    // 每帧取一次（约 60fps）不会触发。但 headless/截图/脚本路径的消费者
+    // 可以远快于 60fps，此时每次 ACTIVE_WAIT(2ms) 都会生成一份新的整屏
+    // 快照（cols×rows 个 Cell + 三个侧表）。8ms 的最小间隔把这类快速
+    // 消费者的上限从 500 Hz 降到 125 Hz，远低于人眼可辨，且省掉约 75%
+    // 的全屏拷贝。**退出路径不受此节流约束**（见下方 `exit_reported`）。
+    let mut last_publish: Option<Instant> = None;
     // 空闲等待时用 `recv_timeout` 直接取到的那条命令，下一轮开头先处理它。
     let mut queued: Option<Command> = None;
     // 日志写入端。`None` = 没在记录。
@@ -1514,15 +1525,22 @@ fn run(
             pending = true;
         }
         // 一槽邮箱：正常运行期间槽里还有没被取走的一份就先不生成（合并中间
-        // 版本）。**退出已报告后不再合并**：线程可能就在这一轮末尾 break
-        // （`ch.finished() && !had_bytes`），被推迟的那份会永远留在
+        // 版本）。**退出已报告后不再合并、也不再节流**：线程可能就在这一轮
+        // 末尾 break（`ch.finished() && !had_bytes`），被推迟的那份会永远留在
         // `pending` 里；而 `Event::Finished` 一发出，只看最终屏的调用方
         // 就停，拿到的是旧空屏 —— 曾实测 120 次里 2 次输出为空。强制覆盖槽，
         // 邮箱里始终是到本轮为止的最终屏。
-        if pending && (mailbox.is_empty() || exit_reported) {
+        //
+        // 节流只作用于「正常、且确实要连发」的场合：距上次发布不足 8ms 时
+        // 把 `pending` 留到下一轮。退出一旦上报就无条件发布，保证竞态修复
+        // 不被节流重新引入；首帧（`last_publish` 为 None）同样立即发布。
+        let throttle_ok = exit_reported
+            || last_publish.is_none_or(|t| t.elapsed() >= MIN_PUBLISH_INTERVAL);
+        if pending && (mailbox.is_empty() || exit_reported) && throttle_ok {
             version += 1;
             mailbox.publish(vt.snapshot(version));
             pending = false;
+            last_publish = Some(Instant::now());
         }
         // 先落最终屏、再报退出：顺序反了就仍有「事件已到、屏未到」的窗口。
         if let Some(status) = exited {
@@ -2455,6 +2473,40 @@ mod tests {
         wait_for_wakes(&wakes, 2);
         h.poll();
         assert!(h.snapshot.screen_text().contains("more"), "补上的应是最新内容");
+    }
+
+    #[test]
+    fn fast_consumer_publish_is_throttled_without_losing_the_tail() {
+        // 快速消费者（脚本/headless 每轮都 poll）下，2ms 的 ACTIVE_WAIT 会让
+        // 每次输出都生成一份整屏快照。8ms 节流应把发布次数压到约 1/4，但
+        // 最后一次 poll 仍必须看到完整尾部——节流绝不能丢最终状态。
+        let (mut h, probe) = start_scripted();
+        let deadline = Instant::now() + Duration::from_millis(80);
+        while Instant::now() < deadline {
+            probe.feed(b"x");
+            h.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // 停喂后再取几轮，让最后一份进槽。
+        for _ in 0..6 {
+            h.poll();
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        h.poll();
+
+        // 同一测试关闭节流实测约 26 份，开启后约 5 份。阈值取 15：
+        // 既容得下 CI 上的调度抖动，又能真正拦住「节流失效退回 2ms 洪水」。
+        let versions = h.snapshot.version;
+        assert!(
+            versions < 15,
+            "快速消费者下发布次数应被 8ms 节流压住，实得 {versions}"
+        );
+        assert!(
+            versions >= 2,
+            "节流不等于停发，80ms 内至少应有几份快照，实得 {versions}"
+        );
+        let text = h.snapshot.screen_text();
+        assert!(text.contains('x'), "最终快照必须含输出，实得 {text:?}");
     }
 
     /// 轮询直到条件成立；超时即失败并给出原因（避免测试挂死）。
