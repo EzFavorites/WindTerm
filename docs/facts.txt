@@ -1,7 +1,7 @@
 tests_core=421
 tests_paths=6
 tests_profile=133
-tests_io=193
+tests_io=194
 tests_import=30
 tests_app=603
 tests_app_planned=8
@@ -17,7 +17,7 @@ tests_screen=47
 tests_desk=1501
 tests_xfer=122
 tests_zmodem=144
-tests_total=3752
+tests_total=3753
 verify_steps=38
 menu_commands=262
 commands_wired=258
