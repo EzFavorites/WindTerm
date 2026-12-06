@@ -258,10 +258,10 @@ pub fn content_rows_for_visual(segments: &SegmentTable, visual: usize) -> usize 
     if visual == 0 {
         return 0;
     }
-    let mut iter = segments.rows.iter().enumerate();
+    let iter = segments.rows.iter().enumerate();
     let mut last_line = 0usize;
     let mut seen = 0usize;
-    while let Some((i, seg)) = iter.next() {
+    for (i, seg) in iter {
         if i >= visual {
             break;
         }

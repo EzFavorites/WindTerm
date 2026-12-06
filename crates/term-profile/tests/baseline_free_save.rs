@@ -20,7 +20,7 @@ fn start_writer(dir: PathBuf, stop: Arc<AtomicBool>, count: Arc<AtomicUsize>) ->
         let path = dir.join(term_profile::prefs::PREFS_FILE);
         let mut i = 0u64;
         while !stop.load(Ordering::Relaxed) {
-            let body: &[u8] = if i % 2 == 0 {
+            let body: &[u8] = if i.is_multiple_of(2) {
                 br#"{"language":"en"}"#
             } else {
                 br#"{"language":"zh-CN"}"#

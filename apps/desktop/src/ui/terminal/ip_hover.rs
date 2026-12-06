@@ -83,7 +83,10 @@ fn menu_action(item: &crate::ui::dialogs::triggers::model::MenuItem, rule: &Rule
 #[derive(Clone, PartialEq, Debug)]
 enum Payload {
     Ip(String),
-    Custom { rule: Rule, matched: String },
+    // Rule 约 760 B：按值放进枚举会让每帧 `Option<Payload>` 在
+    // `payload_at_pointer → resolve → 浮层` 之间整份搬三次。装箱后只搬一个指针，
+    // 命中菜单时才解引用一次（菜单项遍历本来就是借用的）。
+    Custom { rule: Box<Rule>, matched: String },
 }
 
 fn ping_command(ip: &str) -> String {
@@ -134,7 +137,7 @@ fn payload_at_pointer(image: &ScreenImage, row: i64, col: usize, rules: &[Rule])
         return Some(Payload::Ip(ip));
     }
     custom_menu_at_pointer(image, row, col, rules).map(|(rule, matched)| Payload::Custom {
-        rule: rule.clone(),
+        rule: Box::new(rule.clone()),
         matched: matched.clone(),
     })
 }
@@ -290,10 +293,7 @@ mod tests {
             row: 0,
             cells: format!("  {text}").chars().map(|ch| term_core::grid::Cell { ch, ..term_core::grid::Cell::default() }).collect(),
         };
-        assert!(matches!(
-            payload_at_pointer(&image2, 0, 1, &[Rule::default()]),
-            None
-        ));
+        assert!(payload_at_pointer(&image2, 0, 1, &[Rule::default()]).is_none());
     }
 
     #[test]

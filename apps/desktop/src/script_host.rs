@@ -557,13 +557,13 @@ mod tests {
             ..old.clone()
         };
         assert_ne!(
-            fingerprint(&[old.clone()]).expect("旧库指纹"),
+            fingerprint(std::slice::from_ref(&old)).expect("旧库指纹"),
             fingerprint(&[new]).expect("新库指纹"),
             "条数相同但内容不同，指纹必须不同"
         );
 
         let catalog = DeskProfiles;
-        catalog.save(&[old.clone()]).expect("写盘成功");
+        catalog.save(std::slice::from_ref(&old)).expect("写盘成功");
         let rows = catalog.sessions().expect("回读");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].host, "old-host", "回读拿到的就是刚写的那份");

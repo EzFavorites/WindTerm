@@ -140,7 +140,7 @@ fn draw_action_row(win: &mut TerminalWindow, ui: &mut egui::Ui, label: &'static 
     }
     if response.clicked() {
         match over.and_then(|o| o.run) {
-            Some(run) => run(win, target, over.and_then(|o| Some(o.payload)).unwrap_or(0)),
+            Some(run) => run(win, target, over.map(|o| o.payload).unwrap_or(0)),
             None => match over.and_then(|o| o.action.clone()) {
                 Some(action) => win.dispatch_action(action),
                 None => win.dispatch(id),
@@ -240,7 +240,7 @@ pub(in crate::ui) fn draw_menu_items_with(win: &mut TerminalWindow, ui: &mut egu
                 // 用 `painter.galley(pos, galley, visuals.text_color())` 画标题，
                 // PLACEHOLDER 的 glyph 与下划线都由 tessellator 填成同一个当前色，
                 // hover / open 三态才不会一条亮一条灰。
-                let title_job = text_job(&title, underline, egui::Color32::PLACEHOLDER, &font);
+                let title_job = text_job(title, underline, egui::Color32::PLACEHOLDER, &font);
                 // 2026-11-15 用户反馈「二级菜单要停一下还得点、展开位置也不在
                 // 右侧」的根因：上一版用 `egui::menu::menu_custom_button`。那是
                 // **顶级菜单** API（源码注释写着 "Responds to primary clicks"），

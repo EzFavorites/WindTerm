@@ -461,7 +461,7 @@ fn credential_ref_writes_once_to_the_hit_session_without_a_second_owner_request(
     let mut vault =
         Vault::create_with("onekey-test-password", KdfParams::fast_for_tests(), None).unwrap();
     vault
-        .upsert(Entry::password(&onekey::vault_id("prod"), "prod", CRED_ANSWER))
+        .upsert(Entry::password(onekey::vault_id("prod"), "prod", CRED_ANSWER))
         .unwrap();
     win.vault = Some(vault);
 

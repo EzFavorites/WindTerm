@@ -440,7 +440,7 @@ mod tests {
         let mut wire = vec![b'a'];
         wire.extend_from_slice(&[IAC, SB, NAWS]);
         // 两倍以上上限，且全部是普通字节（不会误触 IAC 命令）。
-        wire.extend(std::iter::repeat(b'x').take(MAX_SUBNEGOTIATION_LEN * 2));
+        wire.extend(std::iter::repeat_n(b'x', MAX_SUBNEGOTIATION_LEN * 2));
         wire.extend_from_slice(&[IAC, SE, b'b']);
         let out = n.feed(&wire);
         assert_eq!(out.data, vec![b'a', b'b'], "超长子协商的内容不得漏进数据流");
@@ -458,7 +458,7 @@ mod tests {
     fn a_subnegotiation_at_the_cap_is_not_discarded() {
         let mut n = TelnetNegotiator::new();
         let mut wire = vec![IAC, SB, NAWS];
-        wire.extend(std::iter::repeat(b'q').take(MAX_SUBNEGOTIATION_LEN));
+        wire.extend(std::iter::repeat_n(b'q', MAX_SUBNEGOTIATION_LEN));
         wire.extend_from_slice(&[IAC, SE, b'k']);
         let out = n.feed(&wire);
         assert_eq!(out.data, vec![b'k'], "恰好到上限不算超限");
@@ -469,7 +469,7 @@ mod tests {
     fn unterminated_overflow_does_not_panic_and_recovers_at_se() {
         let mut n = TelnetNegotiator::new();
         let mut wire = vec![IAC, SB, NAWS];
-        wire.extend(std::iter::repeat(0x7f).take(MAX_SUBNEGOTIATION_LEN + 100));
+        wire.extend(std::iter::repeat_n(0x7f, MAX_SUBNEGOTIATION_LEN + 100));
         let out = n.feed(&wire);
         assert!(out.data.is_empty() && out.reply.is_empty());
         assert!(n.sub.is_empty());

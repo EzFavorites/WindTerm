@@ -118,7 +118,7 @@ fn visible_text(text: &str) -> String {
             Some('[') => {
                 // CSI：一直吃到结束字节（字母或 @ ` ~）。
                 let _ = chars.next();
-                while let Some(n) = chars.next() {
+                for n in chars.by_ref() {
                     if n.is_ascii_alphabetic() || matches!(n, '@' | '`' | '~') {
                         break;
                     }
@@ -181,7 +181,7 @@ fn detect(text: &str, commands: &[String; 3]) -> Option<XferCmd> {
             if !at_command_position(&lower, at, name.len()) {
                 continue;
             }
-            if best.map_or(true, |(pos, _)| at < pos) {
+            if best.is_none_or(|(pos, _)| at < pos) {
                 best = Some((at, candidate.cmd));
             }
             break;

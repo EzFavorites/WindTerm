@@ -96,7 +96,7 @@ fn ris_clears_the_alt_flag_even_without_a_swap() {
     s.feed(b"\x1bc");
     assert!(!s.in_alt_screen(), "RIS 之后必须回到主屏语义");
     assert!(
-        s.mode().contains(TermMode::LINE_FEED_NEW_LINE) == false,
+        !s.mode().contains(TermMode::LINE_FEED_NEW_LINE),
         "RIS 应把模式位复位"
     );
 }

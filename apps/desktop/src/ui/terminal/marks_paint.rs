@@ -189,7 +189,7 @@ fn selected_range_in_segment(
 /// 右半边会被画上一个空白方点。
 ///
 /// 返回 `(本段真正可画的 cell, 它们相对段首的屏幕列偏移)`。
-fn segment_view<'a>(cells: &'a [Cell], from: usize, to: usize) -> (&'a [Cell], usize) {
+fn segment_view(cells: &[Cell], from: usize, to: usize) -> (&[Cell], usize) {
     let shift = usize::from(from > 0 && cells.get(from - 1).is_some_and(|c| c.wide));
     let start = (from + shift).min(to);
     (&cells[start..to], shift)

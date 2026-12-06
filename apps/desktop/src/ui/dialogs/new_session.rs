@@ -163,7 +163,7 @@ fn nav_leaf(ui: &mut egui::Ui, selected: bool, label: &str, indent: f32) -> egui
         .text_styles
         .get(&egui::TextStyle::Body)
         .cloned()
-        .unwrap_or_else(|| crate::ui::type_scale::heading());
+        .unwrap_or_else(crate::ui::type_scale::heading);
     ui.painter().text(
         egui::pos2(rect.min.x + indent, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -235,7 +235,7 @@ fn nav_group_row(ui: &mut egui::Ui, label: &str, open: bool, selected: bool) -> 
         .text_styles
         .get(&egui::TextStyle::Body)
         .cloned()
-        .unwrap_or_else(|| crate::ui::type_scale::heading());
+        .unwrap_or_else(crate::ui::type_scale::heading);
     ui.painter().text(
         egui::pos2(rect.min.x + 33.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -419,7 +419,7 @@ impl TerminalWindow {
                             .text_styles
                             .get(&egui::TextStyle::Button)
                             .cloned()
-                            .unwrap_or_else(|| crate::ui::type_scale::heading());
+                            .unwrap_or_else(crate::ui::type_scale::heading);
                         let colour = to_color(if selected { s.text_strong } else { s.text });
                         let painter = ui.painter().clone();
                         let galley =

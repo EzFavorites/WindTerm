@@ -114,8 +114,8 @@ pub(in crate::ui) fn font(win: &mut TerminalWindow, ui: &mut egui::Ui, lang: Lan
             (
                 family
                     .map(|f| [f, String::new(), String::new(), String::new()])
-                    .unwrap_or_else(|| persisted_fonts()),
-                weight.unwrap_or_else(|| persisted_weight()),
+                    .unwrap_or_else(persisted_fonts),
+                weight.unwrap_or_else(persisted_weight),
             )
         } else {
             (persisted_fonts(), persisted_weight())

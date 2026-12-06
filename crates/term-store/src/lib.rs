@@ -489,7 +489,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let original = ssh_session("Prod", "Servers");
         store
-            .save(&["Servers".to_string()], &[original.clone()])
+            .save(&["Servers".to_string()], std::slice::from_ref(&original))
             .unwrap();
         store.set_vault_entry("Prod", Some("vault-7")).unwrap();
 

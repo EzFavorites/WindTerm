@@ -33,7 +33,7 @@ use super::*;
         assert_eq!(segs.len(), 3);
         let labels: Vec<&str> = segs.iter().map(|(label, _, _)| *label).collect();
         assert_eq!(labels, ["T", "C", "M"]);
-        assert!(!labels.iter().any(|label| *label == "R"), "读数条不许有 R 方块");
+        assert!(!labels.contains(&"R"), "读数条不许有 R 方块");
     }
 
     #[test]

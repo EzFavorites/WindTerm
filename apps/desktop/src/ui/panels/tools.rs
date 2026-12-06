@@ -416,7 +416,7 @@ mod tests {
         // Sysmon 面板上行不含 R：并入本用例，不新增独立测试用例（facts 门禁钉死用例数）。
         let head: Vec<&str> = SYSMON_HEAD.iter().map(|(_, label)| *label).collect();
         assert_eq!(head, ["T", "C", "M"]);
-        assert!(!head.iter().any(|label| *label == "R"), "上行不许有第四枚 R 方块");
+        assert!(!head.contains(&"R"), "上行不许有第四枚 R 方块");
     }
 
     #[test]

@@ -409,7 +409,7 @@ impl TerminalWindow {
             if self.vault_unlocked() && names.contains(&name) {
                 let id = onekey::ki_vault_id(&name);
                 if let Some(vault) = self.vault.as_mut() {
-                    match vault.upsert(Entry::password(&id, &name, &onekey::encode_ki_answers(&answers))) {
+                    match vault.upsert(Entry::password(&id, &name, onekey::encode_ki_answers(&answers))) {
                         Ok(()) => match vault.seal() {
                             Ok(bytes) if !persist::save_vault(&bytes) => {
                                 errors.push(format!("{name}: 写不进保险库文件"))

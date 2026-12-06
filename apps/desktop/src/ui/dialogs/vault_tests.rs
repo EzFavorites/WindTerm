@@ -65,9 +65,9 @@ fn ki_answers_are_read_only_from_the_vault() {
     let mut win = window_with_unlocked_vault(&ctx);
     let answers = vec!["token".to_string(), "yes".to_string()];
     win.vault.as_mut().unwrap().upsert(Entry::password(
-        &ki_vault_id("prod"),
+        ki_vault_id("prod"),
         "prod",
-        &onekey::encode_ki_answers(&answers),
+        onekey::encode_ki_answers(&answers),
     )).expect("写保险库");
 
     assert_eq!(win.onekey_ki_answers("prod"), answers);

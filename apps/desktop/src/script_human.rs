@@ -32,6 +32,9 @@ use crate::script_env::Envelope;
 // 回信句柄与界面侧的请求视图：通道端留在 apps 层，ui/ 只拿到不透明句柄。
 #[path = "script_human_reply.rs"]
 mod reply;
+// `AskReply` 由 ui/overlays/ask.rs 及其测试经本模块重导出使用（只在 test 配置里
+// 出现，bin target 会误报 unused）。别让 clippy --fix 再把它当死导入删掉。
+#[allow(unused_imports)]
 pub use reply::{AskReply, AskRequest, PickRequest};
 
 /// 脚本交给界面的一个问题：请求 + 回信的通道。

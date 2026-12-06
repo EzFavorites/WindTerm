@@ -516,7 +516,7 @@ impl ScriptRun {
         options: RunOptions,
     ) -> Result<Self, String> {
         let Some(session) = pool.session(id) else {
-            return Err(format!("控制面里查不到这个会话（id={id:?}）").into());
+            return Err(format!("控制面里查不到这个会话（id={id:?}）"));
         };
         // 名额先占，再干别的：读文件、起线程都要花时间，而「谁在跑」必须在
         // 第一帧就能报出来，否则连点两下会真的起来两条。

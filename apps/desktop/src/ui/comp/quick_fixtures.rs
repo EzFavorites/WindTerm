@@ -21,7 +21,7 @@ pub(in crate::ui) fn draw(win: &mut TerminalWindow, ui: &mut egui::Ui, comp: Com
         CompId::QuickConfig => {
             // 左侧 `Config` 面板向上弹，所以栏必须放在画布**底部**；
             // `show_bar_canvas` 钉在左上角，向上弹会直接出画布。
-            egui::Popup::open_id(&ctx, egui::Id::new("quick_command_config"));
+            egui::Popup::open_id(ctx, egui::Id::new("quick_command_config"));
             // 真图弹层展示第三个组 `Quick`（ Untitled 命令在它下面缩进展开）。
             // 组名是纯文字行、没有下拉箭头；切换组的下拉在独立的 Quick
             // Commands 配置对话框里，不在这个弹层。

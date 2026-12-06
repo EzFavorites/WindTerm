@@ -131,7 +131,7 @@ mod tests {
     fn the_anchor_is_latched_until_the_token_changes() {
         let id = hover_id(egui::Id::new("pane_slot_1"), "ip");
         egui::__run_test_ui(|ui| {
-            let (a1, p1) = resolve(&ui, id, "3:7:10.0.0.9", egui::pos2(100.0, 60.0), egui::vec2(10.0, 10.0), Payload("ip"));
+            let (a1, p1) = resolve(ui, id, "3:7:10.0.0.9", egui::pos2(100.0, 60.0), egui::vec2(10.0, 10.0), Payload("ip"));
             assert_eq!(a1, egui::pos2(110.0, 70.0));
             assert_eq!(p1, Payload("ip"));
             remember::<Payload>(ui, id, egui::Rect::from_min_size(a1, egui::vec2(120.0, 80.0)));

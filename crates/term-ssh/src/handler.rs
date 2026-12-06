@@ -408,7 +408,7 @@ fn resolve_x11_target(display: Option<&str>) -> Option<X11Target> {
             // `6000 + n as u16` 在 n > 57535 时溢出：debug 直接 panic，release
             // 则绕回一个端口。先用 u32 饱和加法，再确认能装进 u16——装不下就
             // 当作没有落点（拒绝通道），绝不给一个错的端口。
-            let port = u32::from(n).saturating_add(6000);
+            let port = n.saturating_add(6000);
             return (port <= u16::MAX as u32)
                 .then(|| X11Target::Tcp(host.to_string(), port as u16));
         }

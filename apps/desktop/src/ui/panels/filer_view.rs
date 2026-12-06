@@ -178,7 +178,7 @@ impl TerminalWindow {
         // 右键菜单里点了「目录同步」（画完再落地）。
         let mut sync_now = false;
         // 底栏 F7「把当前目录路径写进终端」（画完再落地）。
-        let copy_path;
+        
         // 双击 / 右键「预览」选中的行（排序后整张表的下标，画完再落地）。
         let mut open_at: Option<usize> = None;
         let preview_label = self.tr("Preview");
@@ -515,7 +515,7 @@ impl TerminalWindow {
         let footer_clicks = self.draw_filer_footer_actions(
             ui,
             foot_rect,
-            &super::ops::filer_footer_status(count, total, &items_word),
+            &super::ops::filer_footer_status(count, total, items_word),
             super::ops::FilerFooterTargets {
                 terminal_writable: path_block != Some(super::ops::PathToTerminalBlock::NoSession)
                     && path_block != Some(super::ops::PathToTerminalBlock::ReadOnly),
@@ -525,7 +525,7 @@ impl TerminalWindow {
                 sync_idle: sync_ready,
             },
         );
-        copy_path = footer_clicks.copy_path;
+        let copy_path = footer_clicks.copy_path;
         sync_now |= footer_clicks.sync_now;
         cycle_sort |= footer_clicks.cycle_sort;
 

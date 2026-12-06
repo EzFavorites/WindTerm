@@ -290,7 +290,7 @@ mod tests {
     /// （`0.6/(2*1)=0.3 < 0.5`），而 `period=0.5` 时同样 0.6 秒已灭。
     #[test]
     fn a_longer_period_stays_lit_longer() {
-        assert!(caret_lit_at(0.6, 0.5) == false);
+        assert!(!caret_lit_at(0.6, 0.5));
         assert!(caret_lit_at(0.6, 1.0));
     }
 }

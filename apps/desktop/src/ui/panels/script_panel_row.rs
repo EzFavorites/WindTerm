@@ -108,7 +108,7 @@ pub(super) fn script_row(
         &mut path,
         path_w,
         egui::Id::new(("script_panel_path", tab)),
-        &win.tr("/path/to/script.rhai (relative = script library)"),
+        win.tr("/path/to/script.rhai (relative = script library)"),
     );
     // 失焦 / 回车才规范化，输入中途不挪动光标。
     if resp.lost_focus() || (resp.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter))) {

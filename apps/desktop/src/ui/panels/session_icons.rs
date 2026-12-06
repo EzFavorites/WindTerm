@@ -123,7 +123,7 @@ static ICON_PWSH: ShellIcon = ShellIcon { color: 0xB48AEF, strokes: P };
 /// `/bin/zsh`、`zsh-5.9`、`ZSH.EXE` 都落到 `zsh`。
 fn normalize_shell_name(name: &str) -> String {
     let base = name
-        .rsplit(|c| c == '/' || c == '\\')
+        .rsplit(['/', '\\'])
         .next()
         .unwrap_or(name)
         .trim()

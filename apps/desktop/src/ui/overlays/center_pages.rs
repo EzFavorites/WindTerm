@@ -148,7 +148,7 @@ pub(super) fn draw_page(
             if ui.text_edit_singleline(input).changed() {
                 set_input(actions, input);
             }
-            for (i, session) in term_app::center::filtered_sessions(&view.sessions, input) {
+            for (i, session) in term_app::center::filtered_sessions(view.sessions, input) {
                 if ui
                     .selectable_label(Some(i) == selected, &session.name)
                     .clicked()

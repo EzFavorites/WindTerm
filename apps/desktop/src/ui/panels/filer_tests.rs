@@ -2,7 +2,7 @@
 
 use super::*;
 
-    use super::*;
+    
 
     fn entry(name: &str, is_dir: bool, is_symlink: bool) -> Entry {
         Entry {

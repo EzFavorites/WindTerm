@@ -305,7 +305,7 @@ mod tests {
 
     #[test]
     fn a_tab_color_survives_a_layout_round_trip_and_old_files_stay_readable() {
-        let mut layout = SavedLayout::single("a".into());
+        let mut layout = SavedLayout::single("a");
         layout.tabs[0].color = Some(5);
         let path = tmp();
         assert!(save_to(&path, &layout));

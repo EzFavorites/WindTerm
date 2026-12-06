@@ -180,8 +180,12 @@ fn filer_footer_hover_never_advertises_unbound_function_keys() {
     assert!(!status.to_lowercase().contains("by name"), "状态行多了 by Name");
     let view = include_str!("filer_view.rs");
     assert!(!view.contains("by_word"), "绘制侧不许再把 by 拼进状态行");
+    // 这条钉的是「调用纯函数、参数就这三个」，不是 `&` 的字面形态：
+    // clippy 的 needless_borrow 会把 `&items_word`（items_word 已是 &str）改成
+    // `items_word`，语义不变。两种形态都认，免得下次机械修复又误伤文本断言。
     assert!(
-        view.contains("filer_footer_status(count, total, &items_word)"),
+        view.contains("filer_footer_status(count, total, items_word)")
+            || view.contains("filer_footer_status(count, total, &items_word)"),
         "状态行必须走原版口径的纯函数"
     );
 

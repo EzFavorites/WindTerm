@@ -91,10 +91,9 @@ pub(in crate::ui) fn wrap(win: &mut TerminalWindow, ui: &mut egui::Ui) {
     });
 
     ui.add_space(BLOCK_GAP);
-    if choice_row_resp(ui, ChoiceKind::Checkbox, "Show wrap symbols", "", &mut symbols, true, UnderlineStyle::None)
+    choice_row_resp(ui, ChoiceKind::Checkbox, "Show wrap symbols", "", &mut symbols, true, UnderlineStyle::None)
         .on_hover_text("Marks continued lines at the wrap edge in the active tab.")
-        .clicked()
-    {}
+        .clicked();
 
     ui.add_space(BLOCK_GAP);
     group_box(ui, Some("Column Marker"), |ui| {

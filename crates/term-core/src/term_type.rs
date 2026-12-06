@@ -27,6 +27,7 @@
 /// 变体名去掉 terminfo 串里的 `-`（`xterm-256color` → [`Xterm256`]）：
 /// Rust 标识符不能带连字符，而 `as_str()` 仍然给出真正的 `TERM` 值。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub enum TerminalType {
     Vt52,
     Vt100,
@@ -46,14 +47,10 @@ pub enum TerminalType {
     Dumb,
     Xterm,
     /// 默认类型（与 `config::DEFAULT_TERM` 一致）。
+    #[default]
     Xterm256,
 }
 
-impl Default for TerminalType {
-    fn default() -> Self {
-        Self::Xterm256
-    }
-}
 
 impl TerminalType {
     /// 颜色深度（调色板项数；24 位色用 256 以上的值区分）。

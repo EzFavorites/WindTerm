@@ -36,10 +36,9 @@ pub(in crate::ui) fn quickbar(win: &mut TerminalWindow, ui: &mut egui::Ui) {
         {
             display.alphabetical = !in_order;
         }
-        if choice_row_resp(ui, ChoiceKind::Checkbox, "Show group title", "", &mut display.show_group_title, true, UnderlineStyle::None)
+        choice_row_resp(ui, ChoiceKind::Checkbox, "Show group title", "", &mut display.show_group_title, true, UnderlineStyle::None)
             .on_hover_text("Shows the group name above its commands in the bottom bar.")
-            .clicked()
-        {}
+            .clicked();
         if choice_row_resp(ui, ChoiceKind::Checkbox, "Show multiple groups", "", &mut display.show_multiple_groups, true, UnderlineStyle::None)
             .on_hover_text("Off collapses the bottom bar to its first group.")
             .clicked()

@@ -47,17 +47,14 @@ pub struct MarginState {
 /// - `Backward`：两者互换，`>` 上一步、`<` 下一步；
 /// - `All`：除正常步进外还展开「Find All」结果列表（范围 = 整个事实窗口）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub enum FindDirection {
+    #[default]
     Forward,
     Backward,
     All,
 }
 
-impl Default for FindDirection {
-    fn default() -> Self {
-        Self::Forward
-    }
-}
 
 /// Find 相关状态（查找栏的可见性与查询串）。
 ///

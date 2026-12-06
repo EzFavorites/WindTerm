@@ -288,7 +288,7 @@ impl RowMeta {
         // 同时写到行上：装订线的符号列 / 折叠头读的是「这一行是什么角色」，
         // 若只存标记表，每帧都要对整表做一次线性查找才能知道某行画什么。
         // 语义取**该行第一个标记**——同一行里 A→B→C 连着来时，这行是提示符行。
-        if let Some(idx) = usize::try_from(abs_row - self.base).ok() {
+        if let Ok(idx) = usize::try_from(abs_row - self.base) {
             if let Some(e) = self.entries.get_mut(idx) {
                 if e.mark.is_none() {
                     e.mark = Some(mark);
@@ -304,7 +304,7 @@ impl RowMeta {
 
     /// 给指定绝对行的条目打上折行标记。行不在表内则忽略。
     pub fn set_wrap(&mut self, abs_row: i64) {
-        if let Some(idx) = usize::try_from(abs_row - self.base).ok() {
+        if let Ok(idx) = usize::try_from(abs_row - self.base) {
             if let Some(e) = self.entries.get_mut(idx) {
                 e.wrap = true;
             }
@@ -316,7 +316,7 @@ impl RowMeta {
     /// 「只认第一次」很关键：一行是被逐字符写出来的，每次都覆盖会把
     /// 「行首时间」变成「行尾时间」，装订线就会显示成「这一行写了多久」。
     pub fn stamp(&mut self, abs_row: i64, epoch_secs: u64) {
-        if let Some(idx) = usize::try_from(abs_row - self.base).ok() {
+        if let Ok(idx) = usize::try_from(abs_row - self.base) {
             if let Some(e) = self.entries.get_mut(idx) {
                 if e.time.is_none() {
                     e.time = Some(epoch_secs);

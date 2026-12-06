@@ -978,7 +978,7 @@ fn start(
             // 会话配置的 `TERM` 值决定这一端的按键预设与 DA 应答档位
             // （`term_type`）：远端按自己的 terminfo 绑键，这里发同一套。
             vt.set_term_type(term_core::term_type::from_term(&config.term));
-            apply_initial_modes(&mut *vt, &config);
+            apply_initial_modes(&mut vt, &config);
             let bell = crate::bell::BellPolicy::from_config(&config).gate();
             let note = Arc::clone(&worker_exit_note);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1023,7 +1023,7 @@ fn start(
             alive: true,
             exit_status: None,
             exit_kind: ExitKind::Unknown,
-            key_policy: key_policy,
+            key_policy,
         },
         log: LogStatus::default(),
         clipboard_requests: Vec::new(),

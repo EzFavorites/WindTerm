@@ -130,7 +130,7 @@ fn decode_send_text_legacy(text: &str) -> Vec<u8> {
             }
             b'c' if i + 2 < bytes.len() => {
                 let c = bytes[i + 2].to_ascii_uppercase();
-                let ctrl = if (b'A'..=b'Z').contains(&c) {
+                let ctrl = if c.is_ascii_uppercase() {
                     Some(c - b'A' + 1)
                 } else {
                     match c {

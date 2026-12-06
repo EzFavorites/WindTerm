@@ -77,7 +77,7 @@ impl Evaluator {
             .retain(|id, _| rules.iter().any(|r| &r.id == id));
         // cursor 的按规则 probe 基准跟着规则表一起剪，别让它随每帧 reload 增长。
         self.cursor
-            .retain_probe_keys(|id| rules.iter().any(|r| &r.id == id));
+            .retain_probe_keys(|id| rules.iter().any(|r| r.id == id));
         Vec::new()
     }
 

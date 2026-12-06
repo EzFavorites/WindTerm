@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn wrap_table_marks_continuation_rows() {
         let mut long = b"echo ".to_vec();
-        long.extend(std::iter::repeat(b'a').take(200));
+        long.extend(std::iter::repeat_n(b'a', 200));
 
         let mut k = UpstreamKernel::new(Screen::new(20, 8, 100));
         k.process(&long);

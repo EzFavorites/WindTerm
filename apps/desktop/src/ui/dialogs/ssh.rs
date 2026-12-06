@@ -578,9 +578,9 @@ mod tests {
         let answers = vec!["token".to_string(), "yes".to_string()];
         vault
             .upsert(Entry::password(
-                &term_core::onekey::ki_vault_id("prod"),
+                term_core::onekey::ki_vault_id("prod"),
                 "prod",
-                &term_core::onekey::encode_ki_answers(&answers),
+                term_core::onekey::encode_ki_answers(&answers),
             ))
             .expect("写保险库");
 
@@ -602,9 +602,9 @@ mod tests {
         let with_gap = vec!["first".to_string(), String::new(), "later".to_string()];
         vault
             .upsert(Entry::password(
-                &term_core::onekey::ki_vault_id("gapped"),
+                term_core::onekey::ki_vault_id("gapped"),
                 "gapped",
-                &term_core::onekey::encode_ki_answers(&with_gap),
+                term_core::onekey::encode_ki_answers(&with_gap),
             ))
             .expect("写保险库");
         let gapped = OneKey {

@@ -51,19 +51,6 @@ fn height_for(peek_until: f64, now: f64, open: bool) -> f32 {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_collapsed_menu_bar_stays_tall_until_the_peek_window_ends() {
-        assert_eq!(height_for(10.0, 9.9, false), crate::ui::shell::MENU_BAR_H);
-        assert_eq!(height_for(10.0, 10.0, false), 4.0);
-        // 菜单开着时与 peek 时钟无关：不能在用户看菜单时收起来。
-        assert_eq!(height_for(0.0, 99.0, true), crate::ui::shell::MENU_BAR_H);
-    }
-}
-
 impl TerminalWindow {
     /// 画顶级菜单。**不再套 `egui::menu::bar`**：它内部用的是 `ui.horizontal`
     /// （顶部对齐），菜单文字因此在 21px 的条里整体偏上 2.75px。改成由调用点
@@ -121,5 +108,18 @@ fn flat_menu_style(style: &mut egui::Style) {
     w.hovered.weak_bg_fill = col(MENU_HIGHLIGHT);
     w.hovered.bg_stroke = Stroke::NONE;
     w.active.bg_stroke = Stroke::NONE;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_collapsed_menu_bar_stays_tall_until_the_peek_window_ends() {
+        assert_eq!(height_for(10.0, 9.9, false), crate::ui::shell::MENU_BAR_H);
+        assert_eq!(height_for(10.0, 10.0, false), 4.0);
+        // 菜单开着时与 peek 时钟无关：不能在用户看菜单时收起来。
+        assert_eq!(height_for(0.0, 99.0, true), crate::ui::shell::MENU_BAR_H);
+    }
 }
 

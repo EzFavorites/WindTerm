@@ -46,5 +46,13 @@ jobs:
       - name: cargo build
         run: cargo build --workspace --locked
 
+      # 静态检查从「本地可选、CI 不跑」升级为必过门禁。先收紧 correctness + perf
+      # 两组：它们抓的是真错误和有代价的写法（2026-12-06 实测拦下 11 条，
+      # 含每帧搬 760 B 的 Payload 与白白 clone 整个对象只为造单元素切片）。
+      # 不直接用 -D warnings：style 组仍有约 90 条存量债，一次性全清会淹没这几条
+      # 真问题；等 style 清完再把这里换成 -D warnings。
+      - name: cargo clippy (correctness + perf)
+        run: cargo clippy --workspace --all-targets --locked -- -D clippy::correctness -D clippy::perf
+
       - name: cargo test
         run: cargo test --workspace --locked

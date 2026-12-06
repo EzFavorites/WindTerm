@@ -56,15 +56,15 @@
         config.tcp_keep_alive = true;
         config.tcp_low_delay = true;
         apply_tcp_options(&client, &config);
-        assert_eq!(sock.keepalive().unwrap(), true, "SO_KEEPALIVE 没设上");
-        assert_eq!(sock.tcp_nodelay().unwrap(), true, "TCP_NODELAY 没设上");
+        assert!(sock.keepalive().unwrap(), "SO_KEEPALIVE 没设上");
+        assert!(sock.tcp_nodelay().unwrap(), "TCP_NODELAY 没设上");
 
         // 关掉同样要生效：从 true 翻回 false，证明不是「只能开不能关」。
         config.tcp_keep_alive = false;
         config.tcp_low_delay = false;
         apply_tcp_options(&client, &config);
-        assert_eq!(sock.keepalive().unwrap(), false);
-        assert_eq!(sock.tcp_nodelay().unwrap(), false);
+        assert!(!sock.keepalive().unwrap());
+        assert!(!sock.tcp_nodelay().unwrap());
 
         drop(server);
     }

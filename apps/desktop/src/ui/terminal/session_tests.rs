@@ -513,7 +513,7 @@ fn a_first_failed_reconnect_still_schedules_the_next_attempt() {
     let before = crate::now_secs();
     win.schedule_failed_attempt(0, &name);
     let at = win.tabs[0].auto_reconnect_at.expect("首次失败仍要排下一次");
-    assert!(at >= before + 1 && at <= crate::now_secs() + 2, "下一次约 1s 退避：{at}");
+    assert!(at > before && at <= crate::now_secs() + 2, "下一次约 1s 退避：{at}");
     assert_eq!(win.tabs[0].auto_reconnect_attempts, 1);
 }
 

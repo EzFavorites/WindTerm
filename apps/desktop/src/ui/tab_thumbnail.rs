@@ -41,7 +41,7 @@ const LINE_HEIGHT_PER_FONT: f32 = 1.25;
 // 用线程局部而不是进程级 static：每个单测各跑一个线程，并行时计数互不扰动。
 #[cfg(test)]
 std::thread_local! {
-    pub(crate) static PAINT_COUNT: std::cell::Cell<usize> = std::cell::Cell::new(0);
+    pub(crate) static PAINT_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// 悬停浮层的六行信息（原版顺序，逐行「标签 + 右对齐值」）。
@@ -280,7 +280,7 @@ mod tests {
         // 出厂 40% 在大屏上必须是 320~480 的大预览，高也远超旧的 160 上限。
         let screen = egui::vec2(2352.0, 1532.0);
         let (w, h, cell) = preview_metrics(40, 80, screen);
-        assert!(w >= PREVIEW_MIN_W && w <= PREVIEW_MAX_W, "w={w}");
+        assert!((PREVIEW_MIN_W..=PREVIEW_MAX_W).contains(&w), "w={w}");
         assert!(h > 160.0 && h <= PREVIEW_MAX_H, "h={h}");
         assert!(cell > 3.0, "cell={cell}");
         // 关闭档仍是零尺寸；最大档宽达到上限。

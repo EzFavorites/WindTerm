@@ -274,6 +274,15 @@ pub fn run_blocking(
     }
 }
 
+fn suffix(errors: &str) -> String {
+    let trimmed = errors.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("：{trimmed}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,14 +329,5 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("process"), "必须点名缺的是 process 授权：{err}");
-    }
-}
-
-fn suffix(errors: &str) -> String {
-    let trimmed = errors.trim();
-    if trimmed.is_empty() {
-        String::new()
-    } else {
-        format!("：{trimmed}")
     }
 }

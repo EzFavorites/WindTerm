@@ -253,7 +253,7 @@ mod tests {
         let deep = profile.join("nested").join("deeper");
         std::fs::create_dir_all(&deep).expect("mkdir");
         std::fs::write(deep.join(USER_CONFIG_FILE), "{}").expect("写深层配置");
-        assert_eq!(find_user_config_in(&[root.clone()]), Some(wanted));
+        assert_eq!(find_user_config_in(std::slice::from_ref(&root)), Some(wanted));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -264,7 +264,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("mkdir");
         let wanted = dir.join(USER_SESSIONS_FILE);
         std::fs::write(&wanted, "[]").expect("写会话");
-        assert_eq!(find_user_sessions_in(&[root.clone()]), Some(wanted));
+        assert_eq!(find_user_sessions_in(std::slice::from_ref(&root)), Some(wanted));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -287,13 +287,13 @@ mod tests {
         std::fs::create_dir_all(&deep).expect("mkdir");
         std::fs::write(deep.join(USER_SESSIONS_FILE), "[]").expect("deep sessions");
 
-        let found = find_profile_exports_in(&[root.clone()]);
+        let found = find_profile_exports_in(std::slice::from_ref(&root));
         assert_eq!(found.user_config, Some(config));
         assert_eq!(found.user_sessions, Some(sessions));
         assert_eq!(found.profiles, vec![export]);
         // 两个老入口也走同一份结果，口径不会再分叉。
-        assert_eq!(find_user_config_in(&[root.clone()]), found.user_config);
-        assert_eq!(find_user_sessions_in(&[root.clone()]), found.user_sessions);
+        assert_eq!(find_user_config_in(std::slice::from_ref(&root)), found.user_config);
+        assert_eq!(find_user_sessions_in(std::slice::from_ref(&root)), found.user_sessions);
         let _ = std::fs::remove_dir_all(&root);
     }
 

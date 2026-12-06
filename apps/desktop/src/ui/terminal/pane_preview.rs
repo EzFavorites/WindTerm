@@ -139,7 +139,7 @@ pub(super) fn paint(
         &[],
         &[],
         &[],
-        &segments,
+        segments,
         &no_bracket_colors,
         body_cols,
         // 预览框自带裁剪（`box_rect`），行数不受真实面板限制：按快照自己的行数画。

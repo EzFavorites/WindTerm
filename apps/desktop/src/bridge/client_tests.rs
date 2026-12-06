@@ -376,10 +376,7 @@ fn a_missing_front_end_is_reported_without_starting_a_pool() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("占一个端口");
         let port = listener.local_addr().expect("地址").port();
         drop(listener);
-        match connect_until_proof(port, KEY) {
-            Err(ClientError::NotRunning { .. }) => return,
-            _ => {}
-        }
+        if let Err(ClientError::NotRunning { .. }) = connect_until_proof(port, KEY) { return }
         assert!(Instant::now() < deadline, "始终拿不到一个关闭的端口");
     }
 }

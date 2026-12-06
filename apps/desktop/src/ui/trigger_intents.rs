@@ -149,7 +149,7 @@ fn dispatch_app(
     match app {
         AppIntent::Mark { .. } => {
             if let Some((row, _)) = tab.view.cursor {
-                let row = row as i64;
+                let row = row;
                 if !tab.trigger_highlight_rows.contains(&row) {
                     tab.trigger_highlight_rows.push(row);
                     if tab.trigger_highlight_rows.len() > 64 {
@@ -252,7 +252,7 @@ pub(in crate::ui) fn credential_value(
                 .as_ref()
                 .and_then(|v| v.find(&term_core::onekey::ki_vault_id(&cred.scheme)))
                 .and_then(|entry| entry.secret())
-                .map(|secret| term_core::onekey::decode_ki_answers(secret));
+                .map(term_core::onekey::decode_ki_answers);
             match answers
                 .as_ref()
                 .and_then(|answers| answers.get(index))

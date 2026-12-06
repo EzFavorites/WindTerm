@@ -143,7 +143,7 @@ mod tests {
         // 分号在文件名里合法：单条路径不参与 `;` 拼接，原串直接进弹层，
         // 才不会被下游当成「两条都存在的路径」拆开。
         let local = "/tmp/a;b;c.txt".to_string();
-        assert_eq!(modem_path_text(&[local.clone()]), local);
+        assert_eq!(modem_path_text(std::slice::from_ref(&local)), local);
     }
 
     #[test]
@@ -173,7 +173,7 @@ mod tests {
     fn a_single_dropped_path_carries_the_literal_single_fact() {
         // 单条拖放（哪怕真名带分号）要显式置位；多条拖放和零条都不能置位。
         let single = "/tmp/a;b;c.txt".to_string();
-        assert!(modem_literal_single(&[single.clone()]));
+        assert!(modem_literal_single(std::slice::from_ref(&single)));
         // 复核：置位那一条仍是原样传递，不经过 `;` 拼接。
         assert_eq!(modem_path_text(&[single]), "/tmp/a;b;c.txt");
         assert!(!modem_literal_single(&["/tmp/a".into(), "/tmp/b".into()]));

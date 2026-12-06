@@ -214,7 +214,7 @@ fn draw_new_modal(ui: &mut egui::Ui, edit: &mut ScriptManagerEdit) {
                             let unique = edit
                                 .draft
                                 .as_ref()
-                                .map_or(true, |v| v.iter().all(|e| e.name != name));
+                                .is_none_or(|v| v.iter().all(|e| e.name != name));
                             if !name.is_empty() && unique {
                                 let entry = ScriptEntry {
                                     name: name.clone(),

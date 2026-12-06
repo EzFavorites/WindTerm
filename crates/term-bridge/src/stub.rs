@@ -128,7 +128,7 @@ fn native_function(spec: &MethodSpec) -> String {
 
     let mut out = format!(
         "\ndef {}({}):\n    {}\n",
-        py_name(&spec.name),
+        py_name(spec.name),
         sig.join(", "),
         json_literal(&spec.summary.replace(['\n', '\r'], " "))
     );
@@ -408,7 +408,7 @@ mod tests {
         assert!(shim.contains("METHODS = ["));
         for spec in rpc_specs() {
             assert!(
-                shim.contains(&format!("\ndef {}(", py_name(&spec.name))),
+                shim.contains(&format!("\ndef {}(", py_name(spec.name))),
                 "原生 API 缺动词 {}",
                 spec.name
             );

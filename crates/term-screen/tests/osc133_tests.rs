@@ -41,7 +41,7 @@ fn recognises_all_four_marks_with_bel() {
             ShellMark::CommandEnd(7),
         ]
     );
-    assert!(marks.iter().all(|m| m.offset == 0 || m.offset > 0), "偏移应落在输入范围内");
+    assert!(marks.iter().all(|m| m.offset < input.len()), "偏移应落在输入范围内");
 }
 
 #[test]

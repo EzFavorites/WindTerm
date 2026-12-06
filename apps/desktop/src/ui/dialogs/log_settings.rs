@@ -189,7 +189,7 @@ impl TerminalWindow {
                 );
                 if super::dialog_chrome::place(ui, r_defaults, |ui| {
                     crate::ui::kit::footer::widget_button(
-                        ui, &i18n::t(lang, "Edit Default Settings"), FB::LogDefault.spec(), true,
+                        ui, i18n::t(lang, "Edit Default Settings"), FB::LogDefault.spec(), true,
                     )
                 })
                 .on_hover_text(i18n::t(lang, "Open Preferences"))
@@ -198,14 +198,14 @@ impl TerminalWindow {
                     want_defaults = true;
                 }
                 if super::dialog_chrome::place(ui, save_rect, |ui| {
-                    crate::ui::kit::footer::widget_button(ui, &i18n::t(lang, "Save"), FB::LogSave.spec(), true)
+                    crate::ui::kit::footer::widget_button(ui, i18n::t(lang, "Save"), FB::LogSave.spec(), true)
                 })
                 .clicked()
                 {
                     want_save = true;
                 }
                 if super::dialog_chrome::place(ui, cancel_rect, |ui| {
-                    crate::ui::kit::footer::widget_button(ui, &i18n::t(lang, "Cancel"), FB::LogCancel.spec(), true)
+                    crate::ui::kit::footer::widget_button(ui, i18n::t(lang, "Cancel"), FB::LogCancel.spec(), true)
                 })
                 .clicked()
                 {

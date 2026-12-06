@@ -59,7 +59,7 @@ impl Screen {
         let cursor_line = i64::from(grid.cursor.point.line.0);
         let cursor = if cursor_line >= 0 && cursor_line < rows {
             let in_range = range.contains(&cursor_line);
-            in_range.then(|| (cursor_line, grid.cursor.point.column.0))
+            in_range.then_some((cursor_line, grid.cursor.point.column.0))
         } else {
             None
         };
