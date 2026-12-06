@@ -56,9 +56,24 @@ fn is_blank(c: &Cell) -> bool {
 
 /// 把一行合并成文字段。宽字符占位 cell 被跳过。
 pub fn build_spans(row: &[Cell]) -> Vec<Span> {
+    build_spans_with_fg(row, 0, None)
+}
+
+/// 按列覆盖前景色（彩虹括号）合批。覆盖表按绝对列升序，单次归并扫完一行，
+/// 不再每格线性查一遍整张括号表。
+///
+/// 以前的做法是把整行 `Cell` 克隆一份、逐格改 fg 再交给缓存：开着彩虹括号时
+/// 每帧每行一次整行分配，且 `hash_row` 对克隆行再哈希一遍。这里把覆盖下推到
+/// 未命中时的 span 构建，命中缓存时连覆盖表都不用看，零拷贝。
+pub fn build_spans_with_fg(
+    row: &[Cell],
+    from_col: usize,
+    fg_overrides: Option<&[(usize, Colour)]>,
+) -> Vec<Span> {
     let mut out = Vec::new();
     let mut cur: Option<Span> = None;
     let mut skip_placeholder = false;
+    let mut ov_at = 0usize;
 
     for (col, cell) in row.iter().enumerate() {
         if skip_placeholder {
@@ -71,6 +86,7 @@ pub fn build_spans(row: &[Cell]) -> Vec<Span> {
             }
             continue;
         }
+        let fg = override_fg(cell.fg, from_col + col, fg_overrides, &mut ov_at);
         // 宽字符单独成段：CJK 字形的实际宽度由字体决定，不与 ASCII 合排。
         if cell.wide {
             if let Some(s) = cur.take() {
@@ -79,7 +95,7 @@ pub fn build_spans(row: &[Cell]) -> Vec<Span> {
             out.push(Span {
                 col,
                 text: cell.ch.to_string(),
-                fg: cell.fg,
+                fg,
                 bg: cell.bg,
                 attrs: cell.attrs,
             });
@@ -88,7 +104,7 @@ pub fn build_spans(row: &[Cell]) -> Vec<Span> {
         }
         let compatible = cur
             .as_ref()
-            .map(|s| s.fg == cell.fg && s.bg == cell.bg && s.attrs == cell.attrs)
+            .map(|s| s.fg == fg && s.bg == cell.bg && s.attrs == cell.attrs)
             .unwrap_or(false);
         if compatible {
             cur.as_mut().unwrap().text.push(cell.ch);
@@ -99,7 +115,7 @@ pub fn build_spans(row: &[Cell]) -> Vec<Span> {
             cur = Some(Span {
                 col,
                 text: cell.ch.to_string(),
-                fg: cell.fg,
+                fg,
                 bg: cell.bg,
                 attrs: cell.attrs,
             });
@@ -109,6 +125,26 @@ pub fn build_spans(row: &[Cell]) -> Vec<Span> {
         out.push(s);
     }
     out
+}
+
+/// `ov_at` 是调用方持有的归并游标：覆盖表按列升序，每列最多前进一次。
+fn override_fg(
+    original: Colour,
+    abs_col: usize,
+    overrides: Option<&[(usize, Colour)]>,
+    ov_at: &mut usize,
+) -> Colour {
+    let Some(overrides) = overrides else {
+        return original;
+    };
+    while *ov_at < overrides.len() && overrides[*ov_at].0 < abs_col {
+        *ov_at += 1;
+    }
+    if *ov_at < overrides.len() && overrides[*ov_at].0 == abs_col {
+        overrides[*ov_at].1
+    } else {
+        original
+    }
 }
 
 /// 把一行里连续的非默认背景合并成矩形段。
@@ -134,16 +170,31 @@ pub fn build_bg_runs(row: &[Cell]) -> Vec<BgRun> {
 }
 
 fn hash_row(cells: &[Cell]) -> u64 {
+    hash_row_with_fg(cells, 0, None)
+}
+
+/// 与 [`hash_row`] 同口径，但把彩虹括号的前景色覆盖算进键里。
+///
+/// 开关切换 / 嵌套深度变化必须让缓存自然失效；这里的 fg 与
+/// [`build_spans_with_fg`] 用的是同一个覆盖表，不会出现「哈希没变、颜色变了」
+/// 的陈旧帧。
+fn hash_row_with_fg(
+    cells: &[Cell],
+    from_col: usize,
+    fg_overrides: Option<&[(usize, Colour)]>,
+) -> u64 {
     // FNV-1a，足够做「这一行变没变」的判据，不用于安全场景。
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut mix = |v: u64| {
         h ^= v;
         h = h.wrapping_mul(0x100_0000_01b3);
     };
-    for cell in cells {
+    let mut ov_at = 0usize;
+    for (i, cell) in cells.iter().enumerate() {
+        let fg = override_fg(cell.fg, from_col + i, fg_overrides, &mut ov_at);
         mix(cell.ch as u64);
         mix(attrs_hash(cell.attrs));
-        mix(match cell.fg {
+        mix(match fg {
             Colour::Default => 0,
             Colour::Indexed(i) => 1 + i as u64,
             Colour::Rgb(r, g, b) => 0x1000 | ((r as u64) << 16) | ((g as u64) << 8) | b as u64,
@@ -203,8 +254,21 @@ impl LineCache {
     }
 
     pub fn line(&mut self, row: i64, start_col: usize, cells: &[Cell]) -> &CachedLine {
+        self.line_with_fg(row, start_col, cells, 0, None)
+    }
+
+    /// 带彩虹括号前景覆盖的取行。覆盖表按绝对列升序；`from_col` 是 `cells`
+    /// 在原行里的起始列。命中时同样零分配、零重建。
+    pub fn line_with_fg(
+        &mut self,
+        row: i64,
+        start_col: usize,
+        cells: &[Cell],
+        from_col: usize,
+        fg_overrides: Option<&[(usize, Colour)]>,
+    ) -> &CachedLine {
         let key = CacheKey { row, start_col };
-        let content_key = hash_row(cells);
+        let content_key = hash_row_with_fg(cells, from_col, fg_overrides);
         self.touched.insert(key);
         let hit = self.entries.get(&key).map(|e| e.key) == Some(content_key);
         if !hit {
@@ -213,7 +277,7 @@ impl LineCache {
                 key,
                 CachedLine {
                     key: content_key,
-                    spans: build_spans(cells),
+                    spans: build_spans_with_fg(cells, from_col, fg_overrides),
                     bg_runs: build_bg_runs(cells),
                 },
             );
@@ -421,7 +485,9 @@ pub fn paint_rows(
     word_cells: &[(i64, usize)],
     pair_cells: &[(i64, usize)],
     segments: &[term_app::wrap::VisualRow],
-    bracket_colors: &[(i64, usize, term_core::grid::Colour)],
+    // 彩虹括号的按行前景覆盖：`行号 → [(绝对列, 颜色)]`，列升序。
+    // 空表 = 关闭，走原来的零拷贝路径。
+    bracket_colors: &std::collections::HashMap<i64, Vec<(usize, Colour)>>,
     // 正文列数（六段布局 `TerminalLayout.body_cols`）：绘制夹在这里，不许铺到
     // 软折段 / 滚动条。与 `image.cols` 在稳态相等；resize 中间态里快照晚一帧，
     // 这一帧按**本帧目标**画，不按旧快照猜——否则整行底色 / 选区宽度与鼠标命中
@@ -448,29 +514,11 @@ pub fn paint_rows(
         let len = line.cells.len();
         let to = (seg.start_col + seg.width).min(len).min(body_cols);
         let from = seg.start_col.min(to);
-        // 彩虹括号：把括号 cell 的 fg 改成深度色，再送 cache.line。必须在 cache
-        // 之前 patch——hash_row 含 fg，开关切换 / 深度变化都会让缓存自然失效。
-        // 空表（关闭）时直接借用原切片，零拷贝、零像素变化。
-        let patched: Vec<term_core::grid::Cell>;
-        let cells: &[term_core::grid::Cell] = if bracket_colors.is_empty() {
-            &line.cells[from..to]
-        } else {
-            patched = line.cells[from..to]
-                .iter()
-                .enumerate()
-                .map(|(j, c)| {
-                    let abs_col = from + j;
-                    match bracket_colors
-                        .iter()
-                        .find(|(row, col, _)| *row == line.row && *col == abs_col)
-                    {
-                        Some((_, _, color)) => term_core::grid::Cell { fg: *color, ..*c },
-                        None => *c,
-                    }
-                })
-                .collect();
-            &patched
-        };
+        // 彩虹括号：按行取一次覆盖表（列升序），下推到缓存的哈希 / span 构建。
+        // 不再每格线性扫整张括号表，也不再克隆整行 Cell；关闭时传 None，与
+        // 原来的零拷贝路径逐字节相同。
+        let fg_overrides = bracket_colors.get(&line.row).map(Vec::as_slice);
+        let cells: &[term_core::grid::Cell] = &line.cells[from..to];
 
         // y 按**段序号**算：一行折成 n 段就占 n 行屏幕。今天段序号 == 行下标。
         let y = origin.y + (i as f32) * cell.y;
@@ -480,7 +528,7 @@ pub fn paint_rows(
         // `seg.start_col` 区分软折续段（同一逻辑行折成多段时第 2 段起各有缓存，
         // 否则会命中第 1 段的 spans 画到错误 y 上）。`from` 已把右界夹过，切片
         // 永远有序；`hash_row` 含 fg，彩虹括号开关切换会自然失效。
-        let cached = cache.line(line.row, seg.start_col, cells);
+        let cached = cache.line_with_fg(line.row, seg.start_col, cells, from, fg_overrides);
 
 
         // 隔行底色画在 cell 背景**之前**：程序自己设的 ANSI 背景必须压住它，

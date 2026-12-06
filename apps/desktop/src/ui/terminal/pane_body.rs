@@ -31,6 +31,7 @@ use super::pane::screen_index_of_grid_row;
 use super::pane_pointer::GridGeom;
 use super::view::{self, LineCache};
 use crate::ui::*;
+use std::collections::HashMap;
 use term_app::i18n::Lang;
 use term_app::wrap;
 
@@ -182,16 +183,29 @@ pub(super) fn paint_body(
         let segments = segments.rows.as_slice();
         // 彩虹括号：按嵌套深度算括号颜色。关时传空表（零开销、零像素变化）。
         // 深度用会话的 bracket_pairs（出厂 ()[]{}），与 Pair 导航同口径。
-        let bracket_colors: Vec<(i64, usize, term_core::grid::Colour)> = if tab.marks.rainbow_brackets {
-            let pairs = term_app::selection::Pairs::parse(&tab.config.bracket_pairs);
-            term_app::selection::bracket_depths(image, &pairs)
-                .into_iter()
-                .filter(|(_, depth)| *depth != usize::MAX)
-                .map(|(pos, depth)| (pos.row, pos.col, super::rainbow::depth_color(depth)))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        //
+        // 按行分桶：绘制循环是「一行 N 段」，过去传扁平的
+        // `Vec<(行, 列, 色)>`，每格都要线性扫全表。`bracket_depths` 按阅读
+        // 顺序返回，逐行 push 后每桶天然列升序——`view` 侧靠这个升序做单次
+        // 归并，不再每格 `find`。
+        let bracket_colors: HashMap<i64, Vec<(usize, term_core::grid::Colour)>> =
+            if tab.marks.rainbow_brackets {
+                let pairs = term_app::selection::Pairs::parse(&tab.config.bracket_pairs);
+                let mut by_row: HashMap<i64, Vec<(usize, term_core::grid::Colour)>> =
+                    HashMap::new();
+                for (pos, depth) in term_app::selection::bracket_depths(image, &pairs) {
+                    if depth == usize::MAX {
+                        continue;
+                    }
+                    by_row
+                        .entry(pos.row)
+                        .or_default()
+                        .push((pos.col, super::rainbow::depth_color(depth)));
+                }
+                by_row
+            } else {
+                HashMap::new()
+            };
         view::paint_rows(
             painter,
             cache,

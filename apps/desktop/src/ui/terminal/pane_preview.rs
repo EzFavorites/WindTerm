@@ -116,6 +116,13 @@ pub(super) fn paint(
 
     // 正文从边栏之后起画：`body_x` 与真实终端的 `start_x`
     // （`rect.min.x + GRID_PAD + margin_met.width`）同源，只差框与 rect 的起点。
+    //
+    // 预览不画彩虹括号（它只是取景缩略图，开关属于真实会话）：传空表，
+    // `paint_rows` 走零拷贝的默认路径。
+    let no_bracket_colors: std::collections::HashMap<
+        i64,
+        Vec<(usize, term_core::grid::Colour)>,
+    > = std::collections::HashMap::new();
     view::paint_rows(
         &clipped,
         &mut cache,
@@ -133,7 +140,7 @@ pub(super) fn paint(
         &[],
         &[],
         &segments,
-        &[],
+        &no_bracket_colors,
         body_cols,
         // 预览框自带裁剪（`box_rect`），行数不受真实面板限制：按快照自己的行数画。
         image.lines.len(),

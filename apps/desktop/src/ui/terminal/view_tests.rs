@@ -422,3 +422,84 @@ fn the_focus_row_is_an_independent_indicator_from_the_caret() {
     assert_eq!(focus_segment(&image, &segments, (1, 5)), Some(3));
     assert_eq!(focus_segment(&image, &segments, (42, 0)), None, "窗口外的行不给段");
 }
+
+/// 彩虹括号的覆盖表下推必须与「克隆整行再逐格改 fg」逐字节等价。
+///
+/// 旧实现在 `paint_rows` 里克隆整行 `Cell`、逐格 `find` 括号表改 fg，再交给
+/// `LineCache`。新实现把覆盖表下推到 `build_spans_with_fg` / `hash_row_with_fg`，
+/// 靠「列升序 + 单次归并」拿到同样的颜色，同时省掉每帧每行的整行分配。
+///
+/// 这条测试钉的是**等价性**而不是实现：以后若要再改写这段（比如换成前缀和），
+/// 只要颜色落点与缓存键口径不变，它就该继续绿。
+#[test]
+fn fg_overrides_reproduce_the_cloned_patch_pixel_for_pixel() {
+    let mut cells = row("fn main() { if (a) { 中 b } }");
+    // 宽字符占两格：第二格是占位 cell，覆盖表若落在它上面也不能错位。
+    cells[19] = Cell { ch: '中', wide: true, ..Cell::default() };
+
+    // 段起点不在 0（软折续段）：覆盖表是**绝对列**，切片是**段内列**，
+    // 两者差一个 `from`，正是最容易写错的地方。
+    let from = 3usize;
+    let slice = &cells[from..60];
+    // 覆盖表：故意含 from 之前 / 段内普通列 / 宽字符列 / 段尾列，
+    // 且不是每列都有覆盖（旧实现靠 `find` 未命中回落原色）。
+    let overrides: Vec<(usize, Colour)> = vec![
+        (1, Colour::Indexed(3)),          // 段起点之前：不生效
+        (from + 2, Colour::Rgb(1, 2, 3)),
+        (19, Colour::Indexed(9)),         // 宽字符首格
+        (20, Colour::Rgb(4, 5, 6)),       // 宽字符占位格
+        (59, Colour::Indexed(1)),         // 段最后一格
+    ];
+
+    // 旧路径的忠实复刻：整段克隆 → 逐格线性查覆盖表。
+    let patched: Vec<Cell> = slice
+        .iter()
+        .enumerate()
+        .map(|(j, c)| {
+            let abs_col = from + j;
+            match overrides.iter().find(|(col, _)| *col == abs_col) {
+                Some((_, color)) => Cell { fg: *color, ..*c },
+                None => *c,
+            }
+        })
+        .collect();
+
+    assert_eq!(
+        build_spans_with_fg(slice, from, Some(&overrides)),
+        build_spans(&patched),
+        "span 合并结果（含段边界与颜色）必须与克隆法一致"
+    );
+    assert_eq!(
+        hash_row_with_fg(slice, from, Some(&overrides)),
+        hash_row(&patched),
+        "缓存键必须与克隆法同口径，否则「哈希没变、颜色变了」"
+    );
+    // 关闭彩虹括号（空表 / None）时与改造前逐字节相同：走的是借用原切片的路径。
+    assert_eq!(build_spans_with_fg(slice, from, None), build_spans(slice));
+    assert_eq!(hash_row_with_fg(slice, from, None), hash_row(slice));
+    assert_eq!(
+        build_spans_with_fg(slice, from, Some(&[])),
+        build_spans(slice),
+        "空表不是「每格都覆盖」"
+    );
+
+    // 深度变化必须让缓存键变：同一行、同一段，仅覆盖色不同 → 不该命中旧帧。
+    let mut cache = LineCache::default();
+    cache.begin_frame();
+    let _ = cache.line_with_fg(0, from, slice, from, Some(&overrides));
+    cache.begin_frame();
+    let recolored: Vec<(usize, Colour)> = overrides
+        .iter()
+        .map(|(col, _)| (*col, Colour::Rgb(9, 9, 9)))
+        .collect();
+    let (before_hits, _) = cache.probe_stats();
+    let _ = cache.line_with_fg(0, from, slice, from, Some(&recolored));
+    let (after_hits, _) = cache.probe_stats();
+    assert_eq!(after_hits, before_hits, "换了颜色还命中缓存 = 陈旧帧");
+    // 同色再来一次必须命中（覆盖表参与键，不是「有覆盖就必 miss」）。
+    cache.begin_frame();
+    let (hits, _) = cache.probe_stats();
+    let _ = cache.line_with_fg(0, from, slice, from, Some(&recolored));
+    let (hits2, _) = cache.probe_stats();
+    assert_eq!(hits2, hits + 1, "同覆盖表同内容必须命中");
+}
