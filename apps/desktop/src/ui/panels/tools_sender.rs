@@ -30,9 +30,10 @@
 //!
 //! # 工具行上的每一项都是真的
 //!
-//! - `▶` 按当前配置切片并**真的写进 PTY**：文本走 `paste_bytes_for`（与粘贴、
-//!   预设命令同一条编码路径），Hex 走原始字节。有间隔时由 `pump_sender` 按
-//!   `ctx.input(|i| i.time)` 逐片发送。
+//! - `▶` 按当前配置切片并**真的写进 PTY**：Text 与 Hex 都在 `plan()` 里编成
+//!   原始字节（Text 解码转义、按行补 Enter；Hex 逐字节解析），写出只有一条路
+//!   ——`Tab::write`。剪贴板粘贴才走 `paste_bytes_for`，这里不混用。有间隔时
+//!   由 `pump_sender` 按 `ctx.input(|i| i.time)` 逐片发送。
 //! - `■` 停掉正在跑的定时发送（`run = None`）。
 //! - `＋ / − / ×` 对**文本区**生效：末尾新起一行 / 删掉最后一行 / 清空；三者
 //!   都把光标挪到末尾并抢回焦点，点完能直接接着敲。
@@ -56,7 +57,6 @@
 use crate::ui::*;
 use eframe::egui;
 use term_core::theme::CHROME_SCALE;
-use term_core::keys::paste_bytes_for;
 
 use super::tools_sender_menu::{
     picked_menu_id, picked_popup, targets_menu_id, targets_popup, PickRow,
@@ -89,28 +89,20 @@ fn indices(tabs: &[Tab], f: impl Fn(&Tab) -> bool) -> Vec<usize> {
         .collect()
 }
 
-/// 一片写进一个标签。**编码只有这一处**。
+/// 一片写进一个标签：**原样字节，直接 `Tab::write`**。
 ///
-/// 两个变体走两条完全不同的路，这正是 `Piece` 存在的理由：
-/// - `Text`：与粘贴 / 预设命令同一条路径（`paste_bytes_for`：换行归一 + 括号粘贴）；
-/// - `Bytes`：原样上线，**不**做任何归一——它就是用户逐字节写下来的东西，
-///   替他把 `0x0a` 改成 `0x0d` 等于改了他的报文。
+/// Text 与 Hex 的区别在 `plan()` 里就已经处理完了（转义解码 / 行尾 Enter
+/// 对 Hex 不适用），到这里只剩同一种东西：一段要写进 PTY 的字节。写之前
+/// 不再看终端模式、不再括号粘贴——那会把行尾 Enter 变成粘贴文本，shell
+/// 只回显换行、不执行命令。真正插入文本的剪贴板粘贴走 `Tab::write_paste`。
 ///
 /// 取 `&Tab` 而不是 `&mut Tab`：真正写 PTY 的是控制面（`Tab::write` 内部走
 /// `SessionPool`），所以「一片发给多个标签」不需要可变借用，也就不用
-/// 先把片序列克隆出来再写。
+/// 先把片序列克隆出来再写。`Tab::write` 的返回值是「有没有真的写进会话」；
+/// 已断开的标签写不进去是正常处境（目标里可能混着一个断开的标签），
+/// 不该中断整批发送。
 fn write_piece(tab: &Tab, piece: &Piece) {
-    match piece {
-        // `Tab::write` 的返回值是「有没有真的写进会话」；已断开的标签写不进去
-        // 是正常处境（目标里可能混着一个断开的标签），不该中断整批发送。
-        Piece::Bytes(bytes) => {
-            tab.write(bytes);
-        }
-        Piece::Text(text) => {
-            let bytes = paste_bytes_for(text, tab.snapshot.bracketed_paste);
-            tab.write(bytes.as_bytes());
-        }
-    }
+    tab.write(&piece.0);
 }
 
 impl TerminalWindow {

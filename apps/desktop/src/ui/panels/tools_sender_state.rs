@@ -175,14 +175,14 @@ impl Default for SenderState {
 /// 按模式把一个缓冲切成单片。
 ///
 /// - Hex：按空白分片（`41 42` 是两片字节）；
-/// - 按字符：一个字符一片，**不补 `\n`**（每字补一个回车就等于逐字清屏）；
-/// - 按行：一行一片，**每片自带 `\n`**（发送时它会被 `paste_bytes_for`
-///   归一成 `\r`，等于替用户按了一次回车）。末尾那个 `\n` 不算额外一行。
+/// - 按字符：一个字符一片，**不带行尾**（每字补一个回车就等于逐字清屏）；
+/// - 按行：一行一片，每片末尾那一个 `\n` 只是「这是行尾」的记号；`plan()`
+///   会把它换成 [`term_core::keys::ENTER_BYTE`]（真正的 Enter），不是在
+///   发送时靠粘贴编码猜。末尾那个 `\n` 不算额外一行。
 ///
 /// Hex 那一支**已经不再是发送路径的入口**：`plan()` 换成按行 / 按字节切，
 /// 因为「按空白切」表达不出 `By: Line / Char` 在 hex 下的区别（那个开关
-/// 一度是死的）。这里保留原样，是因为文本路径一位都不能变，而它的四条
-/// 文本测试正是「零回归」的判据。
+/// 一度是死的）。这里只做「切片」，不碰编码。
 pub(in crate::ui) fn units(buf: &str, hex: bool, by_char: bool) -> Vec<String> {
     if hex {
         return buf.split_whitespace().map(|t| t.to_string()).collect();
@@ -216,16 +216,18 @@ pub(in crate::ui) fn parse_hex(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// 一片要写出去的东西：文本（走终端编码）还是原始字节（hex 模式）。
+/// 一片要写进 PTY 的**原始字节**。Text 与 Hex 到这里已经没有区别。
 ///
-/// 分成两个变体而不是「统一的 `Vec<u8>` + 一个 bool」：文本片必须经过
-/// `paste_bytes_for`（换行归一 + 括号粘贴），而字节片**绝不能**被那样处理
-/// ——它就是要原样上线。类型分开，就不会有「不小心对二进制做了 CRLF 归一」。
+/// 以前这里分 `Text` / `Bytes` 两个变体：Text 走 `paste_bytes_for`（换行归一 +
+/// 括号粘贴），Bytes 原样上线。问题是 Sender 的本职是「按行发命令」，而粘贴
+/// 编码会把行尾的 Enter 包进 `ESC[200~…ESC[201~`，shell 只回显换行、不提交。
+/// 同一件事两套语义，还分不清。现在编码全部留在 `plan()`（转义解码 + 行尾
+/// Enter），写出只有一条路：`tab.write(&piece.0)`。
+///
+/// 真正的「插入文本」（剪贴板粘贴 / F7 路径）仍走 `paste_bytes_for`，与这里
+/// 互不混用：那里的换行归一是为了全屏程序，不是为了提交命令。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum Piece {
-    Text(String),
-    Bytes(Vec<u8>),
-}
+pub(in crate::ui) struct Piece(pub Vec<u8>);
 
 /// 计划阶段的错误。**一旦返回它，一个字节都还没写出去**。
 ///
@@ -310,12 +312,20 @@ pub(in crate::ui) fn plan(buf: &str, hex: bool, by_char: bool) -> Result<Vec<Pie
         return units(buf, false, by_char)
             .into_iter()
             .map(|unit| {
-                if !term_core::send_escapes::has_escape(&unit) {
-                    return Ok(Piece::Text(unit));
+                // Text 与 Hex 共用同一张转义表，结果都是原始字节；不再有
+                // 「这一段当粘贴、那一段当字节」的分叉。
+                let mut bytes =
+                    term_core::send_escapes::decode(&unit).map_err(|e| PlanError::Escape {
+                        message: e.to_string(),
+                    })?;
+                // `units()` 按行补的那个 '\n' 只是「这是行尾」的记号：换成
+                // Enter 才是提交这一行。用户自己写的 `\n` 转义解成 LF，
+                // 语义是「插入一个换行」，两者不能混为一谈。
+                if !by_char && bytes.last() == Some(&b'\n') {
+                    *bytes.last_mut().expect("上一行刚确认末尾有字节") =
+                        term_core::keys::ENTER_BYTE;
                 }
-                term_core::send_escapes::decode(&unit)
-                    .map(Piece::Bytes)
-                    .map_err(|e| PlanError::Escape { message: e.to_string() })
+                Ok(Piece(bytes))
             })
             .collect();
     }
@@ -325,7 +335,7 @@ pub(in crate::ui) fn plan(buf: &str, hex: bool, by_char: bool) -> Result<Vec<Pie
         for (line, text) in hex_lines(buf) {
             for token in text.split_whitespace() {
                 for b in hex_token(token, line)? {
-                    out.push(Piece::Bytes(vec![b]));
+                    out.push(Piece(vec![b]));
                 }
             }
         }
@@ -338,7 +348,7 @@ pub(in crate::ui) fn plan(buf: &str, hex: bool, by_char: bool) -> Result<Vec<Pie
             for token in text.split_whitespace() {
                 bytes.extend(hex_token(token, line)?);
             }
-            Ok(Piece::Bytes(bytes))
+            Ok(Piece(bytes))
         })
         .collect()
 }
@@ -377,6 +387,7 @@ pub(in crate::ui) fn plan_then_write(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use term_core::keys::ENTER_BYTE;
 
     #[test]
     fn hex_parsing_takes_short_and_long_forms() {
@@ -475,11 +486,8 @@ mod tests {
     /// 把片序列摊平成字节，用来比对「同一段 hex 的不同写法」是否等价。
     fn bytes_of(pieces: &[Piece]) -> Vec<u8> {
         let mut out = Vec::new();
-        for p in pieces {
-            match p {
-                Piece::Bytes(b) => out.extend_from_slice(b),
-                Piece::Text(_) => panic!("hex 模式下不该出现文本片"),
-            }
+        for Piece(b) in pieces {
+            out.extend_from_slice(b);
         }
         out
     }
@@ -538,10 +546,7 @@ mod tests {
 
         // 空行不产生片：合法的那两行仍是 2 片。
         let pieces = plan("41\n\n43", true, false).expect("两行合法");
-        assert_eq!(
-            pieces,
-            vec![Piece::Bytes(vec![0x41]), Piece::Bytes(vec![0x43])]
-        );
+        assert_eq!(pieces, vec![Piece(vec![0x41]), Piece(vec![0x43])]);
         assert_eq!(pieces.len(), 2, "中间那个空行不额外造片");
     }
 
@@ -581,10 +586,7 @@ mod tests {
     #[test]
     fn hex_by_char_makes_one_piece_per_byte() {
         let pieces = plan("4142", true, true).expect("两字节");
-        assert_eq!(
-            pieces,
-            vec![Piece::Bytes(vec![0x41]), Piece::Bytes(vec![0x42])]
-        );
+        assert_eq!(pieces, vec![Piece(vec![0x41]), Piece(vec![0x42])]);
         // 分片方式不同，摊平之后的字节流必须一模一样。
         assert_eq!(
             bytes_of(&pieces),
@@ -596,10 +598,7 @@ mod tests {
     #[test]
     fn hex_lines_become_pieces_and_blank_lines_are_dropped() {
         let pieces = plan("41 42\n\n43\n", true, false).expect("两行");
-        assert_eq!(
-            pieces,
-            vec![Piece::Bytes(vec![0x41, 0x42]), Piece::Bytes(vec![0x43])]
-        );
+        assert_eq!(pieces, vec![Piece(vec![0x41, 0x42]), Piece(vec![0x43])]);
         assert_eq!(plan("", true, false).expect("空缓冲"), Vec::<Piece>::new());
         assert_eq!(
             plan("\n \n", true, false).expect("全空白"),
@@ -613,25 +612,72 @@ mod tests {
     fn text_mode_decodes_the_documented_escape_table() {
         assert_eq!(
             plan(r"\x03", false, false).expect("转义"),
-            vec![Piece::Bytes(vec![0x03, 0x0A])]
+            vec![Piece(vec![0x03, ENTER_BYTE])]
         );
         assert_eq!(
             plan(r"\003", false, false).expect("八进制"),
-            vec![Piece::Bytes(vec![0x03, 0x0A])]
+            vec![Piece(vec![0x03, ENTER_BYTE])]
         );
         assert_eq!(
             plan(r"\cc", false, false).expect("控制字符"),
-            vec![Piece::Bytes(vec![0x03, 0x0A])]
+            vec![Piece(vec![0x03, ENTER_BYTE])]
         );
         assert!(plan(r"\x0", false, false).is_err(), "写错的转义不该发出去");
     }
 
-    /// 文本路径**一位没变**：`plan` 在 `hex = false` 时就是 `units` 套一层。
+    /// 文本模式送的是原始字节，行尾是真正的 Enter——不是括号粘贴里的 LF。
+    ///
+    /// 这正是截图那个 bug 的判据：`ls\n` 以前变成 `ESC[200~ls\rESC[201~`，
+    /// shell 只回显一个换行、不提交；现在必须是 `ls\r`，直接进 PTY。
     #[test]
-    fn the_text_plan_is_exactly_units() {
-        for (buf, by_char) in [("a\nb\n", false), ("ab", true), ("", false)] {
-            let want: Vec<Piece> = units(buf, false, by_char).into_iter().map(Piece::Text).collect();
-            assert_eq!(plan(buf, false, by_char).expect("文本永远合法"), want);
-        }
+    fn the_text_plan_sends_raw_lines_with_a_real_enter() {
+        assert_eq!(
+            plan("ls\n", false, false).expect("单行"),
+            vec![Piece(vec![b'l', b's', ENTER_BYTE])]
+        );
+        assert_eq!(
+            plan("ls\npwd", false, false).expect("多行"),
+            vec![
+                Piece(vec![b'l', b's', ENTER_BYTE]),
+                Piece(vec![b'p', b'w', b'd', ENTER_BYTE]),
+            ],
+            "一行一片，每行各自提交一次"
+        );
+        let flat = bytes_of(&plan("ls\npwd", false, false).expect("多行"));
+        assert!(!flat.windows(4).any(|w| w == b"\x1b[200"), "不许包括号粘贴");
+        assert!(!flat.contains(&b'\n'), "行尾不许是 LF：raw 模式下它是 ^J");
+    }
+
+    /// 行尾 Enter 与用户自己写的 `\n` 转义解出来的 LF 是两回事。
+    #[test]
+    fn a_literal_newline_escape_stays_lf_while_the_line_end_is_enter() {
+        let expected = [
+            b'e', b'c', b'h', b'o', b' ', b'a',
+            b'\n', // 用户写的 `\n`：插入一个换行
+            b'b', ENTER_BYTE, // 切行器补的行尾：提交
+        ];
+        assert_eq!(
+            plan(r"echo a\nb", false, false).expect("转义"),
+            vec![Piece(expected.to_vec())]
+        );
+    }
+
+    /// 按字符发送不带行尾：每片恰好一个原样字节，否则逐字发送等于逐字清屏。
+    #[test]
+    fn by_char_plan_has_no_enter_at_all() {
+        assert_eq!(
+            plan("ab", false, true).expect("按字符"),
+            vec![Piece(vec![b'a']), Piece(vec![b'b'])]
+        );
+    }
+
+    /// Text 与 Hex 在写出层同型：两种模式给出的都是 `Piece(Vec<u8>)`，
+    /// 空缓冲与解析错误仍按既有契约处理。
+    #[test]
+    fn text_and_hex_plans_share_one_piece_shape() {
+        assert_eq!(plan("", false, false).expect("空缓冲"), Vec::<Piece>::new());
+        assert_eq!(plan("", true, false).expect("空缓冲"), Vec::<Piece>::new());
+        assert!(plan("ls\n", false, true).is_ok(), "文本永不会有转义错误");
+        assert!(plan("4", true, false).is_err(), "hex 写错仍要整体作废");
     }
 }

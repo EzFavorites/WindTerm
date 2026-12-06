@@ -31,14 +31,24 @@ pub(in crate::ui::panels) fn snippet(s: &str, max: usize) -> String {
     out
 }
 
+/// `send_snippet` 的纯字节部分：一行命令 + Enter，**原样**。
+///
+/// 这是「提交命令」，不是「插入文本」：以前把 `\n` 交给 `paste_bytes_for`，
+/// 在开了括号粘贴的 shell 里会变成粘贴负载里的字面换行，只回显、不执行。
+/// 与 Sender 的按行发送、脚本的 `write("...\r")` 同一个契约。
+fn send_snippet_bytes(cmd: &str) -> Vec<u8> {
+    let mut bytes = cmd.as_bytes().to_vec();
+    bytes.push(term_core::keys::ENTER_BYTE);
+    bytes
+}
+
 impl TerminalWindow {
-    /// 把一行命令经终端编码写给 PTY（工作台的地址栏 / 历史补全也复用它）。
+    /// 把一行命令写给 PTY（工作台的地址栏 / 历史补全也复用它）。
     pub(in crate::ui) fn send_snippet(&mut self, cmd: &str) {
         let Some(tab) = self.tabs.get(self.active_slot()) else {
             return;
         };
-        let bytes = paste_bytes_for(&format!("{cmd}\n"), tab.snapshot.bracketed_paste);
-        tab.write(bytes.as_bytes());
+        tab.write(&send_snippet_bytes(cmd));
     }
 }
 
@@ -387,6 +397,17 @@ pub(in crate::ui) fn draw_sysmon(_win: &mut TerminalWindow, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 地址栏发命令与 Sender / 脚本同契约：末尾是 CR，不包括号粘贴。
+    #[test]
+    fn send_snippet_bytes_ends_with_a_real_enter() {
+        assert_eq!(send_snippet_bytes("ls"), b"ls\r".to_vec());
+        assert_eq!(
+            send_snippet_bytes(""),
+            vec![b'\r'],
+            "空命令也只发一个 Enter"
+        );
+    }
 
     #[test]
     fn snippet_keeps_short_text_untouched() {

@@ -277,6 +277,18 @@ pub fn arrow_bytes_for(arrow: Arrow, application_cursor_keys: bool) -> &'static 
     }
 }
 
+/// 终端的「提交一行」字节：`Enter` = CR（`0x0D`）。
+///
+/// cooked 模式内核的 ICRNL 会把它翻成 NL，全屏程序的 raw 模式则直接收到 CR；
+/// 反过来裸 LF 只在 cooked 下碰巧等价，在 raw 模式下会被当成 `^J` 插进缓冲区。
+/// 凡是要**提交**一行（Sender 的按行发送、快捷命令、脚本的 `\r`）都用这一个
+/// 字节，不要各处再写一遍 `b'\r'` 或把 `\n` 猜成 Enter。
+///
+/// 剪贴板粘贴是另一件事：那是**插入文本**，整段要包进括号粘贴，见
+/// [`paste_bytes_for`]——那里的 `\n` 归一成 CR 是为了让 shell 别把裸 LF 当 `^J`，
+/// 而不是为了提交一行。
+pub const ENTER_BYTE: u8 = b'\r';
+
 /// 粘贴文本 → 送往 PTY 的字节。
 ///
 /// 与 [`arrow_bytes_for`] 同样是「只要一个模式位」的纯函数：投影层手里只有
@@ -527,6 +539,11 @@ mod tests {
         // （vim / less / ssh 的密码提示）就是插一个 ^J——脚本会看起来「卡住」。
         assert_eq!(key_bytes("enter", false).as_deref(), Some("\r"));
         assert_eq!(key_bytes("return", false).as_deref(), Some("\r"));
+        assert_eq!(
+            Some(&[ENTER_BYTE][..]),
+            key_bytes("enter", false).as_deref().map(str::as_bytes),
+            "提交字节与键表里的 Enter 必须是同一个"
+        );
     }
 
     #[test]
