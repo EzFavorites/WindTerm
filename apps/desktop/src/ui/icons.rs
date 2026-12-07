@@ -41,8 +41,11 @@ pub(in crate::ui) enum Icon {
     FolderArrow,
     /// Lucide `map-pin`——同步终端目录。
     MapPin,
-    /// Lucide `user`——自动同步占位项。
+    /// Lucide `user`——shell 字形基线样本。
     User,
+    /// 自动同步终端文件夹开关：一枚大定位图钉 + 左右两枚小定位标记。
+    /// 由 `gen-icons.py` 组合三枚 `map-pin` 生成，不是联系人。
+    MapPinTriple,
 }
 
 impl Icon {
@@ -53,6 +56,7 @@ impl Icon {
             Icon::FolderArrow => "folder-arrow",
             Icon::MapPin => "map-pin",
             Icon::User => "user",
+            Icon::MapPinTriple => "map-pin-triple",
         }
     }
 }

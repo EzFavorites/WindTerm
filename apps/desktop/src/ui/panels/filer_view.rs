@@ -136,8 +136,10 @@ impl TerminalWindow {
         // 保证顺序与连坐，中途插进来的 mkdir / rename 会和同步那一步抢同一批事件
         // （`Done` / `Failed` 只带远端路径，认不出是谁的）。
         let sync_running = matches!(self.filer.sync, Some(super::sync::SyncState::Running(_)));
+        // 本地 shell / 无 SFTP 会话下 Filer 跟本地目录，同步灰掉是因为没有
+        // 远端可同步，不是 SFTP 没连上——别把面板说成坏了。
         let sync_blocker: Option<&'static str> = if !connected {
-            Some(t(lang, "Not connected to SFTP"))
+            Some(t(lang, "No remote folder to sync"))
         } else if sync_local_display.is_empty() {
             Some(t(lang, "Not available"))
         } else if sync_busy {

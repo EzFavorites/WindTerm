@@ -158,20 +158,27 @@ fn the_path_sent_to_the_terminal_is_the_whole_path_without_an_enter() {
     }
 }
 
-/// F7/F8/F9 没有绑进 `shortcut_map`，底栏 hover 不能写出「(F7)」这类假键名。
-/// 这里直接钉生产源码的文案数据：三个键名一个字面量都不许再留在绘制文件里。
+/// 原版底栏 hover 是「功能名 (F7/F8/F9)」的实心 tooltip；2026-12-07 按参考图
+/// 1:1 还原，推翻此前「不写键名」的口径。这里钉生产源码的文案与皮肤数据：
+/// 三个键名必须按序出现，tooltip 必须是 #333333 实心矩形而不是描边胶囊。
 #[test]
-fn filer_footer_hover_never_advertises_unbound_function_keys() {
+fn filer_footer_hover_matches_reference_tooltip() {
     let src = include_str!("filer_ops.rs");
     for key in ["F7", "F8", "F9"] {
         assert!(
-            !src.contains(&format!("\"{key}\"")),
-            "底栏 hover 不许再写 ({key})：这三个键没接进 shortcut_map"
+            src.contains(&format!("\"{key}\"")),
+            "底栏 hover 缺 ({key})：原版截图明确带这个键名"
         );
     }
     assert!(
-        !src.contains("{label} ({key})"),
-        "hover 文案不许再往标签后面拼键名"
+        src.contains("format!(\"{} ({})\", rows[i].0"),
+        "hover 文案必须按原版拼成「功能名 (Fn)」"
+    );
+    assert_eq!(FOOT_TIP_FILL, egui::Color32::from_rgb(0x33, 0x33, 0x33));
+    assert_eq!(FOOT_TIP_ROUNDING, 2.0);
+    assert!(
+        src.contains("Popup::from_response"),
+        "自定义实心 tooltip 必须用 Popup.frame 换皮，不能退回描边胶囊"
     );
 
     // 原版语义：状态行只有 `N items  <size>`，排序文案不在这条线上。
@@ -224,7 +231,7 @@ fn filer_footer_hover_never_advertises_unbound_function_keys() {
         egui::Pos2::ZERO,
         egui::Vec2::splat(icons::ICON_12),
     );
-    for icon in [Icon::FolderArrow, Icon::MapPin, Icon::User] {
+    for icon in [Icon::FolderArrow, Icon::MapPin, Icon::MapPinTriple] {
         let lines = icons::polylines(boxed, icon);
         assert!(!lines.is_empty(), "{icon:?} 没有 Lucide 折线");
         assert!(

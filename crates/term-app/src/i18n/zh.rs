@@ -830,6 +830,9 @@ pub(super) fn zh(en: &'static str) -> &'static str {
         "Downloading to a temporary file" => "正在下载到临时文件",
         "Could not download the file" => "无法下载这个文件",
         "Not connected to SFTP" => "未连接 SFTP",
+        // 本地 shell / 无 SFTP 的会话：Filer 跟本地目录，不需要 SFTP；
+        // F8「同步终端文件夹」灰掉时要说清「没有远端可同步」，而不是怪 SFTP 没连。
+        "No remote folder to sync" => "本地会话没有远端目录可同步",
         // ── 脚本编辑器（`apps/desktop/src/ui/overlays/script_editor.rs`）──
         // 语法高亮的颜色与 token 名是数据，不进词表；这里是窗口 chrome 与按钮。
         "Script Editor" => "脚本编辑器",

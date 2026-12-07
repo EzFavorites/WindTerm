@@ -555,20 +555,50 @@ pub(in crate::ui) fn filer_footer_layout(foot_w: f32, text_w: f32) -> (Vec<usize
 /// 尺寸用统一的 `ICON_12`，描边宽度由 `icons` 按 24 网格自动缩放。
 fn paint_footer_icon(p: &egui::Painter, r: egui::Rect, kind: usize, color: egui::Color32) {
     let icon = match kind {
-        0 => Icon::FolderArrow, // 文件夹 + 出箭头：Copy Directory Path To Terminal
-        1 => Icon::MapPin,      // 定位钉：Sync Terminal Folder
-        _ => Icon::User,        // 自动同步占位项（当前恒灰）
+        0 => Icon::FolderArrow,  // 文件夹 + 出箭头：Copy Directory Path To Terminal
+        1 => Icon::MapPin,       // 定位钉：Sync Terminal Folder
+        _ => Icon::MapPinTriple, // 大钉 + 左右两枚小钉：Automatically Sync（tool button 开关）
     };
     let boxed = egui::Rect::from_center_size(r.center(), egui::Vec2::splat(icons::ICON_12));
     icons::paint_on(p, boxed, icon, color);
 }
 
+/// 底栏 tooltip 的原版皮肤：#333333 实心矩形、无描边、小圆角、12pt 等宽字。
+///
+/// egui 默认 tooltip 走 `Frame::popup`（描边胶囊），与参考图不符；这里只给这三颗
+/// 按钮换皮，**不改全局 style**——其它几十处 `on_hover_text` 仍走原样，免得整窗
+/// 基线跟着漂。用 `Popup` 而非 `Tooltip` 是因为 0.35 的 `Tooltip` 不暴露 `.frame()`。
+const FOOT_TIP_FILL: egui::Color32 = egui::Color32::from_rgb(0x33, 0x33, 0x33);
+const FOOT_TIP_ROUNDING: f32 = 2.0;
+/// 原版 tooltip 上下留白约 12pt、左右约 14pt（@2x 截图 78px 高 ÷2 得 39pt，
+/// 12pt 字 + 两侧各 13pt）；`Popup` 的 frame 只管内边距，字高由字体决定。
+fn footer_hover_tip(resp: &egui::Response, text: &str) {
+    if !egui::Tooltip::should_show_tooltip(resp, true) {
+        return;
+    }
+    let frame = egui::Frame::NONE
+        .fill(FOOT_TIP_FILL)
+        .corner_radius(egui::CornerRadius::same(FOOT_TIP_ROUNDING as u8))
+        .inner_margin(egui::Margin::symmetric(14, 11));
+    let font = crate::ui::type_scale::body();
+    let colour = crate::theme::chrome(term_core::theme::CHROME_SCALE.text);
+    egui::Popup::from_response(resp)
+        .kind(egui::PopupKind::Tooltip)
+        .frame(frame)
+        .gap(4.0)
+        .show(|ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            ui.add(egui::Label::new(egui::RichText::new(text).font(font.clone()).color(colour)));
+        });
+}
+
 impl TerminalWindow {
     /// 画底栏：左侧 `N items  <size>`，右侧三颗图标；装不下时把多余的收进 `»`。
     ///
-    /// 提示文案用英文原文走 `tr()`，键名**不**写进 hover：F7/F8/F9 没绑进
-    /// `shortcut_map`，写出来就是「按了没反应」的假提示。灰掉的那颗把原因写进
-    /// hover，只灰不说会让人以为面板坏了。
+    /// hover 文案按原版还原成 `功能名 (F7/F8/F9)`，tooltip 皮肤见
+    /// [`footer_hover_tip`]。**注意**：F7/F8/F9 尚未绑进 `shortcut_map`，键名是
+    /// 按参考图 1:1 还原的视觉文本，按下去不会触发对应动作——这一落差已如实
+    /// 记入审查报告，待 owner 裁定是否补绑快捷键或隐去键名。
     pub(in crate::ui) fn draw_filer_footer_actions(&self, ui: &mut egui::Ui, foot_rect: egui::Rect, status: &str, targets: FilerFooterTargets) -> FilerFooterClicks {
         let s = &term_core::theme::CHROME_SCALE;
         let text_col = crate::theme::chrome(s.text);
@@ -580,12 +610,15 @@ impl TerminalWindow {
         // 单串绘制：`N items` 与 size 是同一句，不可能互相覆盖。
         ui.painter().text(egui::pos2(foot_rect.left() + 2.0, foot_rect.center().y), egui::Align2::LEFT_CENTER, status, font, dim);
         // 每行是 (hover 文案, 可用, 灰掉原因)；F9 没接后台轮询，诚实留灰。
+        // 文案按原版截图 1:1 还原为「功能名 (Fn)」，不再拼「— 不可用原因」。
         let rows = [
             (self.tr("Copy Directory Path To Terminal"), targets.copy_enabled(), (!targets.terminal_writable).then(|| self.tr("No session"))),
-            (self.tr("Sync Terminal Folder"), targets.sync_enabled(), if !targets.remote_root { Some(self.tr("Not connected to SFTP")) } else if !targets.sync_idle { Some(self.tr("Not available")) } else { None }),
+            // 本地 shell / 无 SFTP 会话下 Filer 跟本地目录，F8 灰掉是因为
+            // 「没有远端可同步」，不是「SFTP 没连」——后者会误导成面板坏了。
+            (self.tr("Sync Terminal Folder"), targets.sync_enabled(), if !targets.remote_root { Some(self.tr("No remote folder to sync")) } else if !targets.sync_idle { Some(self.tr("Not available")) } else { None }),
             (self.tr("Automatically Sync Terminal Folder"), false, Some(self.tr("Not wired (placeholder)"))),
         ];
-        let hint = |i: usize| match &rows[i].2 { Some(why) => format!("{} — {why}", rows[i].0), None => rows[i].0.to_string() };
+        let hint = |i: usize| format!("{} ({})", rows[i].0, ["F7", "F8", "F9"][i]);
         let mut clicks = FilerFooterClicks::default();
         let fire = |i: usize, c: &mut FilerFooterClicks| { if i == 0 { c.copy_path = true; } else if i == 1 { c.sync_now = true; } };
         let slots = inline.len() + overflow as usize;
@@ -599,9 +632,9 @@ impl TerminalWindow {
             if resp.hovered() {
                 ui.painter().rect_filled(footer_hover_rect(r.center(), foot_rect.height()), FOOT_HOVER_ROUNDING, FOOT_HOVER_BG);
             }
-            // 可用的那颗用正文色（原图不是一片灰）；不可用的才压到 0.45 并说明原因。
+            // 可用的那颗用正文色（原图不是一片灰）；不可用的才压到 0.45。
             paint_footer_icon(ui.painter(), r, i, if rows[i].1 { text_col } else { dim.gamma_multiply(0.45) });
-            let resp = resp.on_hover_text(hint(i));
+            footer_hover_tip(&resp, &hint(i));
             if rows[i].1 && resp.clicked() { fire(i, &mut clicks); }
         }
         if overflow {
@@ -611,7 +644,11 @@ impl TerminalWindow {
                 // 折进 » 的仍是同一批动作，外加排序入口（不占状态行）。
                 crate::ui::menu_compat::menu_custom_button(ui, btn, |ui| {
                     for i in 0..rows.len() {
-                        if ui.add_enabled(rows[i].1, egui::Button::new(hint(i))).clicked() { fire(i, &mut clicks); ui.close(); }
+                        // 菜单里保留灰掉原因：hover 还是原版文案，但禁用态说清为何不能点。
+                        let item = ui.add_enabled(rows[i].1, egui::Button::new(hint(i)));
+                        let clicked = item.clicked();
+                        if let Some(why) = &rows[i].2 { item.on_disabled_hover_text(*why); }
+                        if clicked { fire(i, &mut clicks); ui.close(); }
                     }
                     if ui.button(self.tr("Sort by Name")).clicked() { clicks.cycle_sort = true; ui.close(); }
                 }).response.on_hover_text(self.tr("More"));

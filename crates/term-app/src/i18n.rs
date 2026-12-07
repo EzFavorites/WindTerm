@@ -200,7 +200,7 @@ mod tests {
         "Could not open with the system default program",
         // Filer 双击远端文件时那一句一次性提示（`log_note`）与它的两种失败。
         "Downloading to a temporary file", "Could not download the file",
-        "Not connected to SFTP",
+        "Not connected to SFTP", "No remote folder to sync",
         // ── 脚本编辑器（`apps/desktop/src/ui/overlays/script_editor.rs`）──
         // 窗口标题 / 五个按钮 / 脏标记 / 空路径 / 两种结果 / 跳行。`{n}` 整句进表，
         // 占位符由调用方 `replace`（与 `… {n} items` 同一写法）。
